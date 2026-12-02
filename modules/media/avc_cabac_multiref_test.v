@@ -166,6 +166,29 @@ fn test_avc_b_mmco1_resolves_signed_picnum_across_wrap() ! {
 	}
 }
 
+fn test_avc_adaptive_marking_rejects_a_duplicate_after_frame_num_wrap() ! {
+	previous := avc_multiref_test_window(0, [u32(15), 0])
+	mut decoder := AvcDecoder{
+		sps:                  Sps{
+			max_refs:   2
+			frame_bits: 4
+		}
+		reference:            previous
+		b_between_references: true
+	}
+	marking := previous.mmco1_removal(1, 16, 'P')!
+	assert marking.remove_slot == 0
+	if _ := decoder.store_avc_reference(AvcDecodedPicture{ marking: marking }, previous,
+		false)
+	{
+		assert false, 'accepted a wrapped reference collision'
+	} else {
+		assert err.msg() == 'AVC short-term reference frame_num is still live at wrap'
+	}
+	after := decoder.reference or { return error('lost references after duplicate rejection') }
+	assert after == previous && decoder.b_between_references
+}
+
 fn test_avc_p_reference_modifications_wrap_and_fill_slots() ! {
 	// CurrPicNum 1, DPB frame_num [0,15,14,13]. (0,3),(1,2),(1,15), then 3,
 	// selects [13,0,0] via both wrap directions and a repeat across a full cycle.
@@ -341,7 +364,7 @@ fn avc_multiref_header_negatives(mut decoder AvcDecoder, sample Sample) ! {
 		u8(0x3e): 'AVC P active reference list is incomplete'
 		u8(0x60): 'AVC P active reference count exceeds the sequence budget'
 		u8(0xc0): 'truncated or invalid codec bit field'
-		u8(0xa0): 'AVC adaptive reference marking is unsupported'
+		u8(0xa0): 'truncated or invalid codec bit field'
 	} {
 		first := if tail == 0x3e { u8(0xe2) } else { u8(0xe3) }
 		data := [u8(0), 0, 0, 3, 0x41, first, tail]

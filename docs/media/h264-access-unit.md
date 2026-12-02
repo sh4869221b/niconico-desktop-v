@@ -16,6 +16,7 @@ FFmpeg 7.1.5とlibx264 r3108（`31e19f9`）で、合成 `testsrc2` 640×360・30
 | `default_x264_shifted` | 合成入力の先頭6画像を除いて既定設定で8画像を符号化します。明示オプションでIDR・P・非参照B・L0変更付きPの全画素が一致します。第5パケットの参照 B は参照選択と MMCO 1 の対象検査を通過し、CABAC 末尾の整列で拒否します。 |
 | `reference_b` | 入力を48画像分進め、各Bリストの有効参照を1枠にした合成4画像。厳格モードで参照Bと、それを使う後続Bまで全画素が一致します。 |
 | `b_two_l0` | QP 18・2参照の合成4画像。厳格モードで両 L0 枠を実際に使う B を含め、表示1,382,400・符号化領域1,413,120サンプルがFFmpegと一致します。 [参照選択と画素対照](h264-cabac-b.md#l0-の2枠) |
+| `p_mmco1_normal`・`p_mmco1_strict` | B ピラミッド設定が異なる未編集の合成6画像。厳格モードで P の短期参照除去から後続 B まで全画素が FFmpeg と一致します。 [参照の使用と除去の対照](h264-cabac-fourref.md#p-の単一-mmco-1) |
 
 破損対照は不正長、過大な型・サイズ拡張、SEIのエスケープ、短いUUID、末尾不正、SEIの予算、AUD順序、複数VCL、未対応SEIを検証します。表示タイミングSEIで失敗したPの後は、同じデコーダーで元のPを復号して参照を照合します。
 
@@ -51,12 +52,26 @@ Astraは独立の整数算術リーダーで、純Vが選択したビン種別�
 
 別の合成対照では、同じPヘッダーの差分コードを入れ替えて PicNum を `[1,0,0]` に変更しました。重み構文とCABACペイロードは同一です。元のPとの差はY/Cb/Crで5,067／1,420／1,354サンプルで、両方とも純VとFFmpegが一致しました。作業用の別対照では、同じ `[1,1,0]` を加算命令 `(1,14),(1,15),(1,14),3` で指定し、元のPと同じ全画素を確認しました。長期参照を指示したヘッダーとCABAC末尾の切断は拒否し、Bの消費状態とDPBを保持したまま元のPを再試行します。 [短期L0変更の範囲](h264-cabac-fourref.md#p-の短期-l0-リスト変更)
 
-この8画像の次の停止点は、復号順第5パケットの参照 B（`nal_ref_idc=2`、`frame_num=3`、POC 6）です。既定リストの有効参照は L0 が POC 4・0、L1 が POC 10 です。Astra のトレースでは L0 の2枠目を522個の8×8区画で使用します。MMCO 1（差分2）は PicNum 0 を対象とします。停止ビットに続く整列 `001` のため、既存オプション使用時も `nonzero codec alignment padding` を返し、DPB を保持します。診断用コピーでその最終ビットをゼロに変更すると、POC 6 を含む先頭5画像の表示・符号化サンプルが元の FFmpeg 出力と一致します。続く POC 8 には別の1ビット整列、さらに POC 14 の P には未対応の適応マーキングがあります。この順序は診断用コピーで確認しました。 [参照 B の実測範囲](h264-cabac-b.md)
+この8画像の未編集ストリームは、既存の明示オプションを使っても、復号順第5パケットの参照 B（`frame_num=3`、POC 6）で停止します。既定 L0 は POC 4・0、L1 は POC 10 です。L0 の2枠目を8×8換算522区画で使用し、MMCO 1（差分2）は PicNum 0 を対象とします。停止ビット後の `001` は既存の B の例外範囲外で、`nonzero codec alignment padding` を返した時点で DPB は保持されます。
+
+未編集の元サンプルを FFmpeg の `trace_headers` で調べると、第7パケットの P（`nal_ref_idc=2`、`frame_num=4`、POC 14）の NAL 先頭から数えたビット75、76、79、82は、それぞれ適応フラグ1、MMCO 1、`difference_of_pic_nums_minus1=2`、終了コード0です。除去対象は PicNum 1（POC 4）です。Astra が FFmpeg で追跡した L0 の4枠は PicNum `[2,2,3,1]` で、最後の枠が対象の POC 4 を8×8換算120区画で参照します。純 V ではこの未編集パケットのヘッダーを独立に読み取る試験を行います。8画像全体の純 V 復号は第5パケットで止まります。
+
+### 元の x264 系列の CABAC 整列
+
+Astra が FFmpeg の算術終端に計測を追加し、未編集の NAL を使って終端直後の論理ビット位置を確認しました。停止ビット位置は NAL ヘッダーとエミュレーション防止バイトを除いた RBSP 内の0始まりです。
+
+| 復号順 | 画像 | RBSP 停止ビット位置 | 後続の整列 | NAL 最終バイト |
+| --- | --- | --- | --- | --- |
+| 5 | B、POC 6 | 21,484 | `001` | `0x99` |
+| 6 | B、POC 8 | 20,790 | `1` | `0x93` |
+| 7 | P、POC 14 | 23,556 | `001` | `0xa9` |
+
+規格は、終端復号で最後に取り込まれたビットを停止ビットとし、バイト境界までの後続ビットをゼロと規定します。x264 r3108 のフラッシュ処理は、符号化順のカウンターで選ぶビットを最終出力の最下位ビットに入れます。この3画像ではすべて1となり、実測した最後の整列ビットと一致します。厳格モードと明示例外は従来のままです。POC 6 と8の B は例外範囲外です。 [ITU-T H.264 V15 §§7.3.2.10–11、7.4.2.10–11、9.3.3.2.4](https://www.itu.int/rec/T-REC-H.264-202408-S/en)・[x264 r3108 のフラッシュ処理](https://github.com/mirror/x264/blob/31e19f9/common/cabac.c#L154-L165)・[符号化順カウンター](https://github.com/mirror/x264/blob/31e19f9/encoder/encoder.c#L3218-L3228)
 
 ```sh
 au_dir="$(mktemp -d)"
 python3 -B modules/media/testdata/avc_access_unit/generate.py "$au_dir"
-for name in default_x264 default_x264_four default_x264_shifted reference_b b_two_l0; do
+for name in default_x264 default_x264_four default_x264_shifted reference_b b_two_l0 p_mmco1_normal p_mmco1_strict; do
   ffmpeg -nostdin -loglevel info -i "$au_dir/$name.mp4" \
     -c:v copy -bsf:v trace_headers -f null -
 done
@@ -64,4 +79,4 @@ NICO_AVC_ACCESS_UNIT_TESTDATA="$au_dir" \
   v -prod -cc gcc -d media_reference test modules/media/avc_access_unit_test.v
 ```
 
-表示順の並べ替え、長期参照、参照 B の単一 MMCO 1 以外の適応マーキング、Bの参照リスト変更、複数スライスは対象外です。FFmpegとx264はオフラインで使用します。公開物はソース、試験、生成手順です。
+表示順の並べ替え、長期参照、対応する P・参照 B の範囲を超える適応マーキング、Bの参照リスト変更、複数スライスは対象外です。FFmpegとx264はオフラインで使用します。公開物はソース、試験、生成手順です。
