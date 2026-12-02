@@ -9,13 +9,15 @@
 | `parse_playlist` | UTF-8 のマスター／メディアプレイリスト、画質候補、代替音声の参照、`EXT-X-MAP`、メディアシーケンス、discontinuity の境界と番号。URI は受信時の文字列を保持する。 |
 | `parse_init`、`demux_fragment` | 自己完結した初期化セグメントと、`default-base-is-moof` を使うフラグメント。`avc1`、`mp4a`、`trex`／`tfhd`／`trun` の既定値と上書き、`tfdt`、複数のランとトラック。 |
 | `decode_avc` | H.264 Baseline、8 ビット 4:2:0、プログレッシブ、デブロッキング無効。SPS/PPS 各1個と、全マクロブロックが I_PCM の単一 IDR スライス。最大 1920×1088。 |
-| `decode_aac`、`new_aac_decoder`、`AacDecoder.decode` | AAC-LC モノラル、44.1 / 48 kHz、1024 サンプル、単一チャネル要素。長窓・開始窓・短窓・停止窓、正弦・KBD 窓、スペクトル符号表 1〜11、逆量子化、IMDCT と重畳を経て符号付き 16 ビット PCM を出力する。 |
+| `decode_aac`、`new_aac_decoder`、`AacDecoder.decode` | AAC-LC モノラル（SCE）／ステレオ（CPE）、44.1 / 48 kHz、1 チャネルあたり 1024 サンプル。長窓・開始窓・短窓・停止窓、正弦・KBD 窓、スペクトル符号表 1〜11。ステレオは共通窓と独立窓、帯域別 M/S を扱う。 |
 
 DTS は `tfdt` から各サンプルの duration を積算し、PTS は DTS に composition offset を加算します。オフセットは `trun` v0 では符号なし、v1 では符号付きです。値はトラック固有の整数 tick と timescale で返します。呼び出し側は再生時計へ変換し、discontinuity で状態を切り替えます。サンプルのデータは入力フラグメントを参照するため、利用中の入力とサンプルを読み取り専用として扱います。
 
-連続音声はトラックごとに `new_aac_decoder(track)` でデコーダーを作り、`AacDecoder.decode(sample)` に復号順で渡します。各呼び出しで 1024 サンプルと入力の PTS・timescale を返します。フレーム末尾の窓付き IMDCT 出力を次のフレームへ加算するため、スペクトル帯域ゼロのフレームにも直前の音が残ることがあります。破損・対応外のフレームを拒否した場合は重畳状態を保持します。シークや discontinuity には `reset()`、トラック設定の切り替えには新しいデコーダーを使います。`decode_aac(track, sample)` は初期重畳ゼロでの単一フレーム復号です。
+連続音声はトラックごとに `new_aac_decoder(track)` でデコーダーを作り、`AacDecoder.decode(sample)` に復号順で渡します。各呼び出しで `channels * 1024` 個の符号付き 16 ビット PCM と入力の PTS・timescale を返します。ステレオの `pcm` は L、R の順に交互に並びます。左右それぞれが前の窓形状と窓付き IMDCT の末尾を保持するため、スペクトル帯域ゼロのフレームにも直前の音が残ることがあります。破損・対応外のフレームを拒否した場合は両チャネルの状態を保持します。シークや discontinuity には `reset()`、トラック設定の切り替えには新しいデコーダーを使います。`decode_aac(track, sample)` は初期重畳ゼロでの単一フレーム復号です。
 
-44.1 / 48 kHz では長窓 49 帯域、短窓 14 帯域、短窓のグルーピング、`ZERO_HCB`、スケールファクタ差分、HCB11 のエスケープ値を扱います。通常の構成に加え、SBR の不使用を明示する同期拡張を受理します。`EXT_FILL` 型のフィル要素は長さと範囲を検査して読み飛ばします。他の周波数では `ONLY_LONG_SEQUENCE` かつ `max_sfb=0` の入力を受理します。ステレオの CPE・M/S・強度ステレオ、PNS、pulse、TNS、gain control、SBR、`EXT_FILL` 以外のフィル拡張、単一チャネル要素以外の音声要素は対象外です。Niconico の実 AAC の再生と AAC-LC 規格全体への適合性は未検証です。
+44.1 / 48 kHz では長窓 49 帯域、短窓 14 帯域、短窓のグルーピング、`ZERO_HCB`、スケールファクタ差分、HCB11 のエスケープ値を扱います。共通窓の CPE は `ms_mask_present` の 0（L/R）、1（グループ・帯域別）、2（全帯域 M/S）を受理し、指定された帯域に逆量子化後の `L=M+S`、`R=M−S` を適用します。予約値 3 は拒否します。通常の構成に加え、SBR の不使用を明示する同期拡張を受理します。`EXT_FILL` 型のフィル要素は長さと範囲を検査して読み飛ばします。他の周波数ではモノラルの `ONLY_LONG_SEQUENCE` かつ `max_sfb=0` の入力を受理します。
+
+強度ステレオ、PNS、pulse、TNS、gain control、SBR、`EXT_FILL` 以外のフィル拡張、PCE によるチャネル構成、複数音声要素を持つアクセスユニットは対象外です。Niconico の実 AAC の再生と AAC-LC 規格全体への適合性は未検証です。
 
 取得側が URI の解決、スキーム・オリジンの確認、認可済みのリクエスト、帯域選択、再試行を担当します。このモジュールはファイルやネットワークを開きません。HLS の `METHOD=NONE` 以外のキー指定とセッションキー、対応範囲外の MP4 保護情報や外部データ参照を拒否します。バイト範囲、LL-HLS のパーツ・差分、MP4 の edit list、TS、汎用 MP4、汎用の AVC/AAC ビットストリームは今回の対象外です。
 
@@ -30,7 +32,7 @@ UI は [公式 vlang/ui](https://github.com/vlang/ui) とその標準描画境�
 - プレイリストと fMP4 セグメントの制約。 [RFC 8216](https://www.rfc-editor.org/rfc/rfc8216.html)・[W3C ISO BMFF Byte Stream Format](https://www.w3.org/TR/mse-byte-stream-format-isobmff/)
 - ボックス、サンプル記述、AVC 設定レコード。 [ISO/IEC 14496-12](https://www.iso.org/standard/83102.html)・[ISO/IEC 14496-15](https://www.iso.org/standard/89118.html)
 - AVC の SPS/PPS、スライス、I_PCM と AAC の AudioSpecificConfig、AAC-LC の要素構造。 [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264)・[ISO/IEC 14496-3](https://www.iso.org/standard/76383.html)
-- AAC の構文、逆量子化、フィルタバンク、符号表番号は ISO/IEC 14496-3 Subpart 4 と ISO/IEC 13818-7 の共通の AAC 部分を参照しました。 [ISO/IEC 14496-3:2019](https://www.iso.org/standard/76383.html)・[ISO/IEC 13818-7:2006](https://www.iso.org/standard/43345.html)
+- AAC の構文、逆量子化、フィルタバンク、符号表番号は ISO/IEC 14496-3 Subpart 4 と ISO/IEC 13818-7 の共通の AAC 部分を参照しました。CPE と ICS は 13818-7 の 8.3、M/S は 12.1 に記載されています。 [ISO/IEC 14496-3:2019](https://www.iso.org/standard/76383.html)・[ISO/IEC 13818-7:2006](https://www.iso.org/standard/43345.html)
 - 符号表と帯域境界の数値の出典は Apache-2.0 の Ittiam libxaac 固定版 `2fbadd57bca46693b7a077bcf1513131106d960c` です。C の符号長・符号語を復号木に、帯域幅を累積オフセットに変換しました。生成 V ファイルに著作権、貢献者、変更を記載し、上流の [LICENSE](licenses/libxaac/LICENSE) と [NOTICE](licenses/libxaac/NOTICE) を同梱しています。Astra が上流の両ファイルと再配布条件を独立に確認しました。 [符号表の固定ソース](https://github.com/ittiam-systems/libxaac/blob/2fbadd57bca46693b7a077bcf1513131106d960c/encoder/ixheaace_rom.c#L807)・[帯域幅の固定ソース](https://github.com/ittiam-systems/libxaac/blob/2fbadd57bca46693b7a077bcf1513131106d960c/decoder/ixheaacd_aac_rom.c#L51)・[Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)
 
 表を再生成する場合は、固定リビジョンをチェックアウトした libxaac ディレクトリを指定します。変換スクリプトは Python 3 の標準ライブラリで、出力の全符号語について接頭語の衝突と復号木の完全性を検証します。
@@ -73,6 +75,19 @@ v -stats -d media_reference test modules/media
 | 44.1 kHz | 9 | 9216 | 6301 LSB | 1 LSB | 0.02329 LSB |
 | 48 kHz | 10 | 10240 | 6540 LSB | 1 LSB | 0.01712 LSB |
 
+### ステレオのエンコーダー出力
+
+FFmpeg 7.1.5 のネイティブ AAC-LC エンコーダーで、440 / 990 Hz の合成 PCM を 128 kbps の fMP4 に圧縮します。44.1 / 48 kHz ごとに左のみ、右のみ、同相、逆相の 4 標本を生成します。PNS、TNS、強度ステレオは無効にし、M/S の選択はエンコーダーに委ねます。各周波数で独立窓と、共通窓の M/S マスク 0・1・2 のすべてが観測されました。
+
+純 V 側は fMP4 から、FFmpeg 側は同じアクセスユニットを移した ADTS から復号します。各アクセスユニットに 1024 サンプル／チャネルがあり、デコード順の PTS・DTS と左右の配列位置を検査します。priming と padding を含む全サンプルを、時間位置・利得の補正なしで比較します。
+
+| 周波数 | AU 数／標本 | サンプル数／標本・チャネル | 最大誤差 L / R（許容 1 LSB） | 4 標本で最大の RMS 誤差 |
+| --- | ---: | ---: | ---: | ---: |
+| 44.1 kHz | 9 | 9216 | 1 / 1 LSB | 0.02329 LSB |
+| 48 kHz | 10 | 10240 | 1 / 1 LSB | 0.02795 LSB |
+
+片側入力では反対側の全サンプルがゼロでした。同相標本の左右差は最大 24 LSB、逆相標本の左右和は全サンプルでゼロでした。純 V テストでは、右チャネルの切断、予約マスク、強度ステレオの符号表、終端後の余分なデータを拒否し、その次の正常 AU が対照デコーダーと左右とも完全に一致することを検査します。Astra が CPE・M/S の仕様、参照条件、左右の状態検査を独立にレビューしました。
+
 Linux 上で `x86_64-w64-mingw32-gcc` が PATH にある状態なら、Windows x64 向け標準テストをクロスビルドできます。Windows 上での実行と音声出力は未検証です。
 
 ```sh
@@ -82,5 +97,5 @@ v -skip-running -os windows -arch amd64 -gc none -o /tmp/media-test.exe modules/
 ## 一般動画の再生に残る作業
 
 - H.264 は CAVLC／CABAC の残差、画面内・画面間予測、逆変換とデブロッキング、参照画像、複数スライス、B フレームの表示順を実装し、一般的なエンコーダが出す動きのある連続フレームを独立した復号結果と照合する。
-- AAC はステレオの CPE と M/S、PNS、TNS などへ対応を広げ、44.1 / 48 kHz のステレオで連続フレームの PCM、サンプル数、チャンネル順を検証する。
+- AAC は強度ステレオ、PNS、TNS へ対応を広げ、既定設定のエンコーダー出力や実素材を検証する。
 - 許諾済みの素材から、必要なコンテナ機能とタイムラインの条件を確定する。別プレイリスト音声との同期、シーク、停止と再開、Windows での映像・音声出力を統合して実機で確かめる。
