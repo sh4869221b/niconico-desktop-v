@@ -25,14 +25,20 @@ fn avc_cabac_context(m i8, n i8, slice_qp int) AvcCabacContext {
 	}
 }
 
+enum AvcCabacPaddingPolicy {
+	strict
+	x264_ip
+	x264_b
+}
+
 struct AvcCabac {
 mut:
-	bits                   Bits
-	range                  int
-	offset                 int
-	bins_left              int
-	terminated             bool
-	allow_x264_padding_bit bool
+	bits           Bits
+	range          int
+	offset         int
+	bins_left      int
+	terminated     bool
+	padding_policy AvcCabacPaddingPolicy
 }
 
 // Read CABAC VCL NALs, including non-reference B and escaped trailing zero words.
@@ -188,8 +194,9 @@ fn (a AvcCabac) finish_slice() ! {
 	alignment := bits.read(padding)!
 	// x264 r3108 may set the low bit of the final CABAC byte. Limit the
 	// optional exception to that bit and to slices without a trailing word.
-	if alignment != 0 && !(a.allow_x264_padding_bit && alignment == 1
-		&& bits.pos == bits.data.len * 8) {
+	// The verified B shape has exactly six alignment bits after the stop bit.
+	allow_marker := a.padding_policy == .x264_ip || (a.padding_policy == .x264_b && padding == 6)
+	if alignment != 0 && !(allow_marker && alignment == 1 && bits.pos == bits.data.len * 8) {
 		return error('nonzero codec alignment padding')
 	}
 	trailing := bits.data[bits.pos / 8..]

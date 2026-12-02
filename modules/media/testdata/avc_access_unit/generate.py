@@ -15,14 +15,17 @@ PARAMS = ("threads=1:ref=1:bframes=0:cabac=1:cabac-idc=0:8x8dct=1:"
 
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
-    for name, count, settings in (
-        ("native_sei", 2, ("-preset", "veryfast", "-qp", "18", "-x264-params", PARAMS,
-                           "-use_editlist", "0")),
-        ("default_x264", 3, ()),
+    test_pattern = "testsrc2=s=640x360:r=30"
+    for name, count, source, settings in (
+        ("native_sei", 2, test_pattern, ("-preset", "veryfast", "-qp", "18", "-x264-params",
+                                        PARAMS, "-use_editlist", "0")),
+        ("default_x264", 3, test_pattern, ()),
+        ("default_x264_four", 4, test_pattern, ()),
+        ("default_x264_shifted", 8, test_pattern + ",trim=start_frame=6,setpts=PTS-STARTPTS", ()),
     ):
         video = dest / (name + ".mp4")
         # Direct MP4 output retains the native SEI and complete VCL packets.
-        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=640x360:r=30", "-frames:v", str(count),
+        ffmpeg("-f", "lavfi", "-i", source, "-frames:v", str(count),
                "-pix_fmt", "yuv420p", "-c:v", "libx264", "-profile:v", "high", *settings,
                "-f", "mp4", "-movflags", "empty_moov+default_base_moof+frag_every_frame", video)
         visible = decode(video)

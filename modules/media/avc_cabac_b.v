@@ -428,7 +428,8 @@ fn (mut blend AvcBBlend) predict(anchors [2]VideoFrame, part AvcPartition,
 	}
 }
 
-fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !VideoFrame {
+fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference,
+	options AvcDecoderOptions) !VideoFrame {
 	if sample.sync {
 		return error('AVC non-reference B is not a sync picture')
 	}
@@ -447,7 +448,9 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	}
 	blocks := sps.mb_width * sps.mb_height
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
-	// B keeps strict CABAC trailing validation even with the I/P compatibility option.
+	if options.allow_x264_cabac_padding_bit {
+		a.padding_policy = .x264_b
+	}
 	mut models := avc_cabac_b_models(slice.qp)
 	mut skip := avc_cabac_skip_contexts(.b, 0, slice.qp)!
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)

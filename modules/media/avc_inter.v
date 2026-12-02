@@ -21,8 +21,9 @@ mut:
 
 pub struct AvcDecoderOptions {
 pub:
-	// In a compressed CABAC I/P slice, allow the x264 flush bit only at the last
-	// bit of the RBSP, after the terminating bin and the stop bit were validated.
+	// Allow the x264 flush bit only at the last bit of a compressed CABAC RBSP,
+	// after validating the terminating bin and stop bit. B is limited to
+	// the observed six alignment bits (000001) in a supported non-reference slice.
 	allow_x264_cabac_padding_bit bool
 }
 
@@ -95,7 +96,8 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 		if decoder.b_between_references {
 			return error('High AVC B supports only one picture between the same anchors')
 		}
-		frame := avc_cabac_b_picture(nal, sample, decoder.sps, decoder.pps, reference)!
+		frame := avc_cabac_b_picture(nal, sample, decoder.sps, decoder.pps, reference,
+			decoder.options)!
 		decoder.b_between_references = true
 		return if decoder.sps.crop == AvcCrop{} { frame } else { frame.cropped(decoder.sps.crop) }
 	}

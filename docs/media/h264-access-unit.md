@@ -11,25 +11,43 @@ FFmpeg 7.1.5とlibx264 r3108（`31e19f9`）で、合成 `testsrc2` 640×360・30
 | 系列 | 照合結果 |
 | --- | --- |
 | `native_sei` | High、`veryfast`、固定QP 18、単一参照、Bなし。最初のサンプルに559バイトのtype 5 SEIとIDRがあります。既定の厳格モードでIDRとPの表示691,200サンプル・符号化領域706,560サンプルがFFmpegと完全一致しました。別の対照で規格に従ったAUDだけを先頭に追加し、同じ画素を確認しました。 |
-| `default_x264` | x264の既定設定です。先頭のSEIを検証した後、既定モードはIDRのCABAC末尾を拒否します。明示した互換モードでは、復号順のIDRとPの表示691,200サンプル・符号化領域706,560サンプルがFFmpegと完全一致しました。FFmpegの表示順はIDR・B・Pなので、0番と2番を照合しています。第3パケットは非参照Bです。MB42（I_4x4）を通過し、最後の整列ビットが1のため `nonzero codec alignment padding` で拒否します。[B の対応範囲](h264-cabac-b.md) を参照してください。 |
+| `default_x264` | 既定設定の3画像。厳格モードはIDRの末尾で拒否します。明示オプションでは未編集のIDR・P・非参照Bを復号し、表示1,036,800サンプル・符号化領域1,059,840サンプルがFFmpegと一致します。表示順はIDR・B・Pです。 |
+| `default_x264_four` | 同じ既定設定の4画像。明示オプションでIDRとPの全画素を照合した後、第3パケットの参照Bを拒否します。 |
+| `default_x264_shifted` | 合成入力の先頭6画像を除いて既定設定で8画像を符号化します。明示オプションでIDR・P・非参照Bの全画素を照合した後、第4パケットのPでL0参照リスト変更を拒否します。 |
 
 破損対照は不正長、過大な型・サイズ拡張、SEIのエスケープ、短いUUID、末尾不正、SEIの予算、AUD順序、複数VCL、未対応SEIを検証します。表示タイミングSEIで失敗したPの後は、同じデコーダーで元のPを復号して参照を照合します。
 
 ## CABAC末尾の明示オプション
 
-`new_avc_decoder` は厳格なCABAC末尾検証を使用します。`new_avc_decoder_with_options` で `AvcDecoderOptions{allow_x264_cabac_padding_bit: true}` を指定した場合に限り、圧縮CABAC IDR/Pの終端ビンと停止ビットを検証した後、RBSP最終バイトの残りの整列ビットが `00…01` の形なら受理します。最下位ビットの後に追加のRBSPバイトがある場合はこの例外を適用しません。I_PCMの再始動後は厳格に検証します。SEIの内容による自動切り替えはありません。 [ITU-T H.264 V15 §§7.3.2.10、9.3.3.2.4](https://www.itu.int/rec/T-REC-H.264-202408-S/en)・[x264 r3108のflush処理](https://github.com/mirror/x264/blob/31e19f9/common/cabac.c#L154-L165)
+`new_avc_decoder` は厳格なCABAC末尾検証を使用します。`new_avc_decoder_with_options` で `AvcDecoderOptions{allow_x264_cabac_padding_bit: true}` を指定すると、圧縮CABAC IDR・P・対応範囲内の非参照Bで、最後のマクロブロックの終端ビンと停止ビットを検証した後、RBSP 最終バイトの最下位ビット1個を許容します。IDR/P の整列条件は従来どおり `00…01`、B は実測した6ビットの `000001` に限ります。追加のRBSPバイトがある場合は例外を適用しません。I_PCMの再始動後は厳格に検証します。SEIの内容による自動切り替えはありません。 [ITU-T H.264 V15 §§7.3.2.10、9.3.3.2.4](https://www.itu.int/rec/T-REC-H.264-202408-S/en)・[x264 r3108のflush処理](https://github.com/mirror/x264/blob/31e19f9/common/cabac.c#L154-L165)
 
 Astraは既定x264 IDRで終端時のrangeとoffsetが315、RBSPの停止ビットが58722（0始まり）、後続が `00001` であることを確認しました。最終バイト `0x61` の1ビットだけを診断用コピーで `0x60` に変更した厳格モード対照でも、FFmpegの同じIDR画素に一致しました。実際の互換モードの試験は元のMP4を使います。従来の固定QP 18系列のP末尾 `0xe1` も、明示オプションで全3画像の画素を照合しました。 [Pスライスの独立末尾照合](h264-cabac-tail.md)
 
-互換モードでも、別の整列ビット、停止条件、追加のゼロワードを伴う例外パターンを拒否します。元のx264整列ビットと同じ場所の1ビット破損はビット列から区別できません。Astraがこの限界と、パーサー・互換条件の実装を独立に確認しました。
+### 非参照Bの停止位置
+
+`default_x264` の B は復号順で第3パケット（フレーム番号2、POC 2、`nal_ref_idc=0`）です。FFmpegの `trace_headers` でNALヘッダー込みのビット44〜47に開始前整列 `1111` を確認しました。CABACデータはNALのビット48、RBSPのビット40から始まります。9ビットの初期offsetは482、rangeは510です。
+
+Astraは独立の整数算術リーダーで、純Vが選択したビン種別とコンテキスト状態を使い、元のRBSPを再読しました。全28,974ビン（regular 23,321、bypass 4,732、terminate 921）のカーソル、range、offsetが一致しました。最終マクロブロック直後はrange 300、offset 299で、終了ビンの閾値298に達しています。この判定で追加の入力は消費しません。停止ビットはRBSPのビット22,153（0始まり）、その後の22,154〜22,159は `000001` です。許容するのは最終バイト `0xc1` の最下位ビットです。 [ITU-T H.264 V15 §§7.3.2.10、9.3.3.2.4](https://www.itu.int/rec/T-REC-H.264-202408-S/en)
+
+独立に、FFmpegのH.264デコーダーで最終 `get_cabac_terminate` 後の入力位置を計測しました。16ビット版では `8 * (bytestream - bytestream_start) - 16 + ctz(low)` で、CABACデータ先頭基準で22,114ビット消費、全長22,120ビットと求まります。RBSP基準はヘッダーを含めて40ビットを加えます。末尾は停止ビット込みで `1000001` です。VCL NALは2,771バイト（ヘッダー込み、エミュレーション防止バイトなし）で、Annex Bへストリームコピーする前後とも SHA-256 は `3f507662960647bdc57f7e92ccae1e327ff3b594acaa76f786e34e4bbc31d7a4` でした。x264 r3108 のflush処理は符号化順カウンター2から値1を選び、観測された最下位ビットと一致します。 [FFmpeg 7.1.5のCABAC・スライス処理](https://github.com/FFmpeg/FFmpeg/blob/n7.1.5/libavcodec/h264_slice.c)・[x264 r3108のflush](https://github.com/mirror/x264/blob/31e19f9/common/cabac.c#L154-L165)・[x264の符号化順カウンター](https://github.com/mirror/x264/blob/31e19f9/encoder/encoder.c#L3218-L3228)
+
+試験では未編集の `0xc1` を厳格モードで拒否し、互換モードで画素を照合します。互換モードも、別の整列ビットを立てた `0xc2`・`0xc3`、停止ビットを消した `0x81`、切断、追加ゼロワードを拒否します。停止ビットの位置が異なる既存の B 対照 `0x80 → 0x81` も拒否します。各拒否で参照とBの消費状態が保持されます。x264が立てる位置と同じ最下位ビットの偶発破損は、ビット列から区別できません。
+
+### 参照BとL0参照リスト変更
+
+4画像を別に符号化すると、x264の先読みでGOPが変わります。復号順はIDR（POC 0）、P（POC 6）、参照B（POC 2）、非参照B（POC 4）です。第3パケットは `nal_ref_idc=2`、`slice_type=6`、`frame_num=2` で、V は `unsupported AVC P slice header` で拒否し、確定済みの参照状態を保持します。3画像系列とはアンカーのパケットも異なります。生成物のSHA-256は3画像が `2ece01e73c187229ecd78623c258ddefe2b9f9efcd84aa6a2c17f1589a078662`、4画像が `098793a7a019132406b056cf550afb7924225be952d2c41df864af03c014e9f3` です。
+
+入力開始位置を6画像分進めた別の8画像では、x264設定を変えずにIDR（POC 0）、P（POC 4）、非参照B（POC 2）まで進みます。このBの整列も `000001` で、CABACデータ先頭基準で20,626ビット消費、全長20,632ビットです。先頭3パケットの表示領域1,036,800サンプルと符号化領域1,059,840サンプルがFFmpegと一致しました。第4パケットはP（`frame_num=2`、POC 10）で、`ref_pic_list_modification_flag_l0=1` のため `AVC reference list modifications are unsupported` で拒否します。失敗時は直前の参照とBの消費状態を保持します。このMP4のSHA-256は `872256b4ec5fdd086a876a33db5b41609920b6a0f91abcf8d37f9ea770a32526` です。
 
 ```sh
 au_dir="$(mktemp -d)"
 python3 -B modules/media/testdata/avc_access_unit/generate.py "$au_dir"
-ffmpeg -nostdin -loglevel info -i "$au_dir/default_x264.mp4" \
-  -c:v copy -bsf:v trace_headers -f null -
+for name in default_x264 default_x264_four default_x264_shifted; do
+  ffmpeg -nostdin -loglevel info -i "$au_dir/$name.mp4" \
+    -c:v copy -bsf:v trace_headers -f null -
+done
 NICO_AVC_ACCESS_UNIT_TESTDATA="$au_dir" \
   v -prod -cc gcc -d media_reference test modules/media/avc_access_unit_test.v
 ```
 
-表示順の並べ替え、長期参照、適応マーキング、参照リスト変更、複数スライスは対象外です。FFmpegとx264はオフラインで使用します。公開物はソース、試験、生成手順です。
+表示順の並べ替え、参照B、長期参照、適応マーキング、参照リスト変更、複数スライスは対象外です。FFmpegとx264はオフラインで使用します。公開物はソース、試験、生成手順です。
