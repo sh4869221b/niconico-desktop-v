@@ -2,7 +2,7 @@ name: Native player smoke
 
 on:
   push:
-    branches: [feat/v-360p-public-integration]
+    branches: [feat/v-audio-gap-diagnostics]
 
 permissions:
   contents: read
@@ -42,6 +42,11 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $revision = git rev-parse HEAD
           if ($revision -cne $env:GITHUB_SHA) { throw 'Checkout does not match the workflow commit' }
+
+      - name: Test PCM trace comparison
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -B -m unittest discover -s tests/audio_gap
 
       - name: Install Linux build headers
         if: runner.os == 'Linux'

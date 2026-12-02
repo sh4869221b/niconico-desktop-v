@@ -1,6 +1,6 @@
 # ネイティブプレイヤーの CI スモーク
 
-`feat/v-360p-public-integration` の push で、GitHub ホストの Ubuntu 24.04 と Windows Server 2022 を使って検証します。各ホストで checkout が実行対象の SHA と一致することを確認します。ワークフローのリポジトリ権限はコンテンツの読み取りです。Windows 実行ファイルはランナーの一時ディレクトリで確認します。
+`feat/v-audio-gap-diagnostics` の push で、GitHub ホストの Ubuntu 24.04 と Windows Server 2022 を使って検証します。各ホストで checkout が実行対象の SHA と一致することを確認します。ワークフローのリポジトリ権限はコンテンツの読み取りです。Windows 実行ファイルはランナーの一時ディレクトリで確認します。
 
 ## ツールチェーン
 
@@ -9,6 +9,8 @@
 - Windows はホストの x64 MinGW GCC を使用します。Linux は GCC と X11・EGL・OpenGL の開発ヘッダーを使います。[Windows Server 2022 ランナー](https://github.com/actions/runner-images/blob/main/images/windows/Windows2022-Readme.md)
 
 ## 試験範囲
+
+両ホストで PCM 比較器の合成テストを実行し、途中への無音挿入、入力の順序違い、破損、欠落を判別します。実際の仮想 ALSA 計測は Linux 上で別途再現できます。 [仮想 ALSA の計測](media/audio-gap.md)
 
 両ホストで `modules/app`、`modules/niconico`、`modules/media`、`modules/danmaku`、`modules/librarymodel` と、アプリのプレイヤーおよびライブラリ統合の試験を実行します。合成 fMP4 HLS の復号、フレーム選択、シーク、ステレオ PCM、コメント追従とユーザー NG、ライブラリの保存・復元も対象です。Windows では共有違反時に保存済みデータを保持する試験も実行します。試験は固定の合成データで実行します。
 
