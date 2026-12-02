@@ -658,7 +658,7 @@ fn test_avc_inter_deblock_uses_the_same_edges_for_idc_two_or_inferred_zero() ! {
 		...decoder.pps
 		deblocking_flag: false
 	}
-	assert inter_pixels(avc_p_picture(inferred_nal, inferred, decoder.sps, pps, reference)!) == expected[size..2 * size]
+	assert inter_pixels(avc_p_picture(inferred_nal, inferred, decoder.sps, pps, reference)!.frame) == expected[size..2 * size]
 }
 
 fn test_avc_inter_boundary_strength_uses_luma_coefficients_and_motion_components() {

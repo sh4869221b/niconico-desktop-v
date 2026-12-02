@@ -286,7 +286,7 @@ fn (f CabacQpFixture) check_syntax(decoder AvcDecoder, samples []Sample) ! {
 	for i in 1 .. samples.len {
 		nal := avc_sample_nal(samples[i], decoder.length_size)!
 		mut p_header := avc_cabac_vcl_reader(nal)!
-		slice_qp, filter, _ := avc_p_header(mut p_header, decoder.sps, decoder.pps, u32(i))!
+		slice_qp, filter, _, _ := avc_p_header(mut p_header, decoder.sps, decoder.pps, u32(i))!
 		assert slice_qp == f.slice_qps[i] && filter == f.deblock
 		mut bins := avc_cabac_start(p_header, avc_cabac_single_slice_budget(nal.len, count)!)!
 		mut prob := avc_cabac_p_models(slice_qp)

@@ -53,15 +53,16 @@ fn avc_read_crop(mut r Bits, chroma_width u32, chroma_height u32) !AvcCrop {
 }
 
 struct Pps {
-	id                u32
-	initial_qp        int
-	l0_default        u32
-	chroma_qp_offset  int
-	deblocking_flag   bool
-	cabac             bool
-	weighted_pred     bool
-	transform8x8      bool
-	constrained_intra bool
+	id                 u32
+	initial_qp         int
+	l0_default         u32
+	chroma_qp_offset   int
+	deblocking_flag    bool
+	cabac              bool
+	weighted_pred      bool
+	bottom_poc_present bool
+	transform8x8       bool
+	constrained_intra  bool
 }
 
 fn nal_rbsp(nal []u8, nal_type u8) ![]u8 {
@@ -211,7 +212,11 @@ fn avc_pps(nal []u8, sps Sps, high bool) !Pps {
 		data: nal_rbsp(nal, 8)!
 	}
 	id := r.ue()!
-	if id > 255 || r.ue()! != sps.id || (r.read(1)! == 1) != high || r.read(1)! != 0 || r.ue()! != 0 {
+	if id > 255 || r.ue()! != sps.id || (r.read(1)! == 1) != high {
+		return error('unsupported AVC picture parameters or slice groups')
+	}
+	bottom_poc_present := r.read(1)! == 1
+	if (bottom_poc_present && sps.poc_bits == 0) || r.ue()! != 0 {
 		return error('unsupported AVC picture parameters or slice groups')
 	}
 	l0_default := r.ue()!
@@ -250,15 +255,16 @@ fn avc_pps(nal []u8, sps Sps, high bool) !Pps {
 		r.trailing_rbsp()!
 	}
 	return Pps{
-		id:                id
-		initial_qp:        26 + qp
-		l0_default:        l0_default
-		chroma_qp_offset:  chroma_qp
-		deblocking_flag:   deblocking
-		cabac:             high
-		weighted_pred:     weighted_pred
-		transform8x8:      transform8x8
-		constrained_intra: constrained_intra
+		id:                 id
+		initial_qp:         26 + qp
+		l0_default:         l0_default
+		chroma_qp_offset:   chroma_qp
+		deblocking_flag:    deblocking
+		cabac:              high
+		weighted_pred:      weighted_pred
+		bottom_poc_present: bottom_poc_present
+		transform8x8:       transform8x8
+		constrained_intra:  constrained_intra
 	}
 }
 
@@ -304,6 +310,7 @@ struct AvcSliceHeader {
 	qp        int
 	deblock   AvcDeblock
 	long_term bool
+	poc       AvcPoc0Syntax
 }
 
 fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !AvcSliceHeader {
@@ -313,13 +320,14 @@ fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !AvcSliceHeader {
 		|| r.read(sps.frame_bits)! != 0 || r.ue()! > 65535 {
 		return error('unsupported AVC IDR slice header')
 	}
-	r.read(sps.poc_bits)!
+	poc := avc_poc0_header(mut r, sps, pps)!
 	r.read(1)! // no_output_of_prior_pics_flag: this decoder has no output queue.
 	long_term := r.read(1)! != 0
 	return AvcSliceHeader{
 		qp:        avc_slice_qp(mut r, pps)!
 		deblock:   avc_deblock_header(mut r, pps.deblocking_flag)!
 		long_term: long_term
+		poc:       poc
 	}
 }
 
@@ -373,10 +381,11 @@ pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 		return error('AVC sample is not a supported sync sample')
 	}
 	length_size, sps, pps := avc_config(track.config, false)!
-	return avc_idr(avc_sample_nal(sample, length_size)!, sample, sps, pps, false)
+	picture := avc_idr(avc_sample_nal(sample, length_size)!, sample, sps, pps, false)!
+	return picture.frame
 }
 
-fn avc_idr(nal []u8, sample Sample, sps Sps, pps Pps, short_term_only bool) !VideoFrame {
+fn avc_idr(nal []u8, sample Sample, sps Sps, pps Pps, short_term_only bool) !AvcDecodedPicture {
 	if !sample.sync {
 		return error('AVC IDR needs a sync sample')
 	}
@@ -387,6 +396,7 @@ fn avc_idr(nal []u8, sample Sample, sps Sps, pps Pps, short_term_only bool) !Vid
 	if short_term_only && slice.long_term {
 		return error('AVC long-term reference pictures are unsupported')
 	}
+	poc := slice.poc.derive(sps.poc_bits, AvcPoc0{}, true)!
 	mut qp := slice.qp
 	blocks := sps.mb_width * sps.mb_height
 	// A compressed macroblock needs at least 6 bits for its header and DC token.
@@ -439,7 +449,7 @@ fn avc_idr(nal []u8, sample Sample, sps Sps, pps Pps, short_term_only bool) !Vid
 		slice.deblock.plane(mut cb, picture, for_chroma)
 		slice.deblock.plane(mut cr, picture, for_chroma)
 	}
-	return VideoFrame{
+	return AvcDecodedPicture{VideoFrame{
 		width:     y.stride
 		height:    sps.mb_height * 16
 		y:         y.pixels
@@ -447,5 +457,5 @@ fn avc_idr(nal []u8, sample Sample, sps Sps, pps Pps, short_term_only bool) !Vid
 		cr:        cr.pixels
 		pts:       sample.pts
 		timescale: sample.timescale
-	}
+	}, poc}
 }

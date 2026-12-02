@@ -136,7 +136,7 @@ fn avc_weighted_test_syntax(decoder AvcDecoder, sample Sample, frame u32, expect
 	expected_weights AvcPredWeights, pan bool) ! {
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(nal)!
-	qp, filter, weights := avc_p_header(mut header, decoder.sps, decoder.pps, frame)!
+	qp, filter, weights, _ := avc_p_header(mut header, decoder.sps, decoder.pps, frame)!
 	assert qp == expected_qp && filter == AvcDeblock{true, 0, 0}
 	assert weights == expected_weights
 	mut entropy := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, 920)!)!
@@ -248,6 +248,6 @@ fn test_avc_weighted_p_keeps_strict_tail_and_default_stream_gates() ! {
 	if _ := new_avc_decoder(default_track) {
 		assert false, 'accepted default x264 multiref/POC0 stream'
 	} else {
-		assert err.msg() == 'AVC inter decoding needs POC type 2 and one active short-term reference'
+		assert err.msg() == 'AVC inter decoding needs one active short-term reference'
 	}
 }

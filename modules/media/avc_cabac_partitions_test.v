@@ -185,7 +185,7 @@ fn (f CabacSplitFixture) check_p_syntax(decoder AvcDecoder, sample Sample, frame
 	blocks := width * height
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(nal)!
-	qp, filter, _ := avc_p_header(mut header, decoder.sps, decoder.pps, u32(frame))!
+	qp, filter, _, _ := avc_p_header(mut header, decoder.sps, decoder.pps, u32(frame))!
 	assert qp == f.qp && filter == AvcDeblock{true, 0, 0}
 	mut entropy := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
 	mut models := avc_cabac_p_models(qp)

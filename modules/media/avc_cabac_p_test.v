@@ -31,7 +31,7 @@ fn cabac_p_pixels(frame VideoFrame) []u8 {
 fn cabac_p_trace(decoder AvcDecoder, sample Sample) !(AvcCabacPMacroblock, int) {
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(nal)!
-	qp, deblock, _ := avc_p_header(mut header, decoder.sps, decoder.pps, 1)!
+	qp, deblock, _, _ := avc_p_header(mut header, decoder.sps, decoder.pps, 1)!
 	assert qp == 20
 	assert !deblock.enabled
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, 1)!)!

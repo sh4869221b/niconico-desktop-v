@@ -38,4 +38,4 @@ NICO_AVC_CABAC_P_INTRA_TESTDATA="$cabac_dir" \
   v -prod -cc gcc test modules/media/avc_cabac_p_intra_test.v
 ```
 
-現行のHigh CABAC経路で扱うのはPOC type 2、単一短期参照、単一スライスのI/Pです。B、POC type 0を使う時系列復号、複数参照、P内の制約付きイントラとI_PCMは対象外です。 [単一参照Pの重み付き予測](h264-cabac-weighted-p.md)・[High CABACの対応表](h264-cabac.md)
+現行のHigh CABAC経路で扱うのはPOC type 0または2、単一短期参照、単一スライスのI/Pです。B、複数参照、P内の制約付きイントラとI_PCMは対象外です。 [単一参照Pの重み付き予測](h264-cabac-weighted-p.md)・[POC type 0の照合](h264-poc0.md)

@@ -336,9 +336,9 @@ fn test_cabac_reads_real_libx264_p_and_b_skip_and_termination() ! {
 	assert track.config[1] == 100 // High.
 	assert track.config[4] & 3 == 3
 	if _ := new_avc_decoder(track) {
-		assert false, 'accepted a reordered High B fixture in the single-reference POC 2 decoder'
+		assert false, 'accepted a reordered High B fixture in the single-reference I/P decoder'
 	} else {
-		assert err.msg() == 'AVC inter decoding needs POC type 2 and one active short-term reference'
+		assert err.msg() == 'AVC inter decoding needs one active short-term reference'
 	}
 	samples := demux_fragment(init, data[moofs[0].start..])!
 	assert samples.len == 4

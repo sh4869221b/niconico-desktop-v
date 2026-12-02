@@ -14,6 +14,12 @@ mut:
 struct AvcReference {
 	frame      VideoFrame
 	next_frame u32
+	poc        AvcPoc0
+}
+
+struct AvcDecodedPicture {
+	frame VideoFrame
+	poc   AvcPoc0
 }
 
 const max_avc_cabac_mb_width = 40
@@ -21,14 +27,14 @@ const max_avc_cabac_mb_height = 23
 const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_height
 
 // new_avc_decoder opens the bounded Baseline I/P or up-to-40x23-macroblock High
-// CABAC I4/I8/I16/I_PCM/P subset. Both use one short-term reference and POC type 2.
+// CABAC I4/I8/I16/I_PCM/P subset. Both use one short-term reference and POC type 0 or 2.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	if track.codec != .avc || track.id == 0 || track.timescale == 0 {
 		return error('invalid AVC track')
 	}
 	length_size, sps, pps := avc_config(track.config, true)!
-	if sps.max_refs != 1 || sps.poc_bits != 0 || pps.l0_default != 0 {
-		return error('AVC inter decoding needs POC type 2 and one active short-term reference')
+	if sps.max_refs != 1 || pps.l0_default != 0 {
+		return error('AVC inter decoding needs one active short-term reference')
 	}
 	if pps.cabac {
 		if sps.mb_width > max_avc_cabac_mb_width || sps.mb_height > max_avc_cabac_mb_height
@@ -59,7 +65,7 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	check_sample(decoder.track, sample, .avc)!
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut number := u32(0)
-	frame := match nal[0] & 0x1f {
+	picture := match nal[0] & 0x1f {
 		5 {
 			if decoder.pps.cabac {
 				avc_cabac_idr(nal, sample, decoder.sps, decoder.pps)!
@@ -83,6 +89,7 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 			return error('unsupported AVC picture NAL type')
 		}
 	}
+	frame := picture.frame
 	// Prediction and filtering use the full coded frame. Crop only the independent output.
 	mut reference_frame := frame
 	output := if decoder.sps.crop == AvcCrop{} {
@@ -96,10 +103,11 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	} else {
 		frame.cropped(decoder.sps.crop)
 	}
-	// Commit only after the complete picture and trailing bits have been checked.
+	// Commit the pixels, frame number and POC together after validating the full slice.
 	decoder.reference = AvcReference{
 		frame:      reference_frame
 		next_frame: (number + 1) % (u32(1) << decoder.sps.frame_bits)
+		poc:        picture.poc
 	}
 	return output
 }
@@ -133,8 +141,8 @@ fn avc_crop_plane(source []u8, stride int, left int, top int, width int, height 
 	return packed
 }
 
-// 7.3.4, 7.3.4.1 and 7.3.4.3. POC type 2 has no extra POC fields.
-fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock, AvcPredWeights) {
+// 7.3.3: frame_num and POC precede the reference-list syntax.
+fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock, AvcPredWeights, AvcPoc0Syntax) {
 	first_mb := r.ue()!
 	slice_type := r.ue()!
 	if first_mb != 0 || slice_type !in [u32(0), 5] || r.ue()! != pps.id {
@@ -143,6 +151,7 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock,
 	if r.read(sps.frame_bits)! != next_frame {
 		return error('AVC P frame_num does not follow its reference')
 	}
+	poc := avc_poc0_header(mut r, sps, pps)!
 	if r.read(1)! != 0 && r.ue()! != 0 {
 		return error('AVC P slice must use one active reference')
 	}
@@ -158,7 +167,7 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock,
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
-	return qp, deblock, weights
+	return qp, deblock, weights, poc
 }
 
 struct AvcMotion {
@@ -339,12 +348,13 @@ fn avc_predict_partition(reference VideoFrame, part AvcPartition, motion AvcMoti
 	avc_predict_plane(red, chroma, motion, true, policy.allow_edges, mut cr)!
 }
 
-fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !VideoFrame {
+fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !AvcDecodedPicture {
 	// nal_rbsp also requires a nonzero nal_ref_idc (a reference picture).
 	mut r := Bits{
 		data: nal_rbsp(nal, 1)!
 	}
-	slice_qp, deblock, _ := avc_p_header(mut r, sps, pps, reference.next_frame)!
+	slice_qp, deblock, _, order := avc_p_header(mut r, sps, pps, reference.next_frame)!
+	poc := order.derive(sps.poc_bits, reference.poc, false)!
 	mut qp := slice_qp
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
@@ -413,7 +423,7 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		deblock.plane(mut cb, picture, pps.chroma_qp_offset)
 		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
-	return VideoFrame{
+	return AvcDecodedPicture{VideoFrame{
 		width:     width
 		height:    height
 		y:         y.pixels
@@ -421,5 +431,5 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		cr:        cr.pixels
 		pts:       sample.pts
 		timescale: sample.timescale
-	}
+	}, poc}
 }

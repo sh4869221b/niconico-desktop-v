@@ -32,7 +32,7 @@ fn (mut plane AvcPlane) add_cabac_chroma(x int, y int, coeffs AvcCoefficients, a
 	}
 }
 
-fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
+fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !AvcDecodedPicture {
 	if !sample.sync {
 		return error('AVC IDR needs a sync sample')
 	}
@@ -41,6 +41,7 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
 	if slice.long_term {
 		return error('High AVC CABAC IDR needs a short-term reference')
 	}
+	poc := slice.poc.derive(sps.poc_bits, AvcPoc0{}, true)!
 	blocks := sps.mb_width * sps.mb_height
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
 	mut models := avc_cabac_i_models(slice.qp)
@@ -70,7 +71,7 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
 			if slice.deblock.enabled {
 				return error('High AVC CABAC I_PCM requires disabled deblocking')
 			}
-			return avc_cabac_pcm(sample, a)
+			return AvcDecodedPicture{avc_cabac_pcm(sample, a)!, poc}
 		}
 		state, next_qp, delta := avc_cabac_apply_intra(mut a, mut models, if is_i16 {
 			AvcCabacIntraKind.i16
@@ -96,8 +97,8 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
 		slice.deblock.plane(mut cb, picture, pps.chroma_qp_offset)
 		slice.deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
-	return avc_cabac_frame(sample, y.stride, sps.mb_height * 16, y.pixels, cb.pixels,
-		cr.pixels)
+	return AvcDecodedPicture{avc_cabac_frame(sample, y.stride, sps.mb_height * 16, y.pixels,
+		cb.pixels, cr.pixels), poc}
 }
 
 fn avc_cabac_pcm(sample Sample, a AvcCabac) !VideoFrame {
@@ -119,12 +120,13 @@ fn avc_cabac_pcm(sample Sample, a AvcCabac) !VideoFrame {
 	return avc_cabac_frame(sample, 16, 16, y.pixels, cb.pixels, cr.pixels)
 }
 
-fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !VideoFrame {
+fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !AvcDecodedPicture {
 	if nal[0] & 0x60 == 0 {
 		return error('High AVC CABAC requires a reference P picture')
 	}
 	mut header := avc_cabac_vcl_reader(nal)!
-	slice_qp, deblock, weights := avc_p_header(mut header, sps, pps, reference.next_frame)!
+	slice_qp, deblock, weights, order := avc_p_header(mut header, sps, pps, reference.next_frame)!
+	poc := order.derive(sps.poc_bits, reference.poc, false)!
 	previous := reference.frame
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
@@ -215,7 +217,8 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		deblock.plane(mut cb, picture, pps.chroma_qp_offset)
 		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
-	return avc_cabac_frame(sample, width, height, y.pixels, cb.pixels, cr.pixels)
+	return AvcDecodedPicture{avc_cabac_frame(sample, width, height, y.pixels, cb.pixels,
+		cr.pixels), poc}
 }
 
 fn (mut plane AvcPlane) add_cabac_p_luma(x int, row int, mb AvcCabacPMacroblock, qp int) ! {
