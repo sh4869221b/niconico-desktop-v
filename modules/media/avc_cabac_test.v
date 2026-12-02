@@ -1,0 +1,373 @@
+module media
+
+import os
+import time
+
+fn test_cabac_context_initialization_clips_qp_and_floors_negative_products() {
+	assert avc_cabac_context(20, -15, -8) == AvcCabacContext{
+		state_idx: 62
+	}
+	assert avc_cabac_context(20, -15, 60) == AvcCabacContext{
+		state_idx: 15
+	}
+	assert avc_cabac_context(-28, 127, 26) == AvcCabacContext{
+		state_idx: 17
+		mps:       1
+	}
+	assert avc_cabac_context(0, 127, 26) == AvcCabacContext{
+		state_idx: 62
+		mps:       1
+	}
+	assert avc_cabac_context(23, 33, 21) == AvcCabacContext{}
+	assert avc_cabac_context(23, 33, 22) == AvcCabacContext{
+		mps: 1
+	}
+}
+
+fn test_cabac_skip_context_uses_available_non_skip_neighbors() ! {
+	mut skip := avc_cabac_skip_contexts(.p, 0, 24)!
+	assert skip.models == [
+		AvcCabacContext{
+			state_idx: 3
+			mps:       1
+		},
+		AvcCabacContext{
+			state_idx: 27
+		},
+		AvcCabacContext{
+			state_idx: 32
+		},
+	]!
+	mut a := avc_cabac_start(Bits{ data: [u8(0), 0] }, 4)!
+	assert skip.read(mut a, false, false)!
+	assert !skip.read(mut a, true, false)!
+	assert !skip.read(mut a, false, true)!
+	assert !skip.read(mut a, true, true)!
+	assert skip.models[0].state_idx == 4
+	assert skip.models[1].state_idx == 29
+	assert skip.models[2].state_idx == 33
+	if _ := avc_cabac_skip_contexts(.b, 3, 24) {
+		assert false, 'accepted an out-of-range cabac_init_idc'
+	}
+}
+
+fn test_cabac_alignment_offset_and_input_budget() ! {
+	for header_pos in 1 .. 9 {
+		header := Bits{
+			data: [u8(0xff), 0, 0]
+			pos:  header_pos
+		}
+		a := avc_cabac_start(header, 1)!
+		assert a.bits.pos == 17
+		assert a.range == 510
+		assert a.offset == 0
+		assert header.pos == header_pos
+	}
+	if _ := avc_cabac_start(Bits{ data: [u8(0xfe), 0, 0], pos: 1 }, 1) {
+		assert false, 'accepted a zero CABAC alignment bit'
+	} else {
+		assert err.msg() == 'invalid AVC CABAC alignment bits'
+	}
+	for second in [u8(0x00), 0x80] {
+		if _ := avc_cabac_start(Bits{ data: [u8(0xff), second] }, 1) {
+			assert false, 'accepted forbidden offset 510 or 511'
+		} else {
+			assert err.msg() == 'invalid AVC CABAC initial offset'
+		}
+	}
+	if _ := avc_cabac_start(Bits{ data: [u8(0)] }, 1) {
+		assert false, 'accepted truncated nine-bit initialization'
+	}
+	assert avc_cabac_single_slice_budget(6, 1)! == 160
+	assert avc_cabac_single_slice_budget(max_avc_sample, max_macroblocks)! == avc_cabac_max_bins
+	for limit in [0, avc_cabac_max_bins + 1] {
+		if _ := avc_cabac_start(Bits{ data: [u8(0), 0] }, limit) {
+			assert false, 'accepted an invalid bin budget'
+		}
+	}
+	for bad_geometry in [0, max_macroblocks + 1] {
+		if _ := avc_cabac_single_slice_budget(6, bad_geometry) {
+			assert false, 'accepted a picture size outside the bin budget policy'
+		}
+	}
+}
+
+fn test_cabac_regular_lps_equality_and_bypass() ! {
+	// offset=270 equals the MPS split at 510-240. Bit 9 is 1.
+	mut a := avc_cabac_start(Bits{ data: [u8(0x87), 0x40] }, 3)!
+	mut context := AvcCabacContext{}
+	assert a.regular(mut context)! == 1
+	assert context == AvcCabacContext{
+		mps: 1
+	}
+	assert a.range == 480
+	assert a.offset == 1
+	assert a.bits.pos == 10
+	assert a.bypass()! == 0
+	assert a.offset == 2
+	assert a.bits.pos == 11
+	assert a.terminate()! == 0
+	assert a.range == 478
+	assert a.bits.pos == 11
+
+	// offset=269 falls just below that split and does not read a bit.
+	mut mps := avc_cabac_start(Bits{ data: [u8(0x86), 0x80] }, 1)!
+	assert mps.regular(mut context)! == 1
+	assert context == AvcCabacContext{
+		state_idx: 1
+		mps:       1
+	}
+	assert mps.range == 270
+	assert mps.offset == 269
+	assert mps.bits.pos == 9
+
+	// A bypass decision at equality emits one and subtracts the interval.
+	mut bypass := avc_cabac_start(Bits{ data: [u8(0x7f), 0x80] }, 1)!
+	assert bypass.bypass()! == 1
+	assert bypass.range == 510
+	assert bypass.offset == 0
+	assert bypass.bits.pos == 10
+}
+
+fn test_cabac_renormalization_boundary_and_truncation() ! {
+	mut bits := Bits{
+		data: [u8(0xfe)]
+	}
+	width, offset := avc_cabac_renorm(mut bits, 2, 1)!
+	assert width == 256
+	assert offset == 255
+	assert bits.pos == 7
+	bits.pos = 2
+	if _, _ := avc_cabac_renorm(mut bits, 2, 1) {
+		assert false, 'accepted a six-bit refill that needs seven'
+	}
+	assert bits.pos == 2
+	if _, _ := avc_cabac_renorm(mut bits, 0, 0) {
+		assert false, 'accepted an arithmetic interval that cannot normalize'
+	}
+
+	// The five-bit LPS refill only has four bits left; no state is committed.
+	mut a := avc_cabac_start(Bits{ data: [u8(0xfe), 0x80] }, 6)!
+	a.bits.pos = 12
+	mut context := AvcCabacContext{
+		state_idx: 62
+	}
+	if _ := a.regular(mut context) {
+		assert false, 'accepted a truncated CABAC decision'
+	}
+	assert a.bits.pos == 12
+	assert a.range == 510
+	assert a.offset == 509
+	assert a.bins_left == 6
+	assert context == AvcCabacContext{
+		state_idx: 62
+	}
+	a.bits.pos = 16
+	if _ := a.bypass() {
+		assert false, 'accepted a truncated CABAC bypass'
+	}
+	assert a.offset == 509
+	assert a.bins_left == 6
+}
+
+fn test_cabac_termination_checks_the_consumed_stop_bit_and_zero_words() ! {
+	// Bypass subtracts the odd width 305 from 2*304+1. The new offset
+	// is even, but the last inserted input bit (the stop bit) is still one.
+	mut input_bit := avc_cabac_start(Bits{ data: [u8(0x98), 0x40] }, 3)!
+	mut context := AvcCabacContext{
+		state_idx: 3
+		mps:       1
+	}
+	assert input_bit.regular(mut context)! == 1
+	assert input_bit.bypass()! == 1
+	assert input_bit.offset == 304
+	assert input_bit.terminate()! == 1
+	assert input_bit.bits.pos == 10
+	input_bit.finish_slice()!
+
+	for data in [[u8(0xfe), 0x80], [u8(0xfe), 0x80, 0, 0, 0, 0]] {
+		mut a := avc_cabac_start(Bits{ data: data }, 3)!
+		assert a.terminate()! == 1
+		assert a.range == 508
+		assert a.bits.pos == 9
+		a.finish_slice()!
+		if _ := a.bypass() {
+			assert false, 'accepted a bin after termination'
+		} else {
+			assert err.msg() == 'AVC CABAC engine is terminated'
+		}
+	}
+	mut bad_stop := avc_cabac_start(Bits{ data: [u8(0xfe), 0] }, 1)!
+	if _ := bad_stop.terminate() {
+		assert false, 'accepted a zero stop bit'
+	} else {
+		assert err.msg() == 'invalid AVC CABAC terminating bit'
+	}
+	assert bad_stop.range == 510
+	assert bad_stop.bins_left == 1
+	for data in [[u8(0xfe), 0x81], [u8(0xfe), 0x80, 0], [u8(0xfe), 0x80, 0, 1]] {
+		mut a := avc_cabac_start(Bits{ data: data }, 1)!
+		assert a.terminate()! == 1
+		if _ := a.finish_slice() {
+			assert false, 'accepted invalid slice padding'
+		}
+	}
+}
+
+fn test_cabac_terminate_zero_refills_exactly_one_bit() ! {
+	mut a := avc_cabac_start(Bits{ data: [u8(0x7e), 0xc0] }, 2)!
+	a.range = 256
+	assert a.offset == 253
+	assert a.terminate()! == 0
+	assert a.range == 508
+	assert a.offset == 507
+	assert a.bits.pos == 10
+
+	a.range = 256
+	a.offset = 253
+	a.bits.pos = 16
+	if _ := a.terminate() {
+		assert false, 'accepted a terminating decision with a missing refill bit'
+	}
+	assert a.range == 256
+	assert a.offset == 253
+	assert a.bins_left == 1
+}
+
+fn test_cabac_bin_budget_and_probability_bounds() ! {
+	mut a := avc_cabac_start(Bits{ data: [u8(0), 0] }, 1)!
+	mut invalid := AvcCabacContext{
+		state_idx: 63
+	}
+	if _ := a.regular(mut invalid) {
+		assert false, 'accepted reserved regular context state'
+	}
+	mut context := AvcCabacContext{
+		state_idx: 62
+	}
+	assert a.regular(mut context)! == 0
+	assert context.state_idx == 62
+	assert a.bits.pos == 9
+	if _ := a.terminate() {
+		assert false, 'accepted a bin beyond the budget without reading any more bits'
+	} else {
+		assert err.msg() == 'AVC CABAC bin budget exhausted'
+	}
+	if _ := a.finish_slice() {
+		assert false, 'accepted a slice with no terminating bin'
+	}
+}
+
+fn test_cabac_vcl_reader_keeps_baseline_limits_and_unescapes_padding() ! {
+	// A non-reference VCL NAL ends in one zero word and an emulation byte.
+	nal := [u8(0x01), 0xfe, 0x80, 0, 0, 3]
+	header := avc_cabac_vcl_reader(nal)!
+	assert header.data == [u8(0xfe), 0x80, 0, 0]
+	mut a := avc_cabac_start(header, 1)!
+	assert a.terminate()! == 1
+	a.finish_slice()!
+	for bad_nal in [
+		[u8(0x65), 0, 0, 3, 4],
+		[u8(0x01), 0xfe, 0x80, 0],
+		[u8(0x05), 0xfe, 0x80],
+		[u8(0x81), 0xfe, 0x80],
+	] {
+		if _ := avc_cabac_vcl_reader(bad_nal) {
+			assert false, 'accepted an invalid CABAC NAL'
+		}
+	}
+	if _ := nal_rbsp([u8(0x41), 0xfe, 0x80, 0, 0, 3], 1) {
+		assert false, 'Baseline reader accepted CABAC trailing padding'
+	}
+}
+
+fn test_cabac_reads_real_libx264_p_and_b_skip_and_termination() ! {
+	override := os.getenv('NICO_AVC_CABAC_TESTDATA')
+	dir := if override == '' {
+		os.join_path(os.dir(@FILE), 'testdata', 'avc_cabac')
+	} else {
+		override
+	}
+	data := os.read_bytes(os.join_path(dir, 'cabac.mp4'))!
+	moofs := boxes(data, 0, data.len)!.filter(it.kind == 'moof')
+	assert moofs.len == 4
+	init := parse_init(data[..moofs[0].start])!
+	track := init.tracks[0]
+	assert track.config[1] == 100 // High.
+	assert track.config[4] & 3 == 3
+	if _ := new_avc_decoder(track) {
+		assert false, 'advertised High picture decoding from the CABAC engine alone'
+	}
+	samples := demux_fragment(init, data[moofs[0].start..])!
+	assert samples.len == 4
+	assert samples[1].pts > samples[2].pts
+	for i, sample in samples[1..] {
+		b_picture := i > 0
+		nal := avc_sample_nal(sample, 4)!
+		assert (nal[0] & 0x60 == 0) == b_picture
+		mut header := avc_cabac_vcl_reader(nal)!
+		// Header extent and QPY from FFmpeg trace_headers, checked when regenerated.
+		header.pos = if b_picture { 25 } else { 24 }
+		mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, 1)!)!
+		mut skip := avc_cabac_skip_contexts(if b_picture { .b } else { .p }, 0, 24)!
+		stop := if b_picture { 41 } else { 33 }
+		assert a.bits.pos == stop
+		assert a.offset == if b_picture {
+			449
+		} else {
+			303
+		}
+		assert skip.models[0].state_idx == if b_picture {
+			27
+		} else {
+			3
+		}
+		assert skip.read(mut a, false, false)!
+		assert a.range == if b_picture {
+			451
+		} else {
+			305
+		}
+		assert a.terminate()! == 1
+		assert a.bits.pos == stop
+		if i == 1 {
+			// This native B NAL has a one in the alignment bits after the stop.
+			if _ := a.finish_slice() {
+				assert false, 'accepted a nonzero post-termination alignment bit'
+			} else {
+				assert err.msg() == 'nonzero codec alignment padding'
+			}
+		} else {
+			a.finish_slice()!
+		}
+	}
+}
+
+fn test_cabac_benchmark() ! {
+	$if cabac_bench ? {
+		bins := 1_000_000
+		header := Bits{
+			data: []u8{len: bins / 8 + 2}
+		}
+		mut decision := avc_cabac_start(header, bins)!
+		mut bypass := avc_cabac_start(header, bins)!
+		mut context := AvcCabacContext{
+			state_idx: 62
+		}
+		mut bins_sum := 0
+		mut watch := time.new_stopwatch()
+		for _ in 0 .. bins {
+			bins_sum += decision.regular(mut context)!
+		}
+		regular_time := watch.elapsed().nanoseconds()
+		watch.restart()
+		for _ in 0 .. bins {
+			bins_sum += bypass.bypass()!
+		}
+		bypass_time := watch.elapsed().nanoseconds()
+		println('CABAC ${bins} bins: regular ${regular_time} ns; bypass ${bypass_time} ns')
+		assert bins_sum == 0
+		assert decision.bins_left == 0
+		assert bypass.bins_left == 0
+	}
+}

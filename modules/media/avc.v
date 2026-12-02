@@ -38,12 +38,17 @@ fn nal_rbsp(nal []u8, nal_type u8) ![]u8 {
 	if nal.len < 2 || nal[0] & 0x80 != 0 || nal[0] & 0x60 == 0 || nal[0] & 0x1f != nal_type {
 		return error('unsupported or invalid AVC NAL unit')
 	}
-	mut rbsp := []u8{cap: nal.len - 1}
+	return avc_unescape_rbsp(nal[1..], false)
+}
+
+// 7.4.1.1. A final emulation-prevention byte may wrap a CABAC zero word.
+fn avc_unescape_rbsp(ebsp []u8, cabac bool) ![]u8 {
+	mut rbsp := []u8{cap: ebsp.len}
 	mut zeros := 0
-	for pos in 1 .. nal.len {
-		byte := nal[pos]
+	for pos, byte in ebsp {
 		if zeros == 2 && byte <= 3 {
-			if byte != 3 || pos + 1 == nal.len || nal[pos + 1] > 3 {
+			last := pos + 1 == ebsp.len
+			if byte != 3 || (last && !cabac) || (!last && ebsp[pos + 1] > 3) {
 				return error('invalid AVC emulation-prevention byte')
 			}
 			zeros = 0
