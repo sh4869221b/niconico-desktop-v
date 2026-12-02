@@ -74,7 +74,7 @@ fn avc_b_direct_colocated(slice AvcBSliceHeader, sps Sps, reference AvcReference
 	if !sps.direct_8x8 {
 		return error('High AVC CABAC B direct requires 8x8 inference at macroblock ${pos}')
 	}
-	masks := reference.col_zero[slice.reference_slots[1]]
+	masks := reference.col_zero[slice.l1_slot]
 	if masks.len != sps.mb_width * sps.mb_height {
 		return error('High AVC CABAC B spatial direct needs validated co-located P metadata')
 	}
