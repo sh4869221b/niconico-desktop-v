@@ -47,38 +47,46 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
 	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
 	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
-	mut states := []AvcCabacI16State{len: blocks}
+	mut states := []AvcCabacIState{len: blocks}
+	mut modes := []u8{len: blocks * 16, init: avc_intra4_dc}
 	mut filter_qps := []u8{len: blocks}
 	mut qp := slice.qp
 	mut previous_delta := 0
 	for pos in 0 .. blocks {
 		x := pos % sps.mb_width
 		row := pos / sps.mb_width
-		n := AvcCabacI16Neighbors{
-			left:  if x > 0 { states[pos - 1] } else { AvcCabacI16State{} }
-			above: if row > 0 { states[pos - sps.mb_width] } else { AvcCabacI16State{} }
+		n := AvcCabacINeighbors{
+			left:  if x > 0 { states[pos - 1] } else { AvcCabacIState{} }
+			above: if row > 0 { states[pos - sps.mb_width] } else { AvcCabacIState{} }
 		}
-		// All available neighbours are I16. Table 9-36: zero selects
-		// I_NxN; a one followed by a terminating one selects I_PCM.
-		if models.bin(mut a, 3 + int(n.left.present) + int(n.above.present))! == 0 {
-			return error('High AVC CABAC IDR requires I16 or I_PCM')
-		}
-		if a.terminate()! == 1 {
-			if blocks != 1 {
-				return error('High AVC CABAC multi-MB IDR requires I16')
+		// Table 9-36: zero selects I_NxN; a one followed by a terminating
+		// one selects I_PCM. Available I_NxN neighbours contribute zero.
+		if models.bin(mut a, 3 + int(n.left.i16) + int(n.above.i16))! == 0 {
+			mb := avc_cabac_i4_macroblock(mut a, mut models, n, previous_delta, pps.transform8x8,
+				x, row, y.stride / 4, mut modes)!
+			previous_delta = mb.qp_delta
+			qp = avc_qp_after_delta(qp, mb.qp_delta)
+			mb.reconstruct(x, row, qp, avc_chroma_qp(qp, pps.chroma_qp_offset), modes, mut
+				y, mut cb, mut cr)!
+			states[pos] = mb.state()
+		} else {
+			if a.terminate()! == 1 {
+				if blocks != 1 {
+					return error('High AVC CABAC I_PCM requires a single macroblock')
+				}
+				if slice.deblock.enabled {
+					return error('High AVC CABAC I_PCM requires disabled deblocking')
+				}
+				return avc_cabac_pcm(sample, a)
 			}
-			if slice.deblock.enabled {
-				return error('High AVC CABAC I_PCM requires disabled deblocking')
-			}
-			return avc_cabac_pcm(sample, a)
+			mb := avc_cabac_i16_macroblock(mut a, mut models, n, previous_delta)!
+			previous_delta = mb.qp_delta
+			qp = avc_qp_after_delta(qp, mb.qp_delta)
+			mb.reconstruct(x, row, qp, avc_chroma_qp(qp, pps.chroma_qp_offset), mut y, mut
+				cb, mut cr)!
+			states[pos] = mb.state()
 		}
-		mb := avc_cabac_i16_macroblock(mut a, mut models, n, previous_delta)!
-		previous_delta = mb.qp_delta
-		qp = avc_qp_after_delta(qp, mb.qp_delta)
-		chroma_qp := avc_chroma_qp(qp, pps.chroma_qp_offset)
-		mb.reconstruct(x, row, qp, chroma_qp, mut y, mut cb, mut cr)!
 		filter_qps[pos] = u8(qp)
-		states[pos] = mb.state()
 		a.end_macroblock(pos + 1 == blocks)!
 	}
 	// Intra prediction uses unfiltered edges until the picture is complete.

@@ -16,10 +16,10 @@ struct AvcReference {
 	next_frame u32
 }
 
-const max_avc_cabac_mb_side = 3
+const max_avc_cabac_mb_side = 4
 
-// new_avc_decoder opens the bounded Baseline I/P or up-to-3x3-macroblock High
-// CABAC I16/I_PCM/P subset. Both use one short-term reference and POC type 2.
+// new_avc_decoder opens the bounded Baseline I/P or up-to-4x4-macroblock High
+// CABAC I4/I16/I_PCM/P subset. Both use one short-term reference and POC type 2.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	if track.codec != .avc || track.id == 0 || track.timescale == 0 {
 		return error('invalid AVC track')

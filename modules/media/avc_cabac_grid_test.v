@@ -196,11 +196,11 @@ fn test_cabac_native_grid_dc_flags_from_both_neighbors() ! {
 	}
 }
 
-fn test_cabac_rejects_a_fourth_macroblock_on_either_axis() ! {
-	// Uncropped 64x16 and 16x64 High/CABAC SPS/PPS from synthetic gray x264 input.
+fn test_cabac_rejects_a_fifth_macroblock_on_either_axis() ! {
+	// Uncropped 80x16 and 16x80 High/CABAC SPS/PPS from synthetic gray x264 input.
 	for config in [
-		'0164000affe100176764000aacb4276022000003000200000300141e244d4001000668ee06cb22c0fdf8f800',
-		'0164000affe100176764000aacb4936022000003000200000300141e244d4001000668ee06cb22c0fdf8f800',
+		'0164000affe100176764000aacb42f6022000003000200000300141e244d4001000668ee06cb22c0fdf8f800',
+		'0164000affe100176764000aacb4976022000003000200000300141e244d4001000668ee06cb22c0fdf8f800',
 	] {
 		if _ := new_avc_decoder(Track{
 			id:        1
@@ -222,13 +222,13 @@ fn cabac_grid_verify_syntax(decoder AvcDecoder, samples []Sample) ! {
 	slice := avc_slice_header(mut header, decoder.sps, decoder.pps)!
 	mut entropy := avc_cabac_start(header, avc_cabac_single_slice_budget(idr.len, 4)!)!
 	mut models := avc_cabac_i_models(slice.qp)
-	mut states := [4]AvcCabacI16State{}
+	mut states := [4]AvcCabacIState{}
 	for pos in 0 .. 4 {
-		left := if pos % 2 != 0 { states[pos - 1] } else { AvcCabacI16State{} }
-		above := if pos >= 2 { states[pos - 2] } else { AvcCabacI16State{} }
-		assert models.bin(mut entropy, 3 + int(left.present) + int(above.present))! == 1
+		left := if pos % 2 != 0 { states[pos - 1] } else { AvcCabacIState{} }
+		above := if pos >= 2 { states[pos - 2] } else { AvcCabacIState{} }
+		assert models.bin(mut entropy, 3 + int(left.i16) + int(above.i16))! == 1
 		assert entropy.terminate()! == 0
-		mb := avc_cabac_i16_macroblock(mut entropy, mut models, AvcCabacI16Neighbors{left, above},
+		mb := avc_cabac_i16_macroblock(mut entropy, mut models, AvcCabacINeighbors{left, above},
 			0)!
 		assert mb.luma_mode == if pos >= 2 {
 			AvcPrediction.vertical

@@ -267,13 +267,13 @@ fn (f CabacQpFixture) check_syntax(decoder AvcDecoder, samples []Sample) ! {
 	mut models := avc_cabac_i_models(slice.qp)
 	mut qp := slice.qp
 	mut previous_delta := 0
-	mut intra := []AvcCabacI16State{len: count}
+	mut intra := []AvcCabacIState{len: count}
 	for pos in 0 .. count {
-		left := if pos % width != 0 { intra[pos - 1] } else { AvcCabacI16State{} }
-		above := if pos >= width { intra[pos - width] } else { AvcCabacI16State{} }
-		assert models.bin(mut entropy, 3 + int(left.present) + int(above.present))! == 1
+		left := if pos % width != 0 { intra[pos - 1] } else { AvcCabacIState{} }
+		above := if pos >= width { intra[pos - width] } else { AvcCabacIState{} }
+		assert models.bin(mut entropy, 3 + int(left.i16) + int(above.i16))! == 1
 		assert entropy.terminate()! == 0
-		mb := avc_cabac_i16_macroblock(mut entropy, mut models, AvcCabacI16Neighbors{left, above},
+		mb := avc_cabac_i16_macroblock(mut entropy, mut models, AvcCabacINeighbors{left, above},
 			previous_delta)!
 		previous_delta = mb.qp_delta
 		assert previous_delta == f.qps[0][pos] - qp

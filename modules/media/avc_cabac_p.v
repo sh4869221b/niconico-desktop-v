@@ -86,26 +86,40 @@ fn (mut models AvcCabacModels) mvd(mut a AvcCabac, base int, neighbor_abs int) !
 	return avc_cabac_signed_magnitude(mut a, 9 + escape)
 }
 
-// 9.3.3.1.1.4. A present but uncoded neighbour contributes one here.
-fn (mut models AvcCabacModels) luma_pattern(mut a AvcCabac, n AvcCabacPNeighbors) !int {
+struct AvcCabacPattern {
+	present bool
+	luma    int
+	chroma  int
+}
+
+// 9.3.3.1.1.4. A present but uncoded luma neighbour contributes one here.
+fn (mut models AvcCabacModels) patterns(mut a AvcCabac, left AvcCabacPattern,
+	above AvcCabacPattern) !(int, int) {
 	mut pattern := 0
 	for i in 0 .. 4 {
 		left_uncoded := if i % 2 != 0 {
 			pattern & (1 << (i - 1)) == 0
 		} else {
-			n.left.present && n.left.luma_pattern & (1 << (i + 1)) == 0
+			left.present && left.luma & (1 << (i + 1)) == 0
 		}
 		above_uncoded := if i >= 2 {
 			pattern & (1 << (i - 2)) == 0
 		} else {
-			n.above.present && n.above.luma_pattern & (1 << (i + 2)) == 0
+			above.present && above.luma & (1 << (i + 2)) == 0
 		}
 		inc := int(left_uncoded) + 2 * int(above_uncoded)
 		if models.bin(mut a, 73 + inc)! == 1 {
 			pattern |= 1 << i
 		}
 	}
-	return pattern
+	chroma_nonzero := int(left.chroma != 0) + 2 * int(above.chroma != 0)
+	chroma_ac := int(left.chroma == 2) + 2 * int(above.chroma == 2)
+	chroma := if models.bin(mut a, 77 + chroma_nonzero)! == 1 {
+		1 + models.bin(mut a, 81 + chroma_ac)!
+	} else {
+		0
+	}
+	return pattern, chroma
 }
 
 struct AvcCabacResidualLayout {
@@ -200,6 +214,30 @@ struct AvcCabacAcBlocks {
 	flags  int
 }
 
+fn (mut models AvcCabacModels) luma4_blocks(mut a AvcCabac, pattern int,
+	edges AvcCabacBlockEdges) !AvcCabacAcBlocks {
+	mut coeffs := [16]AvcCoefficients{}
+	mut flags := 0
+	mut nonzero := 0
+	for index in 0 .. 16 {
+		group := 1 << (index / 4)
+		if pattern & group == 0 {
+			continue
+		}
+		x, y := avc_block_position(index, 4)
+		pos := y * 4 + x
+		if models.bin(mut a, 93 + edges.inc(flags, 4, x, y))! != 0 {
+			coeffs[pos] = models.residual(mut a, avc_cabac_luma4_layout)!
+			flags |= 1 << pos
+			nonzero |= group
+		}
+	}
+	if nonzero != pattern {
+		return error('High AVC CABAC luma pattern marks an empty group')
+	}
+	return AvcCabacAcBlocks{coeffs, flags}
+}
+
 // 9.3.3.1.1.9. Adjacent coefficient blocks may be in this MB or across
 // its left/top edges. DC and AC flags are kept separately.
 fn (mut models AvcCabacModels) ac_blocks(mut a AvcCabac, layout AvcCabacResidualLayout,
@@ -283,30 +321,26 @@ struct AvcCabacPMacroblock {
 }
 
 struct AvcCabacPState {
-	present        bool
-	skipped        bool
-	mvd            AvcMotion
-	luma_pattern   int
-	chroma_pattern int
-	luma_flags     int
-	cb_dc          bool
-	cr_dc          bool
-	cb_ac          int
-	cr_ac          int
+	pattern    AvcCabacPattern
+	skipped    bool
+	mvd        AvcMotion
+	luma_flags int
+	cb_dc      bool
+	cr_dc      bool
+	cb_ac      int
+	cr_ac      int
 }
 
 fn (mb AvcCabacPMacroblock) state() AvcCabacPState {
 	return AvcCabacPState{
-		present:        true
-		skipped:        mb.skipped
-		mvd:            mb.mvd
-		luma_pattern:   mb.pattern
-		chroma_pattern: mb.chroma_pattern
-		luma_flags:     mb.luma_flags
-		cb_dc:          mb.chroma.cb_dc.count != 0
-		cr_dc:          mb.chroma.cr_dc.count != 0
-		cb_ac:          mb.chroma.cb_ac.flags
-		cr_ac:          mb.chroma.cr_ac.flags
+		pattern:    AvcCabacPattern{true, mb.pattern, mb.chroma_pattern}
+		skipped:    mb.skipped
+		mvd:        mb.mvd
+		luma_flags: mb.luma_flags
+		cb_dc:      mb.chroma.cb_dc.count != 0
+		cr_dc:      mb.chroma.cr_dc.count != 0
+		cb_ac:      mb.chroma.cb_ac.flags
+		cr_ac:      mb.chroma.cr_ac.flags
 	}
 }
 
@@ -317,8 +351,8 @@ struct AvcCabacPNeighbors {
 
 fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x8 bool,
 	n AvcCabacPNeighbors, previous_delta int) !AvcCabacPMacroblock {
-	left_inter := n.left.present && !n.left.skipped
-	above_inter := n.above.present && !n.above.skipped
+	left_inter := n.left.pattern.present && !n.left.skipped
+	above_inter := n.above.pattern.present && !n.above.skipped
 	if models.bin(mut a, 11 + int(left_inter) + int(above_inter))! == 1 {
 		return AvcCabacPMacroblock{
 			skipped: true
@@ -332,44 +366,15 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 		x: models.mvd(mut a, 40, avc_abs_diff(n.left.mvd.x, 0) + avc_abs_diff(n.above.mvd.x, 0))!
 		y: models.mvd(mut a, 47, avc_abs_diff(n.left.mvd.y, 0) + avc_abs_diff(n.above.mvd.y, 0))!
 	}
-	pattern := models.luma_pattern(mut a, n)!
-	chroma_nonzero := int(n.left.chroma_pattern != 0) + 2 * int(n.above.chroma_pattern != 0)
-	chroma_ac := int(n.left.chroma_pattern == 2) + 2 * int(n.above.chroma_pattern == 2)
-	chroma_pattern := if models.bin(mut a, 77 + chroma_nonzero)! == 1 {
-		1 + models.bin(mut a, 81 + chroma_ac)!
-	} else {
-		0
-	}
-	mut blocks := [16]AvcCoefficients{}
-	mut flags := 0
+	pattern, chroma_pattern := models.patterns(mut a, n.left.pattern, n.above.pattern)!
 	mut qp_delta := 0
 	if pattern != 0 || chroma_pattern != 0 {
 		if pattern != 0 && transform8x8 && models.bin(mut a, 399)! != 0 {
 			return error('High AVC CABAC 8x8 transform is unsupported')
 		}
 		qp_delta = models.qp_delta(mut a, previous_delta)!
-		mut nonzero := 0
-		luma_edges := AvcCabacBlockEdges{
-			left:  n.left.luma_flags
-			above: n.above.luma_flags
-		}
-		for index in 0 .. 16 {
-			group := 1 << (index / 4)
-			if pattern & group == 0 {
-				continue
-			}
-			x, y := avc_block_position(index, 4)
-			pos := y * 4 + x
-			if models.bin(mut a, 93 + luma_edges.inc(flags, 4, x, y))! != 0 {
-				blocks[pos] = models.residual(mut a, avc_cabac_luma4_layout)!
-				flags |= 1 << pos
-				nonzero |= group
-			}
-		}
-		if nonzero != pattern {
-			return error('High AVC CABAC luma pattern marks an empty group')
-		}
 	}
+	blocks := models.luma4_blocks(mut a, pattern, AvcCabacBlockEdges{n.left.luma_flags, n.above.luma_flags})!
 	chroma := models.chroma(mut a, chroma_pattern, AvcCabacChromaEdges{
 		cb_dc_inc: int(n.left.cb_dc) + 2 * int(n.above.cb_dc)
 		cr_dc_inc: int(n.left.cr_dc) + 2 * int(n.above.cr_dc)
@@ -387,8 +392,8 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 		qp_delta:       qp_delta
 		pattern:        pattern
 		chroma_pattern: chroma_pattern
-		luma_flags:     flags
-		luma_blocks:    blocks
+		luma_flags:     blocks.flags
+		luma_blocks:    blocks.coeffs
 		chroma:         chroma
 	}
 }
