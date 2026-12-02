@@ -1,0 +1,6 @@
+[
+  {"position_ms": 2800, "user_key": "fixture-blue", "text": "下に固定", "commands": ["shita", "small", "blue"]},
+  {"position_ms": 100, "user_key": "fixture-red", "text": "上に固定", "commands": ["ue", "big", "red"]},
+  {"position_ms": 100, "user_key": "fixture-blue", "text": "同じ時刻の二番目", "commands": ["naka", "medium", "#12aBC0"]},
+  {"position_ms": 4100, "text": "[括弧] と \"引用\"\n二行目 🙂"}
+]
