@@ -2,7 +2,7 @@ name: Native player smoke
 
 on:
   push:
-    branches: [feat/v-supported-public-search]
+    branches: [feat/v-360p-public-integration]
 
 permissions:
   contents: read
@@ -124,6 +124,7 @@ jobs:
             Write-Host "Running $test"
             v -cc gcc -path "$modules|@vlib|@vmodules" $test
           }
+          v -cc gcc -d demo_360p -path "$modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
 
       - name: Build and inspect Windows x64 player
         if: runner.os == 'Windows'
@@ -131,18 +132,22 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
-          v -arch amd64 -cc gcc -cflags '-static' -d demo_audio -path "$modules|@vlib|@vmodules" -o $exe cmd/niconico-desktop-v
+          foreach ($variant in @('stock', '360p')) {
+            $flags = @()
+            if ($variant -eq '360p') { $flags = @('-d', 'demo_360p') }
+            v -arch amd64 -cc gcc -cflags '-static' -d demo_audio @flags -path "$modules|@vlib|@vmodules" -o $exe cmd/niconico-desktop-v
 
-          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
-          try {
-            if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }
-            $reader.BaseStream.Position = 0x3c
-            $header = $reader.ReadUInt32()
-            $reader.BaseStream.Position = $header
-            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
-              throw 'Expected an x64 PE header'
+            $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+            try {
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }
+              $reader.BaseStream.Position = 0x3c
+              $header = $reader.ReadUInt32()
+              $reader.BaseStream.Position = $header
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+                throw 'Expected an x64 PE header'
+              }
+              Write-Host "Windows x64 PE executable verified ($variant)"
+            } finally {
+              $reader.Dispose()
             }
-            Write-Host 'Windows x64 PE executable verified'
-          } finally {
-            $reader.Dispose()
           }

@@ -16,9 +16,11 @@ struct AvcReference {
 	next_frame u32
 }
 
-const max_avc_cabac_mb_side = 4
+const max_avc_cabac_mb_width = 40
+const max_avc_cabac_mb_height = 23
+const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_height
 
-// new_avc_decoder opens the bounded Baseline I/P or up-to-4x4-macroblock High
+// new_avc_decoder opens the bounded Baseline I/P or up-to-40x23-macroblock High
 // CABAC I4/I16/I_PCM/P subset. Both use one short-term reference and POC type 2.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	if track.codec != .avc || track.id == 0 || track.timescale == 0 {
@@ -28,11 +30,13 @@ pub fn new_avc_decoder(track Track) !AvcDecoder {
 	if sps.max_refs != 1 || sps.poc_bits != 0 || pps.l0_default != 0 {
 		return error('AVC inter decoding needs POC type 2 and one active short-term reference')
 	}
-	if sps.mb_width * sps.mb_height > max_avc_intra_macroblocks {
+	if pps.cabac {
+		if sps.mb_width > max_avc_cabac_mb_width || sps.mb_height > max_avc_cabac_mb_height
+			|| sps.mb_width * sps.mb_height > max_avc_cabac_macroblocks {
+			return error('High AVC CABAC picture exceeds the supported macroblock dimensions')
+		}
+	} else if sps.mb_width * sps.mb_height > max_avc_intra_macroblocks {
 		return error('AVC sequence picture exceeds macroblock limit')
-	}
-	if pps.cabac && (sps.mb_width > max_avc_cabac_mb_side || sps.mb_height > max_avc_cabac_mb_side) {
-		return error('High AVC CABAC picture exceeds the supported macroblock dimensions')
 	}
 	return AvcDecoder{
 		track:       Track{
@@ -79,17 +83,54 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 			return error('unsupported AVC picture NAL type')
 		}
 	}
-	// Commit only after the complete picture and trailing bits have been checked.
-	decoder.reference = AvcReference{
-		frame:      VideoFrame{
+	// Prediction and filtering use the full coded frame. Crop only the independent output.
+	mut reference_frame := frame
+	output := if decoder.sps.crop == AvcCrop{} {
+		reference_frame = VideoFrame{
 			...frame
 			y:  frame.y.clone()
 			cb: frame.cb.clone()
 			cr: frame.cr.clone()
 		}
+		frame
+	} else {
+		frame.cropped(decoder.sps.crop)
+	}
+	// Commit only after the complete picture and trailing bits have been checked.
+	decoder.reference = AvcReference{
+		frame:      reference_frame
 		next_frame: (number + 1) % (u32(1) << decoder.sps.frame_bits)
 	}
-	return frame
+	return output
+}
+
+fn (frame VideoFrame) cropped(crop AvcCrop) VideoFrame {
+	width := frame.width - 2 * (crop.left + crop.right)
+	height := frame.height - 2 * (crop.top + crop.bottom)
+	return VideoFrame{
+		...frame
+		width:  width
+		height: height
+		y:      avc_crop_plane(frame.y, frame.width, crop.left * 2, crop.top * 2, width,
+			height)
+		cb:     avc_crop_plane(frame.cb, frame.width / 2, crop.left, crop.top, width / 2,
+			height / 2)
+		cr:     avc_crop_plane(frame.cr, frame.width / 2, crop.left, crop.top, width / 2,
+			height / 2)
+	}
+}
+
+fn avc_crop_plane(source []u8, stride int, left int, top int, width int, height int) []u8 {
+	start := top * stride + left
+	if width == stride {
+		return source[start..start + width * height].clone()
+	}
+	mut packed := []u8{len: width * height}
+	for row in 0 .. height {
+		first := start + row * stride
+		copy(mut packed[row * width..(row + 1) * width], source[first..first + width])
+	}
+	return packed
 }
 
 // 7.3.4, 7.3.4.1 and 7.3.4.3. POC type 2 has no extra POC fields.
@@ -138,6 +179,18 @@ fn avc_p_partition(mb int, mb_width int, mb_type u32, part_index int) AvcPartiti
 	return AvcPartition{
 		x:      (mb % mb_width) * 16 + if width == 8 { part_index * width } else { 0 }
 		y:      (mb / mb_width) * 16 + if height == 8 { part_index * height } else { 0 }
+		width:  width
+		height: height
+	}
+}
+
+// Table 7-17 and 6.4.2.2. The four 8x8 regions and the partitions
+// within each region are both visited in raster order.
+fn avc_p_subpartition(mb int, mb_width int, region int, width int, height int, index int) AvcPartition {
+	cols := 8 / width
+	return AvcPartition{
+		x:      (mb % mb_width) * 16 + (region % 2) * 8 + (index % cols) * width
+		y:      (mb / mb_width) * 16 + (region / 2) * 8 + (index / cols) * height
 		width:  width
 		height: height
 	}
@@ -205,9 +258,9 @@ fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool) AvcMotion {
 		c = grid.at(x - 1, y - 1)
 	}
 
-	preferred := if part.height == 8 { // 16x8: B for the top, A for the bottom.
+	preferred := if part.width == 16 && part.height == 8 { // 16x8: B for the top, A for the bottom.
 		if part.y % 16 == 0 { b } else { a }
-	} else if part.width == 8 { // 8x16: A for the left, C (or D) for the right.
+	} else if part.width == 8 && part.height == 16 { // 8x16: A for the left, C (or D) for the right.
 		if part.x % 16 == 0 { a } else { c }
 	} else {
 		AvcMotionCell{}

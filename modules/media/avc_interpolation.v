@@ -174,9 +174,7 @@ fn avc_predict_plane(plane AvcReferencePlane, part AvcPartition, motion AvcMotio
 		for row in 0 .. part.height {
 			dst := (part.y + row) * plane.width + part.x
 			src := (y + row) * plane.width + x
-			for col in 0 .. part.width {
-				output[dst + col] = plane.samples[src + col]
-			}
+			copy(mut output[dst..dst + part.width], plane.samples[src..src + part.width])
 		}
 		return
 	}

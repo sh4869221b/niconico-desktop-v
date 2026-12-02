@@ -2,8 +2,14 @@ module main
 
 import media
 
-const demo_width = 64
-const demo_height = 48
+$if demo_360p ? {
+	const demo_width = 640
+	const demo_height = 360
+} $else {
+	const demo_width = 64
+	const demo_height = 48
+}
+
 const ns_per_second = i64(1_000_000_000)
 
 enum DemoRate {
@@ -18,6 +24,9 @@ struct DemoAssets {
 }
 
 fn demo_assets(rate DemoRate) DemoAssets {
+	$if demo_360p ? {
+		return demo_360p_assets(rate)
+	}
 	return match rate {
 		.hz44100 {
 			DemoAssets{
@@ -39,6 +48,29 @@ fn demo_assets(rate DemoRate) DemoAssets {
 					$embed_file('fixtures/48000/seg1.m4s').to_bytes(),
 					$embed_file('fixtures/48000/seg2.m4s').to_bytes(),
 				]
+			}
+		}
+	}
+}
+
+$if demo_360p ? {
+	fn demo_360p_assets(rate DemoRate) DemoAssets {
+		return match rate {
+			.hz44100 {
+				fragment := $embed_file('fixtures/cabac360p/44100/seg0.m4s').to_bytes()
+				DemoAssets{
+					playlist:  $embed_file('fixtures/cabac360p/44100/clip.m3u8').to_string()
+					init:      $embed_file('fixtures/cabac360p/44100/init.mp4').to_bytes()
+					fragments: [fragment]
+				}
+			}
+			.hz48000 {
+				fragment := $embed_file('fixtures/cabac360p/48000/seg0.m4s').to_bytes()
+				DemoAssets{
+					playlist:  $embed_file('fixtures/cabac360p/48000/clip.m3u8').to_string()
+					init:      $embed_file('fixtures/cabac360p/48000/init.mp4').to_bytes()
+					fragments: [fragment]
+				}
 			}
 		}
 	}

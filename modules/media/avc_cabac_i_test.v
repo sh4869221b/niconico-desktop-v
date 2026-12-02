@@ -91,7 +91,7 @@ fn cabac_i16_verify_syntax(decoder AvcDecoder, samples []Sample, fixture CabacI1
 	p_mb := avc_cabac_p_macroblock(mut entropy, mut p_models, decoder.pps.transform8x8,
 		AvcCabacPNeighbors{}, 0, 0, mut deltas)!
 	assert !p_mb.skipped
-	assert p_mb.mvds[0] == AvcMotion{}
+	assert p_mb.parts[0].mvd == AvcMotion{}
 	assert p_mb.pattern == 0
 	assert p_mb.chroma.cb_dc.values[0] == 1
 	assert p_mb.chroma.cr_dc.values[0] == -1
@@ -289,12 +289,12 @@ fn cabac_ac_verify_native_syntax(track Track, samples []Sample, fixture CabacAcF
 		if motion {
 			assert mb.pattern == 15 && mb.chroma_pattern == 2
 			assert mb.chroma.cb_ac.flags != 0 && mb.chroma.cr_ac.flags != 0
-			assert mb.mvds[0].x == if i == 0 && fixture.width == 32 {
+			assert mb.parts[0].mvd.x == if i == 0 && fixture.width == 32 {
 				8
 			} else {
 				0
 			}
-			assert mb.mvds[0].y == if i == 0 && fixture.height == 32 {
+			assert mb.parts[0].mvd.y == if i == 0 && fixture.height == 32 {
 				8
 			} else {
 				0

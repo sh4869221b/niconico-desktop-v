@@ -2,6 +2,10 @@ module main
 
 import danmaku
 
+$if demo_360p ? {
+	import crypto.sha256
+}
+
 fn test_only_moving_fixture_selections_load_synthetic_comments() {
 	for item in [PlayerSelection{ id: 'demo-005' }, PlayerSelection{ id: 'demo-001', fixture: true }] {
 		assert synthetic_comments(item)!.len() == 0
@@ -50,10 +54,12 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 	for rate in [DemoRate.hz44100, .hz48000] {
 		clip := decode_demo_clip(rate)!
 		expected_rate := if rate == .hz44100 { 44100 } else { 48000 }
+		source_ns := $if demo_360p ? { i64(400_000_000) } $else { 3 * ns_per_second }
+		picture_count := $if demo_360p ? { 12 } $else { 36 }
 		assert clip.sample_rate == expected_rate
-		// Three seconds of synthesized PCM plus the first AAC priming frame.
+		// The mux retains the first AAC priming frame.
 		assert clip.channels == 2
-		assert clip.pcm.len == 2 * (3 * expected_rate + 1024)
+		assert clip.pcm.len == 2 * (source_ns * expected_rate / ns_per_second + 1024)
 		mut left_signal, mut right_signal := false, false
 		mut stereo_difference := false
 		for frame in 0 .. clip.pcm.len / 2 {
@@ -65,19 +71,36 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		}
 		assert left_signal && right_signal && stereo_difference
 		assert clip.audio_ns == 0
-		assert clip.pictures.len == 36
+		assert clip.pictures.len == picture_count
 		assert clip.pictures[0].pts_ns == 0
-		assert clip.pictures[0].rgba != clip.pictures[12].rgba
-		assert clip.duration_ns >= 3 * ns_per_second
-		assert clip.duration_ns < 3 * ns_per_second + 24_000_000
+		assert clip.pictures[0].rgba != clip.pictures[picture_count / 3].rgba
+		assert clip.duration_ns >= source_ns
+		assert clip.duration_ns < source_ns + 24_000_000
 		for i in 1 .. clip.pictures.len {
 			assert clip.pictures[i - 1].end_ns == clip.pictures[i].pts_ns
 		}
 		audio_end := clip.audio_ns +
 			presentation_ns(clip.pcm.len / clip.channels, u32(expected_rate))
 		end_offset := clip.pictures.last().end_ns - audio_end
-		video_tick := presentation_ns(1, 12288)
-		assert end_offset > -video_tick && end_offset < video_tick
+		$if demo_360p ? {
+			assert clip.pictures.last().end_ns == source_ns
+			assert end_offset == -presentation_ns(1024, u32(expected_rate))
+			for i, picture in clip.pictures {
+				assert picture.pts_ns == presentation_ns(i, 30)
+			}
+			// Reference CABAC planes converted to the player's BT.601 RGBA layout.
+			for index, expected in {
+				0:  '17dbc3091d15558786d9c16f45e0234ced3a44ecb8630c9ccb2cb714306f9b82'
+				4:  '6aa4fda2dc9a14e94a5614c66b6c9809433c265e1e1666de7e6701a9e3cf1633'
+				11: 'f5a969c147bb14d0d33936bf3c4209357da0136da8ca56cbb568e8c5046ed98b'
+			} {
+				assert clip.pictures[index].rgba.len == 640 * 360 * 4
+				assert sha256.sum(clip.pictures[index].rgba).hex() == expected
+			}
+		} $else {
+			video_tick := presentation_ns(1, 12288)
+			assert end_offset > -video_tick && end_offset < video_tick
+		}
 	}
 }
 

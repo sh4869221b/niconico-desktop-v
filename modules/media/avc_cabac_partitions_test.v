@@ -227,7 +227,7 @@ fn (f CabacSplitFixture) check_p_syntax(decoder AvcDecoder, sample Sample, frame
 		for part_index in 0 .. part_count {
 			part := avc_p_partition(pos, width, mb.mb_type, part_index)
 			pred := motions.predict(part, mb.skipped)
-			delta := mb.mvds[part_index]
+			delta := mb.parts[part_index].mvd
 			mv := AvcMotion{pred.x + delta.x, pred.y + delta.y}
 			if shape == 1 {
 				assert mv == if part_index == 0 {
@@ -290,40 +290,35 @@ fn test_cabac_split_uses_the_first_partition_mvd_per_component() ! {
 		mb := avc_cabac_p_macroblock(mut entropy, mut models, false, AvcCabacPNeighbors{},
 			0, 0, mut deltas)!
 		assert mb.mb_type == u32(index + 1) && !mb.skipped
-		assert mb.mvds[0] == AvcMotion{-3, 33} && mb.mvds[1] == AvcMotion{-1, 2}
+		assert mb.parts[0].mvd == AvcMotion{-3, 33} && mb.parts[1].mvd == AvcMotion{-1, 2}
 		assert mb.pattern == 0 && mb.chroma_pattern == 0
 		entropy.end_macroblock(true)!
 		assert entropy.bits.pos == 43
 	}
 }
 
-fn test_cabac_split_rejects_p8x8_and_truncated_second_mvd() ! {
+fn test_cabac_split_rejects_truncated_second_mvd() ! {
 	// Independent ITU arithmetic vectors, with an empty 1x1 neighbour grid.
-	for index, raw in ['c2c0', 'e3957e', 'f0cc34'] {
+	for index, raw in ['e3957e', 'f0cc34'] {
 		mut entropy := avc_cabac_start(Bits{ data: hex.decode(raw)! }, 60)!
 		mut models := avc_cabac_p_models(24)
 		mut deltas := avc_motion_grid(1, 1)
 		message := if _ := avc_cabac_p_macroblock(mut entropy, mut models, false, AvcCabacPNeighbors{},
 			0, 0, mut deltas)
 		{
-			return error('accepted an unsupported or truncated split macroblock')
+			return error('accepted a truncated split macroblock')
 		} else {
 			err.msg()
 		}
-		if index == 0 {
-			assert message == 'High AVC CABAC P_8x8 is unsupported'
-			assert entropy.bits.pos == 11 && !deltas.at(0, 0).ready
+		assert message == 'truncated or invalid codec bit field'
+		assert entropy.bits.pos == 24
+		assert deltas.at(0, 0).ready
+		assert deltas.at(0, 0).vector == if index == 0 {
+			AvcMotion{8, 0}
 		} else {
-			assert message == 'truncated or invalid codec bit field'
-			assert entropy.bits.pos == 24
-			assert deltas.at(0, 0).ready
-			assert deltas.at(0, 0).vector == if index == 1 {
-				AvcMotion{8, 0}
-			} else {
-				AvcMotion{3, 0}
-			}
-			x, y := if index == 1 { 0, 2 } else { 2, 0 }
-			assert !deltas.at(x, y).ready
+			AvcMotion{3, 0}
 		}
+		x, y := if index == 0 { 0, 2 } else { 2, 0 }
+		assert !deltas.at(x, y).ready
 	}
 }

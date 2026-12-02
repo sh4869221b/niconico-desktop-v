@@ -24,6 +24,32 @@ struct Sps {
 	max_refs      u32
 	mb_width      int
 	mb_height     int
+	crop          AvcCrop
+}
+
+// Progressive, 8-bit 4:2:0 offsets in chroma samples (H.264 §7.4.2.1.1).
+struct AvcCrop {
+	left   int
+	right  int
+	top    int
+	bottom int
+}
+
+fn avc_read_crop(mut r Bits, chroma_width u32, chroma_height u32) !AvcCrop {
+	left := r.ue()!
+	right := r.ue()!
+	top := r.ue()!
+	bottom := r.ue()!
+	if left >= chroma_width || right >= chroma_width - left || top >= chroma_height
+		|| bottom >= chroma_height - top {
+		return error('invalid AVC picture cropping')
+	}
+	return AvcCrop{
+		left:   int(left)
+		right:  int(right)
+		top:    int(top)
+		bottom: int(bottom)
+	}
 }
 
 struct Pps {
@@ -99,8 +125,12 @@ fn avc_sps(nal []u8, profile u8, compatibility u8, level u8) !Sps {
 		return error('unsupported AVC picture dimensions or interlace')
 	}
 	r.read(1)! // direct_8x8_inference_flag applies to inter prediction.
+	mut crop := AvcCrop{}
 	if r.read(1)! != 0 {
-		return error('unsupported AVC cropping')
+		if profile != 100 {
+			return error('unsupported Baseline AVC cropping')
+		}
+		crop = avc_read_crop(mut r, width * 8, height * 8)!
 	}
 	motion := if r.read(1)! != 0 { avc_vui(mut r)! } else { AvcMotionPolicy{} }
 	r.trailing_rbsp()!
@@ -114,6 +144,7 @@ fn avc_sps(nal []u8, profile u8, compatibility u8, level u8) !Sps {
 		max_refs:      max_refs
 		mb_width:      int(width)
 		mb_height:     int(height)
+		crop:          crop
 	}
 }
 

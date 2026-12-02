@@ -58,7 +58,7 @@ fn test_cabac_p_matches_native_mvd_residual_and_full_reference() ! {
 	// Independent ITU trace of native libx264 P1 (QP 20, idc 0).
 	mb, consumed := cabac_p_trace(decoder, samples[1])!
 	assert !mb.skipped
-	assert mb.mvds[0] == AvcMotion{
+	assert mb.parts[0].mvd == AvcMotion{
 		x: 8
 	}
 	assert mb.pattern == 1
@@ -104,7 +104,7 @@ fn test_cabac_p_matches_ac_scan_and_native_escape_paths() ! {
 		mut decoder := new_avc_decoder(track)!
 		mb, _ := cabac_p_trace(decoder, samples[1])!
 		assert !mb.skipped
-		assert mb.mvds[0] == AvcMotion{
+		assert mb.parts[0].mvd == AvcMotion{
 			x: motions[i]
 		}
 		assert mb.pattern == 1
