@@ -72,7 +72,7 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 			if slice.deblock.enabled {
 				return error('High AVC CABAC I_PCM requires disabled deblocking')
 			}
-			return AvcDecodedPicture{avc_cabac_pcm(sample, a)!, poc}
+			return AvcDecodedPicture{avc_cabac_pcm(sample, a)!, poc, []u8{}}
 		}
 		state, next_qp, delta := avc_cabac_apply_intra(mut a, mut models, if is_i16 {
 			AvcCabacIntraKind.i16
@@ -99,7 +99,7 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 		slice.deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
 	return AvcDecodedPicture{avc_cabac_frame(sample, y.stride, sps.mb_height * 16, y.pixels,
-		cb.pixels, cr.pixels), poc}
+		cb.pixels, cr.pixels), poc, []u8{}}
 }
 
 fn avc_cabac_pcm(sample Sample, a AvcCabac) !VideoFrame {
@@ -228,8 +228,13 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		deblock.plane(mut cb, picture, pps.chroma_qp_offset)
 		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
+	col_zero := if sps.direct_8x8 && sps.poc_bits != 0 && sps.max_refs >= 2 {
+		avc_colocated_zero_masks(motion_grid, sps.mb_width, sps.mb_height)
+	} else {
+		[]u8{}
+	}
 	return AvcDecodedPicture{avc_cabac_frame(sample, width, height, y.pixels, cb.pixels,
-		cr.pixels), poc}
+		cr.pixels), poc, col_zero}
 }
 
 fn (res AvcCabacInterResidual) reconstruct(x int, row int, qp int, chroma_qp_offset int,

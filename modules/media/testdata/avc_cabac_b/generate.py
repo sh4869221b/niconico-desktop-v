@@ -37,16 +37,21 @@ def pictures(scratch):
     seed = scratch / "seed.264"
     encode(source, seed, "-f", "h264")
     earlier = decode(seed)
-    shifted = bytearray()
-    for offset, width, height, subsampling in PLANES:
-        shift = 2 // subsampling
-        for y in range(height):
-            row = earlier[offset + y * width:offset + (y + 1) * width]
-            shifted.extend(row[shift:] + row[-1:] * shift)
+    shifted = pan(earlier, 2)
     ip = scratch / "ip.264"
     encode(source + shifted, ip, "-f", "h264")
     later = decode(ip)[-FRAME_SIZE:]
     return source + checkerboard(earlier, later) + shifted
+
+
+def pan(picture, shift_luma):
+    shifted = bytearray()
+    for offset, width, height, subsampling in PLANES:
+        shift = shift_luma // subsampling
+        for y in range(height):
+            row = picture[offset + y * width:offset + (y + 1) * width]
+            shifted.extend(row[shift:] + row[-1:] * shift)
+    return shifted
 
 
 def checkerboard(earlier, later):
@@ -134,12 +139,13 @@ def generate_variable_qp(frames, scratch, dest):
     write_references(output, 4)
 
 
-def with_bi_tile(frames, earlier, later, l1_weights):
+def with_bi_tile(frames, earlier, later, l1_weights, tile=(0, 0)):
     patched = bytearray(frames)
+    left, top = tile
     for frame, weight in enumerate(l1_weights, 1):
         for offset, width, _, subsampling in PLANES:
-            for y in range(16 // subsampling):
-                for x in range(16 // subsampling):
+            for y in range(top // subsampling, (top + 16) // subsampling):
+                for x in range(left // subsampling, (left + 16) // subsampling):
                     index = offset + y * width + x
                     patched[frame * FRAME_SIZE + index] = (
                         (64 - weight) * earlier[index] + weight * later[index] + 32
@@ -162,16 +168,16 @@ def generate_midpoint_bi(frames, scratch, dest):
         write_references(output, 4)
 
 
-def generate_nonmidpoint_bi(frames, scratch, dest):
+def generate_nonmidpoint(frames, scratch, dest, name, phase, suffix, tile):
     frames = frames[:2 * FRAME_SIZE] + frames[FRAME_SIZE:]
-    suffix = ":bframes=2:weightb=1"
-    phase = 8
-    source, calibration = scratch / "bi-pair-cal-source.mp4", scratch / "bi-pair-cal.mp4"
+    suffix += ":bframes=2:weightb=1"
+    source = scratch / (name + "-cal-source.mp4")
+    calibration = scratch / (name + "-cal.mp4")
     encode_final(frames, source, suffix, phase=phase)
     packets = select_gop(source, calibration, 4, phase)
     anchors = decode(calibration)
-    patched = with_bi_tile(frames, anchors[:FRAME_SIZE], anchors[-FRAME_SIZE:], (21, 42))
-    source, output = scratch / "bi-nonmidpoint-source.mp4", dest / "bi-nonmidpoint.mp4"
+    patched = with_bi_tile(frames, anchors[:FRAME_SIZE], anchors[-FRAME_SIZE:], (21, 42), tile)
+    source, output = scratch / (name + "-source.mp4"), dest / (name + ".mp4")
     encode_final(patched, source, suffix, phase=phase)
     native_packets = select_gop(source, output, 4, phase)
     assert native_packets[:2] == packets[:2]
@@ -179,13 +185,53 @@ def generate_nonmidpoint_bi(frames, scratch, dest):
 
     # A separate oracle disables only weighted_bipred_idc in this pinned
     # fixture's avcC PPS. Every packet remains byte-identical.
-    control = scratch / "bi-nonmidpoint-equal.mp4"
+    control = scratch / (name + "-equal.mp4")
     original = output.read_bytes()
     weighted_pps = bytes.fromhex("68ee823cb0")
     assert original.count(weighted_pps) == 1
     control.write_bytes(original.replace(weighted_pps, bytes.fromhex("68ee023cb0")))
     assert packet_hashes(control) == native_packets
-    (dest / "bi-nonmidpoint-equal.yuv").write_bytes(decode(control))
+    (dest / (name + "-equal.yuv")).write_bytes(decode(control))
+
+
+def generate_spatial_pan(frames, scratch, dest):
+    suffix = ":direct=spatial"
+    source, calibration = scratch / "spatial-cal-source.mp4", scratch / "spatial-cal.mp4"
+    encode_final(frames, source, suffix)
+    select_gop(source, calibration, 3)
+    past = decode(calibration)[:FRAME_SIZE]
+    moving = frames[:FRAME_SIZE] + pan(past, 2) + pan(past, 4)
+    moving = with_residual(moving, 4, 1, 24, ((128, 64),))
+    source, three = scratch / "spatial-three-source.mp4", scratch / "spatial-three.mp4"
+    encode_final(moving, source, suffix)
+    packets = select_gop(source, three, 3)
+    future = decode(three)[-FRAME_SIZE:]
+
+    source, output = scratch / "spatial-pan-source.mp4", dest / "spatial-pan.mp4"
+    suffix += ":pbratio=8:zones=8,8,q=0/10,10,q=31"
+    encode_final(moving + future, source, suffix)
+    assert select_gop(source, output, 4)[:3] == packets
+    write_references(output, 4)
+
+
+def generate_spatial_quadrants(frames, scratch, dest):
+    suffix = ":direct=spatial:partitions=p8x8,p4x4"
+    source, calibration = scratch / "quad-cal-source.mp4", scratch / "quad-cal.mp4"
+    encode_final(frames, source, suffix)
+    select_gop(source, calibration, 3)
+    past = decode(calibration)[:FRAME_SIZE]
+    middle, future = pan(past, 2), pan(past, 4)
+    # Leave the top-left 8x8 at MB (6,2) stationary in B and future P.
+    # x264 can partition the co-located P and signal different MVs there.
+    for offset, width, _, subsampling in PLANES:
+        left, top, edge = 96 // subsampling, 32 // subsampling, 8 // subsampling
+        for y in range(top, top + edge):
+            start = offset + y * width + left
+            middle[start:start + edge] = future[start:start + edge] = past[start:start + edge]
+    source, output = scratch / "quad-source.mp4", dest / "spatial-quadrants.mp4"
+    encode_final(frames[:FRAME_SIZE] + middle + future, source, suffix)
+    select_gop(source, output, 3)
+    write_references(output, 3)
 
 
 def generate(dest):
@@ -218,7 +264,10 @@ def generate(dest):
             write_references(output, 4)
         generate_variable_qp(frames, scratch, dest)
         generate_midpoint_bi(frames, scratch, dest)
-        generate_nonmidpoint_bi(frames, scratch, dest)
+        generate_nonmidpoint(frames, scratch, dest, "bi-nonmidpoint", 8, "", (0, 0))
+        generate_spatial_pan(frames, scratch, dest)
+        generate_spatial_quadrants(frames, scratch, dest)
+        generate_nonmidpoint(frames, scratch, dest, "spatial-weighted", 7, ":direct=spatial", (112, 0))
 
 
 if __name__ == "__main__":

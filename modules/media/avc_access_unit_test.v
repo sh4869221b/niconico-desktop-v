@@ -242,7 +242,11 @@ fn test_avc_au_default_x264_strict_and_explicit_tail_mode() ! {
 		avc_au_test_picture(mut compatible, samples[i], visible[display * size..(display + 1) * size],
 			coded[display * full_size..(display + 1) * full_size])!
 	}
-	avc_au_test_decode_reject(mut compatible, samples[2], 'High AVC CABAC B_Skip is unsupported at macroblock 1')
+	anchors := compatible.reference or { return error('missing default x264 anchors') }
+	mut b_header := avc_cabac_vcl_reader(avc_sample_nal(samples[2], 4)!)!
+	assert avc_cabac_b_header(mut b_header, compatible.sps, compatible.pps, anchors)!.spatial_direct
+	assert compatible.sps.direct_8x8 && compatible.pps.weighted_bipred == 2
+	avc_au_test_decode_reject(mut compatible, samples[2], 'High AVC CABAC B macroblock type is outside explicit 16x16 at macroblock 5')
 }
 
 fn test_cabac_b_native_explicit_list0_list1() ! {
@@ -269,7 +273,7 @@ fn test_cabac_b_native_explicit_list0_list1() ! {
 	assert before.next_frame == 2 && before.count == 2
 	vcl := avc_sample_nal(b, 4)!
 	assert vcl[0] == 1 && vcl.last() == 0x80
-	assert avc_b_test_native_syntax(decoder, before, vcl, 18, 2, [776, 144, 0]!)!.len == 0
+	assert avc_b_test_native_syntax(decoder, before, vcl, 18, 2, [776, 144, 0, 0, 0]!)!.len == 0
 	avc_au_test_decode_reject(mut decoder, Sample{ ...b, sync: true }, 'AVC non-reference B is not a sync picture')
 	avc_au_test_decode_reject(mut decoder, Sample{
 		...b
@@ -348,7 +352,7 @@ fn test_cabac_b_native_explicit_list0_list1() ! {
 	assert after_reset.count == 1 && after_reset.next_frame == 1 && after_reset.pocs[0].top == 0
 }
 
-struct AvcBTestResidual {
+struct AvcBTestMacroblock {
 	position       int
 	mode           u8
 	luma_pattern   int
@@ -359,6 +363,8 @@ struct AvcBTestResidual {
 	cb_ac          bool
 	cr_ac          bool
 	vectors        [2]AvcMotion
+	colocated      u8
+	predicted_mode AvcCabacBMode
 }
 
 // Exercise the range check with synthetic decoder metadata while keeping
@@ -385,7 +391,7 @@ fn avc_b_test_far_anchor(decoder AvcDecoder) !AvcDecoder {
 }
 
 fn avc_b_test_native_syntax(decoder AvcDecoder, reference AvcReference, nal []u8,
-	expected_slice_qp int, poc int, expected_modes [3]int) ![]AvcBTestResidual {
+	expected_slice_qp int, poc int, expected_modes [5]int) ![]AvcBTestMacroblock {
 	mut header := avc_cabac_vcl_reader(nal)!
 	sps := decoder.sps
 	slice := avc_cabac_b_header(mut header, sps, decoder.pps, reference)!
@@ -398,32 +404,48 @@ fn avc_b_test_native_syntax(decoder AvcDecoder, reference AvcReference, nal []u8
 	mut skip := avc_cabac_skip_contexts(.b, 0, slice.qp)!
 	mut deltas := avc_b_motion_grids(sps.mb_width, sps.mb_height)
 	mut motion := avc_b_motion_grids(sps.mb_width, sps.mb_height)
-	mut states := []AvcCabacIState{len: blocks}
-	mut counts := [3]int{}
-	mut residuals := []AvcBTestResidual{}
+	mut states := []AvcCabacBState{len: blocks}
+	mut counts := [5]int{}
+	mut residuals := []AvcBTestMacroblock{}
 	mut qp := slice.qp
 	mut previous_delta := 0
 	for pos in 0 .. blocks {
-		left := pos % sps.mb_width != 0
-		above := pos >= sps.mb_width
+		left := if pos % sps.mb_width != 0 { states[pos - 1] } else { AvcCabacBState{} }
+		above := if pos >= sps.mb_width { states[pos - sps.mb_width] } else { AvcCabacBState{} }
 		mode := models.b_mode(mut a, mut skip, left, above, pos)!
 		counts[int(mode)]++
 		part := avc_p_partition(pos, sps.mb_width, 0, 0)
-		mvd := models.b_mvd(mut a, part, mode, mut deltas)!
-		if expected_modes[2] == 0 {
-			assert mvd.vectors[0] == AvcMotion{} && mvd.vectors[1] == AvcMotion{}
+		mut colocated := u8(0)
+		pred := if mode.is_direct() {
+			colocated = avc_b_direct_colocated(slice, sps, reference, pos)!
+			spatial := avc_b_spatial_prediction(part, motion)
+			for region in 0 .. 4 {
+				subpart := avc_p_subpartition(pos, sps.mb_width, region, 8, 8, 0)
+				avc_b_store_motion(spatial.mode, subpart, spatial.region_vectors(colocated,
+					region), mut motion)
+			}
+			spatial
+		} else {
+			mvd := models.b_mvd(mut a, part, mode, mut deltas)!
+			if expected_modes[2] == 0 && expected_modes[3] == 0 && expected_modes[4] == 0 {
+				assert mvd.vectors[0] == AvcMotion{} && mvd.vectors[1] == AvcMotion{}
+			}
+			AvcBPrediction{mode, avc_b_predict_motion(mode, part, mvd.vectors, mut motion)}
 		}
-		vectors := avc_b_predict_motion(mode, part, mvd.vectors, mut motion)
-		n := AvcCabacINeighbors{
-			left:  if left { states[pos - 1] } else { AvcCabacIState{} }
-			above: if above { states[pos - sps.mb_width] } else { AvcCabacIState{} }
+		res := if mode == .skip {
+			AvcCabacInterResidual{}
+		} else {
+			models.inter_residual(mut a, decoder.pps.transform8x8, AvcCabacINeighbors{left.AvcCabacIState, above.AvcCabacIState},
+				previous_delta)!
 		}
-		res := models.inter_residual(mut a, decoder.pps.transform8x8, n, previous_delta)!
 		previous_delta = res.qp_delta
 		qp = avc_qp_after_delta(qp, res.qp_delta)
-		states[pos] = res.state()
-		if res.pattern != 0 || res.chroma_pattern != 0 {
-			residuals << AvcBTestResidual{pos, u8(mode), res.pattern, res.chroma_pattern, res.transform8x8, res.qp_delta, qp, res.chroma.cb_ac.flags != 0, res.chroma.cr_ac.flags != 0, vectors}
+		states[pos] = AvcCabacBState{
+			AvcCabacIState: res.state()
+			mode:           mode
+		}
+		if mode.is_direct() || res.pattern != 0 || res.chroma_pattern != 0 {
+			residuals << AvcBTestMacroblock{pos, u8(mode), res.pattern, res.chroma_pattern, res.transform8x8, res.qp_delta, qp, res.chroma.cb_ac.flags != 0, res.chroma.cr_ac.flags != 0, pred.vectors, colocated, pred.mode}
 		}
 		a.end_macroblock(pos + 1 == blocks)!
 	}
@@ -458,7 +480,7 @@ fn test_cabac_b_native_luma_and_chroma_residuals() ! {
 		before := decoder.reference or { return error('missing residual B anchors') }
 		b := samples[2]
 		vcl := avc_sample_nal(b, 4)!
-		trace := avc_b_test_native_syntax(decoder, before, vcl, 18, 2, [776, 144, 0]!)!
+		trace := avc_b_test_native_syntax(decoder, before, vcl, 18, 2, [776, 144, 0, 0, 0]!)!
 		assert trace.len == 1
 		entry := trace[0]
 		assert entry.position == 165 && entry.transform8x8 == transform8x8
@@ -528,24 +550,29 @@ fn avc_b_test_excluded_headers(decoder AvcDecoder, reference AvcReference, nal [
 	}
 }
 
-fn test_avc_b_rejects_unimplemented_macroblock_prefixes() ! {
-	// QP18, init_idc=0, no neighbours. Offsets 0, 502 and 425
-	// select skip, direct and an unsupported type respectively.
-	for input, reason in {
-		u8(0x00): 'High AVC CABAC B_Skip is unsupported at macroblock 0'
-		u8(0xfb): 'High AVC CABAC B_Direct_16x16 is unsupported at macroblock 0'
-		u8(0xd4): 'High AVC CABAC B macroblock type is outside explicit 16x16 at macroblock 0'
+fn test_avc_b_distinguishes_skip_and_direct_prefixes() ! {
+	for first, expected in {
+		u8(0x00): AvcCabacBMode.skip
+		u8(0xfb): AvcCabacBMode.direct
 	} {
-		mut a := avc_cabac_start(Bits{
-			data: [input, if input == 0xd4 { u8(0x80) } else { u8(0) }]
-		}, 16)!
+		mut a := avc_cabac_start(Bits{ data: [first, u8(0)] }, 16)!
 		mut skip := avc_cabac_skip_contexts(.b, 0, 18)!
 		mut models := avc_cabac_b_models(18)
-		if _ := models.b_mode(mut a, mut skip, false, false, 0) {
-			assert false, 'accepted an unimplemented B macroblock type'
-		} else {
-			assert err.msg() == reason
+		assert models.b_mode(mut a, mut skip, AvcCabacBState{}, AvcCabacBState{}, 0)! == expected
+		state := AvcCabacBState{
+			AvcCabacIState: AvcCabacInterResidual{}.state()
+			mode:           expected
 		}
+		assert state.skip_neighbor() == (expected == .direct)
+		assert !state.type_neighbor() && state.pattern.present
+	}
+	mut a := avc_cabac_start(Bits{ data: [u8(0xd4), 0x80] }, 16)!
+	mut skip := avc_cabac_skip_contexts(.b, 0, 18)!
+	mut models := avc_cabac_b_models(18)
+	if _ := models.b_mode(mut a, mut skip, AvcCabacBState{}, AvcCabacBState{}, 0) {
+		assert false, 'accepted unimplemented B macroblock type'
+	} else {
+		assert err.msg() == 'High AVC CABAC B macroblock type is outside explicit 16x16 at macroblock 0'
 	}
 }
 
@@ -604,7 +631,7 @@ fn test_cabac_b_native_residual_qp_deltas() ! {
 	before := decoder.reference or { return error('missing variable QP reference anchors') }
 	b := samples[2]
 	vcl := avc_sample_nal(b, 4)!
-	trace := avc_b_test_native_syntax(decoder, before, vcl, 24, 2, [780, 140, 0]!)!
+	trace := avc_b_test_native_syntax(decoder, before, vcl, 24, 2, [780, 140, 0, 0, 0]!)!
 	assert trace.map(it.position) == [165, 166, 335, 384]
 	assert trace.map(it.mode) == [u8(0), 1, 0, 0]
 	assert trace.map(it.qp_delta) == [-6, 7, -7, 0]
@@ -636,7 +663,7 @@ fn test_avc_b_explicit_bi_type_prefix() ! {
 	mut a := avc_cabac_start(Bits{ data: [u8(0xf0), 0x80, 0] }, 16)!
 	mut skip := avc_cabac_skip_contexts(.b, 0, 18)!
 	mut models := avc_cabac_b_models(18)
-	assert models.b_mode(mut a, mut skip, false, false, 0)! == .bi
+	assert models.b_mode(mut a, mut skip, AvcCabacBState{}, AvcCabacBState{}, 0)! == .bi
 	assert a.bits.pos == 17
 }
 
@@ -693,7 +720,7 @@ fn test_avc_b_deblock_uses_both_anchors_and_component_thresholds() {
 
 fn avc_b_test_explicit_bi_trace(decoder AvcDecoder, anchors AvcReference, vcl []u8,
 	poc int, chroma_pattern int, l0 int, l1 int) ! {
-	trace := avc_b_test_native_syntax(decoder, anchors, vcl, 18, poc, [776, 143, 1]!)!
+	trace := avc_b_test_native_syntax(decoder, anchors, vcl, 18, poc, [776, 143, 1, 0, 0]!)!
 	assert trace.len == 1
 	mb := trace[0]
 	assert mb.mode == u8(AvcCabacBMode.bi) && mb.position == 0
@@ -805,4 +832,223 @@ fn test_avc_b_native_explicit_bi_nonmidpoint_weights() ! {
 		assert weighted.reference == decoder.reference && weighted.b_between_references
 		avc_au_test_decode_reject(mut weighted, samples[3], 'High AVC B supports only one picture between the same anchors')
 	}
+}
+
+fn test_avc_b_spatial_corner_predicates_and_list_fallback() {
+	mut future := avc_motion_grid(1, 1)
+	future.store_cell(AvcPartition{0, 0, 4, 4}, AvcMotionCell{ ready: true, intra: true })
+	future.store(AvcPartition{12, 0, 4, 4}, AvcMotion{-1, 1})
+	future.store(AvcPartition{0, 12, 4, 4}, AvcMotion{2, 0})
+	future.store_cell(AvcPartition{12, 12, 4, 4}, AvcMotionCell{ ready: true, ref_idx: 1 })
+	// These interior cells may meet the predicate but are not the
+	// representative 4x4 cells for a direct_8x8_inference_flag=1 frame.
+	future.store(AvcPartition{4, 4, 4, 4}, AvcMotion{})
+	masks := avc_colocated_zero_masks(future, 1, 1)
+	assert masks == [u8(2)]
+
+	mut motion := avc_b_motion_grids(2, 1)
+	part := avc_p_partition(1, 2, 0, 0)
+	fallback := avc_b_spatial_prediction(part, motion)
+	assert fallback.mode == .bi
+	assert fallback.vectors[0] == AvcMotion{} && fallback.vectors[1] == AvcMotion{}
+	motion[0].store(avc_p_partition(0, 2, 0, 0), AvcMotion{8, -4})
+	pred := avc_b_spatial_prediction(part, motion)
+	assert pred.mode == .l0
+	for region in 0 .. 4 {
+		vectors := pred.region_vectors(masks[0], region)
+		want := if region == 1 { AvcMotion{} } else { AvcMotion{8, -4} }
+		assert vectors[0] == want && vectors[1] == AvcMotion{}
+	}
+}
+
+fn test_avc_b_native_spatial_pan_and_residual() ! {
+	dir := os.getenv('NICO_AVC_CABAC_B_TESTDATA')
+	if dir == '' {
+		return
+	}
+	name := 'spatial-pan'
+	size, full_size := 345600, 353280
+	track, samples := avc_au_test_load(dir, name, 4)!
+	visible := os.read_bytes(os.join_path(dir, name + '.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, name + '-coded.yuv'))!
+	unfiltered := os.read_bytes(os.join_path(dir, name + '-unfiltered.yuv'))!
+	assert visible.len == 4 * size && coded.len == 4 * full_size && unfiltered.len == visible.len
+	// In this SPS NAL (avcC offset 8), trace_headers locates
+	// frame_mbs_only_flag at bit 67. Reject field-capable sequences up front.
+	mut field_config := track.config.clone()
+	assert field_config[8] & 31 == 7 && field_config[16] & 0x10 != 0
+	field_config[16] ^= 0x10
+	if _ := new_avc_decoder(Track{ ...track, config: field_config }) {
+		assert false, 'accepted a field-capable sequence'
+	} else {
+		assert err.msg() == 'unsupported AVC picture dimensions or interlace'
+	}
+	mut decoder := new_avc_decoder(track)!
+	assert decoder.sps.direct_8x8 && decoder.pps.weighted_bipred == 0
+	avc_au_test_picture(mut decoder, samples[0], visible[..size], coded[..full_size])!
+	before_p := decoder.reference or { return error('missing spatial IDR anchor') }
+	assert before_p.col_zero.len == 0
+	p := avc_sample_nal(samples[1], 4)!
+	if _ := decoder.decode(Sample{
+		...samples[1]
+		data: avc_au_test_pack([
+			p[..p.len - 1],
+		], 4)
+	})
+	{
+		assert false, 'accepted truncated P with incomplete co-located state'
+	}
+	assert (decoder.reference or { return error('lost IDR anchor after rejected P') }) == before_p
+	avc_au_test_picture(mut decoder, samples[1], visible[2 * size..3 * size], coded[2 * full_size..3 * full_size])!
+	stored := decoder.reference or { return error('missing spatial P anchor') }
+	assert stored.col_zero.len == 920
+	b := samples[2]
+	vcl := avc_sample_nal(b, 4)!
+	trace := avc_b_test_native_syntax(decoder, stored, vcl, 18, 2, [1, 0, 0, 918, 1]!)!
+	skips := trace.filter(it.mode == u8(AvcCabacBMode.skip))
+	assert skips.len == 918 && skips.all(it.predicted_mode == .l0)
+	assert skips.filter(it.vectors[0] == AvcMotion{8, 0} && it.colocated == 0).len == 798
+	assert skips.filter(it.vectors[0] == AvcMotion{8, 0} && it.colocated == 15).len == 6
+	direct := trace.filter(it.mode == u8(AvcCabacBMode.direct))
+	assert direct.len == 1
+	mb := direct[0]
+	assert mb.position == 168 && mb.luma_pattern == 1 && mb.chroma_pattern == 2
+	assert mb.cb_ac && mb.cr_ac && !mb.transform8x8 && mb.qp == 18 && mb.qp_delta == 0
+	assert mb.predicted_mode == .l0 && mb.vectors[0] == AvcMotion{8, 0}
+
+	mut temporal := vcl.clone()
+	// trace_headers locates direct_spatial_mv_pred_flag at NAL bit 23.
+	temporal[2] ^= 1
+	avc_au_test_decode_reject(mut decoder, Sample{
+		...b
+		data: avc_au_test_pack([
+			temporal,
+		], 4)
+	}, 'High AVC CABAC B temporal direct is unsupported at macroblock 1')
+	mut without_flag := AvcDecoder{
+		...decoder
+		sps: Sps{
+			...decoder.sps
+			direct_8x8: false
+		}
+	}
+	avc_au_test_decode_reject(mut without_flag, b, 'High AVC CABAC B direct requires 8x8 inference at macroblock 1')
+	mut no_metadata := AvcDecoder{
+		...decoder
+		reference: AvcReference{
+			...stored
+			col_zero: []u8{}
+		}
+	}
+	avc_au_test_decode_reject(mut no_metadata, b, 'High AVC CABAC B spatial direct needs validated co-located P metadata')
+	mut padding := vcl.clone()
+	assert padding.last() & 1 == 0
+	padding[padding.len - 1] |= 1
+	avc_au_test_decode_reject(mut decoder, Sample{
+		...b
+		data: avc_au_test_pack([
+			padding,
+		], 4)
+	}, 'nonzero codec alignment padding')
+
+	avc_au_test_pixels(avc_cabac_b_picture(vcl, b, decoder.sps, decoder.pps, stored)!,
+		coded[full_size..2 * full_size], 368)
+	mut no_b := decoder
+	out := decoder.decode(b)!
+	avc_au_test_pixels(out, visible[size..2 * size], 360)
+	assert out.pts == b.pts && out.timescale == b.timescale
+	assert decoder.reference == no_b.reference && decoder.b_between_references
+	expected_filter := [0, 0, 158]
+	assert avc_b_test_plane_changes(visible[size..2 * size], unfiltered[size..2 * size]) == expected_filter
+	avc_au_test_picture(mut decoder, samples[3], visible[3 * size..], coded[3 * full_size..])!
+	avc_au_test_picture(mut no_b, samples[3], visible[3 * size..], coded[3 * full_size..])!
+	assert decoder.reference == no_b.reference && !decoder.b_between_references
+	avc_au_test_picture(mut decoder, samples[0], visible[..size], coded[..full_size])!
+	reset := decoder.reference or { return error('missing reset anchor') }
+	assert reset.col_zero.len == 0
+}
+
+fn test_avc_b_native_spatial_implicit_weights() ! {
+	dir := os.getenv('NICO_AVC_CABAC_B_TESTDATA')
+	if dir == '' {
+		return
+	}
+	name := 'spatial-weighted'
+	size, full_size := 345600, 353280
+	track, samples := avc_au_test_load(dir, name, 4)!
+	visible := os.read_bytes(os.join_path(dir, name + '.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, name + '-coded.yuv'))!
+	equal := os.read_bytes(os.join_path(dir, name + '-equal.yuv'))!
+	unfiltered := os.read_bytes(os.join_path(dir, name + '-unfiltered.yuv'))!
+	assert visible.len == 4 * size && coded.len == 4 * full_size
+	assert equal.len == visible.len && unfiltered.len == visible.len
+	assert equal[..size] == visible[..size] && equal[3 * size..] == visible[3 * size..]
+	mut decoder := new_avc_decoder(track)!
+	assert decoder.sps.direct_8x8 && decoder.pps.weighted_bipred == 2
+	avc_au_test_picture(mut decoder, samples[0], visible[..size], coded[..full_size])!
+	avc_au_test_picture(mut decoder, samples[1], visible[3 * size..], coded[3 * full_size..])!
+	stored := decoder.reference or { return error('missing weighted spatial anchors') }
+	assert stored.pocs[0].top == 6
+	for index, poc in [2, 4] {
+		mut weighted := decoder
+		mut unweighted := AvcDecoder{
+			...decoder
+			pps: Pps{
+				...decoder.pps
+				weighted_bipred: 0
+			}
+		}
+		b := samples[index + 2]
+		vcl := avc_sample_nal(b, 4)!
+		mut counts := [126, 129, 0, 665, 0]!
+		if index == 1 {
+			counts = [128, 126, 0, 666, 0]!
+		}
+		trace := avc_b_test_native_syntax(decoder, stored, vcl, 18, poc, counts)!
+		assert trace.len == counts[3] && trace.all(it.mode == u8(AvcCabacBMode.skip))
+		assert trace.filter(it.predicted_mode == .l0).len == 16
+		assert trace.filter(it.predicted_mode == .l1).len == 12
+		assert trace.filter(it.predicted_mode == .bi).len == 637 + index
+
+		slot := index + 1
+		want := visible[slot * size..(slot + 1) * size]
+		control := equal[slot * size..(slot + 1) * size]
+		avc_au_test_pixels(avc_cabac_b_picture(vcl, b, decoder.sps, decoder.pps, stored)!,
+			coded[slot * full_size..(slot + 1) * full_size], 368)
+		avc_au_test_pixels(weighted.decode(b)!, want, 360)
+		avc_au_test_pixels(unweighted.decode(b)!, control, 360)
+		want_weight := if index == 0 { [914, 209, 273] } else { [419, 292, 225] }
+		want_filter := if index == 0 { [820, 282, 362] } else { [804, 306, 324] }
+		assert avc_b_test_plane_changes(want, control) == want_weight
+		assert avc_b_test_plane_changes(want, unfiltered[slot * size..(slot + 1) * size]) == want_filter
+		assert weighted.reference == decoder.reference && weighted.b_between_references
+	}
+}
+
+fn test_avc_b_native_spatial_mixed_quadrant_motion() ! {
+	dir := os.getenv('NICO_AVC_CABAC_B_TESTDATA')
+	if dir == '' {
+		return
+	}
+	name := 'spatial-quadrants'
+	size, full_size := 345600, 353280
+	track, samples := avc_au_test_load(dir, name, 3)!
+	visible := os.read_bytes(os.join_path(dir, name + '.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, name + '-coded.yuv'))!
+	assert visible.len == 3 * size && coded.len == 3 * full_size
+	mut decoder := new_avc_decoder(track)!
+	avc_au_test_picture(mut decoder, samples[0], visible[..size], coded[..full_size])!
+	avc_au_test_picture(mut decoder, samples[1], visible[2 * size..], coded[2 * full_size..])!
+	stored := decoder.reference or { return error('missing spatial quadrant anchors') }
+	b := samples[2]
+	vcl := avc_sample_nal(b, 4)!
+	trace := avc_b_test_native_syntax(decoder, stored, vcl, 18, 2, [1, 0, 0, 919, 0]!)!
+	region_mb := trace.filter(it.position == 86)
+	assert region_mb.len == 1
+	assert region_mb[0].mode == u8(AvcCabacBMode.skip)
+	assert region_mb[0].predicted_mode == .l0 && region_mb[0].vectors[0] == AvcMotion{8, 0}
+	assert region_mb[0].colocated == 1 && stored.col_zero[86] == 1
+	avc_au_test_pixels(avc_cabac_b_picture(vcl, b, decoder.sps, decoder.pps, stored)!,
+		coded[full_size..2 * full_size], 368)
+	avc_au_test_pixels(decoder.decode(b)!, visible[size..2 * size], 360)
 }

@@ -31,11 +31,13 @@ struct AvcReference {
 	count      int
 	next_frame u32
 	pocs       [max_avc_cabac_references]AvcPoc0
+	col_zero   []u8 // Latest P picture only, one four-bit mask per macroblock.
 }
 
 struct AvcDecodedPicture {
-	frame VideoFrame
-	poc   AvcPoc0
+	frame    VideoFrame
+	poc      AvcPoc0
+	col_zero []u8
 }
 
 // new_avc_decoder opens the bounded Baseline I/P or up-to-40x23-macroblock High
@@ -150,7 +152,7 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	} else {
 		frame.cropped(decoder.sps.crop)
 	}
-	// Commit the pixels, frame number and POC together after validating the full slice.
+	// Commit the pixels, frame number, POC and direct metadata together after validating the full slice.
 	retained[0] = reference_frame
 	pocs[0] = picture.poc
 	decoder.reference = AvcReference{
@@ -158,6 +160,7 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 		count:      count
 		next_frame: (number + 1) % (u32(1) << decoder.sps.frame_bits)
 		pocs:       pocs
+		col_zero:   picture.col_zero
 	}
 	decoder.b_between_references = false
 	return output
@@ -327,18 +330,23 @@ fn avc_median(a int, b int, c int) int {
 }
 
 // 6.4.11.7, 8.4.1.1 and 8.4.1.3. Available intra cells have refIdx=-1.
-fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool, ref_idx u8) AvcMotion {
+fn (grid AvcMotionGrid) neighbors(part AvcPartition) (AvcMotionCell, AvcMotionCell, AvcMotionCell) {
 	x := part.x / 4
 	y := part.y / 4
 	a := grid.at(x - 1, y)
 	b := grid.at(x, y - 1)
-	if skipped && (!a.ready || !b.ready || (a.has_ref(0) && a.vector == AvcMotion{})
-		|| (b.has_ref(0) && b.vector == AvcMotion{})) {
-		return AvcMotion{}
-	}
 	mut c := grid.at(x + part.width / 4, y - 1)
 	if !c.ready {
 		c = grid.at(x - 1, y - 1)
+	}
+	return a, b, c
+}
+
+fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool, ref_idx u8) AvcMotion {
+	a, b, c := grid.neighbors(part)
+	if skipped && (!a.ready || !b.ready || (a.has_ref(0) && a.vector == AvcMotion{})
+		|| (b.has_ref(0) && b.vector == AvcMotion{})) {
+		return AvcMotion{}
 	}
 	preferred := if part.width == 16 && part.height == 8 { // 16x8: B for the top, A for the bottom.
 		if part.y % 16 == 0 { b } else { a }
@@ -519,5 +527,5 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		cr:        cr.pixels
 		pts:       sample.pts
 		timescale: sample.timescale
-	}, poc}
+	}, poc, []u8{}}
 }

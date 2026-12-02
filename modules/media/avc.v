@@ -22,6 +22,7 @@ struct Sps {
 	frame_bits    int
 	poc_bits      int
 	max_refs      u32
+	direct_8x8    bool
 	mb_width      int
 	mb_height     int
 	crop          AvcCrop
@@ -129,7 +130,7 @@ fn avc_sps(nal []u8, profile u8, compatibility u8, level u8) !Sps {
 	if width > 120 || height > 68 || width * height > max_macroblocks || r.read(1)! != 1 {
 		return error('unsupported AVC picture dimensions or interlace')
 	}
-	r.read(1)! // direct_8x8_inference_flag applies to inter prediction.
+	direct_8x8 := r.read(1)! != 0
 	mut crop := AvcCrop{}
 	if r.read(1)! != 0 {
 		if profile != 100 {
@@ -147,6 +148,7 @@ fn avc_sps(nal []u8, profile u8, compatibility u8, level u8) !Sps {
 		frame_bits:    int(frame_bits_minus_four) + 4
 		poc_bits:      poc_bits
 		max_refs:      max_refs
+		direct_8x8:    direct_8x8
 		mb_width:      int(width)
 		mb_height:     int(height)
 		crop:          crop
@@ -445,5 +447,5 @@ fn avc_idr(nal []u8, sample Sample, sps Sps, pps Pps, short_term_only bool) !Avc
 		cr:        cr.pixels
 		pts:       sample.pts
 		timescale: sample.timescale
-	}, poc}
+	}, poc, []u8{}}
 }

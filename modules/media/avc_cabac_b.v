@@ -1,9 +1,10 @@
 module media
 
 struct AvcBSliceHeader {
-	qp      int
-	deblock AvcDeblock
-	poc     AvcPoc0
+	qp             int
+	deblock        AvcDeblock
+	poc            AvcPoc0
+	spatial_direct bool
 }
 
 // 7.3.3 and 8.2.4.2.3. This subset uses the default lists and activates
@@ -40,7 +41,7 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference) !Avc
 	if past.last_field() >= poc.first_field() || poc.last_field() >= future.first_field() {
 		return error('AVC B picture order does not lie strictly between its anchors')
 	}
-	r.read(1)! // direct_spatial_mv_pred_flag has no effect on explicit non-direct MBs.
+	spatial_direct := r.read(1)! != 0
 	mut l0 := pps.l0_default
 	mut l1 := pps.l1_default
 	if r.read(1)! != 0 {
@@ -62,7 +63,7 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference) !Avc
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
-	return AvcBSliceHeader{qp, deblock, poc}
+	return AvcBSliceHeader{qp, deblock, poc, spatial_direct}
 }
 
 fn avc_cabac_b_models(qp int) AvcCabacModels {
@@ -80,21 +81,40 @@ enum AvcCabacBMode {
 	l0
 	l1
 	bi
+	skip
+	direct
 }
 
 fn (mode AvcCabacBMode) uses(list int) bool {
 	return mode == .bi || int(mode) == list
 }
 
+fn (mode AvcCabacBMode) is_direct() bool {
+	return mode == .skip || mode == .direct
+}
+
+struct AvcCabacBState {
+	AvcCabacIState
+	mode AvcCabacBMode
+}
+
+fn (state AvcCabacBState) skip_neighbor() bool {
+	return state.pattern.present && state.mode != .skip
+}
+
+fn (state AvcCabacBState) type_neighbor() bool {
+	return state.pattern.present && !state.mode.is_direct()
+}
+
 fn (mut models AvcCabacModels) b_mode(mut a AvcCabac, mut skip AvcCabacSkipContexts,
-	left bool, above bool, pos int) !AvcCabacBMode {
-	if skip.read(mut a, left, above)! {
-		return error('High AVC CABAC B_Skip is unsupported at macroblock ${pos}')
+	left AvcCabacBState, above AvcCabacBState, pos int) !AvcCabacBMode {
+	if skip.read(mut a, left.skip_neighbor(), above.skip_neighbor())! {
+		return .skip
 	}
 	// Tables 9-37, 9-39 and 9-41: 0 is direct, 100/101 select
 	// L0/L1, and 110000 selects Bi 16x16.
-	if models.bin(mut a, 27 + int(left) + int(above))! == 0 {
-		return error('High AVC CABAC B_Direct_16x16 is unsupported at macroblock ${pos}')
+	if models.bin(mut a, 27 + int(left.type_neighbor()) + int(above.type_neighbor()))! == 0 {
+		return .direct
 	}
 	if models.bin(mut a, 30)! == 0 {
 		return if models.bin(mut a, 32)! == 0 { AvcCabacBMode.l0 } else { AvcCabacBMode.l1 }
@@ -145,6 +165,16 @@ fn avc_b_predict_motion(mode AvcCabacBMode, part AvcPartition, deltas [2]AvcMoti
 		if mode.uses(list) {
 			pred := motion[list].predict(part, false, 0)
 			vectors[list] = AvcMotion{pred.x + deltas[list].x, pred.y + deltas[list].y}
+		}
+	}
+	avc_b_store_motion(mode, part, vectors, mut motion)
+	return vectors
+}
+
+fn avc_b_store_motion(mode AvcCabacBMode, part AvcPartition, vectors [2]AvcMotion,
+	mut motion [2]AvcMotionGrid) {
+	for list in 0 .. 2 {
+		if mode.uses(list) {
 			motion[list].store(part, vectors[list])
 		} else {
 			// An unused list has refIdx=-1. Its neighbour is still
@@ -152,7 +182,6 @@ fn avc_b_predict_motion(mode AvcCabacBMode, part AvcPartition, deltas [2]AvcMoti
 			motion[list].store_cell(part, AvcMotionCell{ ready: true, intra: true })
 		}
 	}
-	return vectors
 }
 
 struct AvcBWeights {
@@ -200,6 +229,29 @@ fn (weights AvcBWeights) combine(part AvcPartition, stride int, packed []u8, mut
 	}
 }
 
+struct AvcBBlend {
+mut:
+	y  []u8 = []u8{len: 256}
+	cb []u8 = []u8{len: 64}
+	cr []u8 = []u8{len: 64}
+}
+
+fn (mut blend AvcBBlend) predict(anchors [2]VideoFrame, part AvcPartition,
+	prediction AvcBPrediction, weights AvcBWeights, policy AvcMotionPolicy,
+	mut y AvcPlane, mut cb AvcPlane, mut cr AvcPlane) ! {
+	list := int(prediction.mode == .l1)
+	avc_predict_partition(anchors[list], part, prediction.vectors[list], policy, mut y.pixels, mut
+		cb.pixels, mut cr.pixels)!
+	if prediction.mode == .bi {
+		avc_predict_partition_into(anchors[1], part, prediction.vectors[1], policy, true, mut
+			blend.y, mut blend.cb, mut blend.cr)!
+		chroma := AvcPartition{part.x / 2, part.y / 2, part.width / 2, part.height / 2}
+		weights.combine(part, y.stride, blend.y, mut y.pixels)
+		weights.combine(chroma, cb.stride, blend.cb, mut cb.pixels)
+		weights.combine(chroma, cr.stride, blend.cr, mut cr.pixels)
+	}
+}
+
 fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !VideoFrame {
 	if sample.sync {
 		return error('AVC non-reference B is not a sync picture')
@@ -230,10 +282,8 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut deltas := avc_b_motion_grids(sps.mb_width, sps.mb_height)
 	mut motion := avc_b_motion_grids(sps.mb_width, sps.mb_height)
 	// Only the second predictor of the current 16x16 macroblock is needed.
-	mut l1_y := []u8{len: 256}
-	mut l1_cb := []u8{len: 64}
-	mut l1_cr := []u8{len: 64}
-	mut states := []AvcCabacIState{len: blocks}
+	mut blend := AvcBBlend{}
+	mut states := []AvcCabacBState{len: blocks}
 	mut filter_qps := []u8{len: blocks}
 	mut filter_transforms := []bool{len: blocks}
 	mut qp := slice.qp
@@ -241,44 +291,55 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	for pos in 0 .. blocks {
 		x := pos % sps.mb_width
 		row := pos / sps.mb_width
-		left, above := x > 0, row > 0
-		n := AvcCabacINeighbors{
-			left:  if left { states[pos - 1] } else { AvcCabacIState{} }
-			above: if above { states[pos - sps.mb_width] } else { AvcCabacIState{} }
-		}
-		// Every decoded MB is non-skip and non-direct. Residual neighbours
-		// stay available even when they use the opposite reference list.
+		left := if x > 0 { states[pos - 1] } else { AvcCabacBState{} }
+		above := if row > 0 { states[pos - sps.mb_width] } else { AvcCabacBState{} }
 		mode := models.b_mode(mut a, mut skip, left, above, pos)!
 		part := avc_p_partition(pos, sps.mb_width, 0, 0)
-		mvd := models.b_mvd(mut a, part, mode, mut deltas)!
-		res := models.inter_residual(mut a, pps.transform8x8, n, previous_delta) or {
-			return error('High AVC CABAC B residual at macroblock ${pos}: ${err.msg()}')
+		colocated := if mode.is_direct() {
+			avc_b_direct_colocated(slice, sps, reference, pos)!
+		} else {
+			u8(0)
+		}
+		prediction := if mode.is_direct() {
+			// Direct doesn't code an MVD. Its entries in the syntax
+			// grid remain zero even when the reconstructed MV is not.
+			avc_b_spatial_prediction(part, motion)
+		} else {
+			mvd := models.b_mvd(mut a, part, mode, mut deltas)!
+			AvcBPrediction{mode, avc_b_predict_motion(mode, part, mvd.vectors, mut motion)}
+		}
+		res := if mode == .skip {
+			AvcCabacInterResidual{}
+		} else {
+			models.inter_residual(mut a, pps.transform8x8, AvcCabacINeighbors{left.AvcCabacIState, above.AvcCabacIState},
+				previous_delta) or {
+				return error('High AVC CABAC B residual at macroblock ${pos}: ${err.msg()}')
+			}
 		}
 		qp = avc_qp_after_delta(qp, res.qp_delta)
 		previous_delta = res.qp_delta
-		mv := avc_b_predict_motion(mode, part, mvd.vectors, mut motion)
-		if mode == .bi {
-			// A uni-only picture never uses the two-anchor POC difference.
-			if needs_implicit_weights {
-				weights = avc_b_implicit_weights(reference.pocs[1].first_field(), slice.poc.first_field(),
-					reference.pocs[0].first_field())!
-				needs_implicit_weights = false
+		if prediction.mode == .bi && needs_implicit_weights {
+			weights = avc_b_implicit_weights(reference.pocs[1].first_field(), slice.poc.first_field(),
+				reference.pocs[0].first_field())!
+			needs_implicit_weights = false
+		}
+		if mode.is_direct() {
+			for region in 0 .. 4 {
+				subpart := avc_p_subpartition(pos, sps.mb_width, region, 8, 8, 0)
+				vectors := prediction.region_vectors(colocated, region)
+				avc_b_store_motion(prediction.mode, subpart, vectors, mut motion)
+				blend.predict(anchors, subpart, AvcBPrediction{prediction.mode, vectors},
+					weights, sps.motion, mut y, mut cb, mut cr)!
 			}
-			avc_predict_partition(anchors[0], part, mv[0], sps.motion, mut y.pixels, mut
-				cb.pixels, mut cr.pixels)!
-			avc_predict_partition_into(anchors[1], part, mv[1], sps.motion, true, mut
-				l1_y, mut l1_cb, mut l1_cr)!
-			chroma := AvcPartition{part.x / 2, part.y / 2, 8, 8}
-			weights.combine(part, width, l1_y, mut y.pixels)
-			weights.combine(chroma, width / 2, l1_cb, mut cb.pixels)
-			weights.combine(chroma, width / 2, l1_cr, mut cr.pixels)
 		} else {
-			list := int(mode)
-			avc_predict_partition(anchors[list], part, mv[list], sps.motion, mut y.pixels, mut
-				cb.pixels, mut cr.pixels)!
+			blend.predict(anchors, part, prediction, weights, sps.motion, mut y, mut cb, mut
+				cr)!
 		}
 		res.reconstruct(x, row, qp, pps.chroma_qp_offset, mut y, mut cb, mut cr)!
-		states[pos] = res.state()
+		states[pos] = AvcCabacBState{
+			AvcCabacIState: res.state()
+			mode:           mode
+		}
 		filter_qps[pos] = u8(qp)
 		filter_transforms[pos] = res.transform8x8
 		a.end_macroblock(pos + 1 == blocks)!
