@@ -321,9 +321,9 @@ fn test_avc_rejects_changed_trailing_bits_and_bad_emulation() ! {
 	}
 }
 
-fn test_aac_rejects_unsupported_band_count_and_extra_elements() ! {
+fn test_aac_rejects_invalid_band_count_and_extra_elements() ! {
 	init := parse_init(fixture_init())!
-	for bytes in [[u8(0), 0xc8, 0x10, 0x07], [u8(0), 0xc8, 0, 0],
+	for bytes in [[u8(0), 0xc8, 0x1f, 0x87], [u8(0), 0xc8, 0, 0],
 		[u8(0), 0xc8, 0]] {
 		if _ := decode_aac(init.tracks[1], Sample{ track_id: 2, timescale: 48000, data: bytes }) {
 			assert false
@@ -529,17 +529,16 @@ fn test_aac_rejects_invalid_units_without_changing_overlap() ! {
 	extra << u8(0)
 	mut padding := units[0].clone()
 	padding[padding.len - 1] |= 1
-	mut short_window := units[0].clone()
-	short_window[2] |= 0x80
 	mut predicted := units[0].clone()
 	predicted[3] |= 0x40
-	for data in [extra, padding, short_window, predicted, []u8{len: 65},
+	truncated_fill := aac_test_bits('110' + '0111' + '0000' + '000000000000000000000')
+	sbr_fill := aac_test_bits('110' + '0001' + '1101' + '000000000000000000000')
+	for data in [extra, padding, predicted, truncated_fill, sbr_fill, []u8{len:
+		max_aac_access_unit + 1},
 	// Invalid section lengths, reserved codebook, intensity and noise.
 		aac_test_bits(header + '011100000'), aac_test_bits(header + '011100010'),
 		aac_test_bits(header + '011111111'), aac_test_bits(header + '110000001'),
 		aac_test_bits(header + '110100001'), aac_test_bits(header + '111100001'),
-		// Unsupported scalefactor delta +2 or HCB7 magnitude 3.
-		aac_test_bits(header + '011100001110000000111'), aac_test_bits(spectral + '11101000111'),
 		// Pulse, TNS and gain control, plus an unexpected element after spectrum.
 		aac_test_bits(header + '0111000010100'), aac_test_bits(header + '0111000010010'),
 		aac_test_bits(header + '0111000010001'), aac_test_bits(spectral + '00110')] {
@@ -565,28 +564,59 @@ fn test_aac_rejects_invalid_units_without_changing_overlap() ! {
 	assert decoder.decode(aac_test_sample(track, units[3], 2))!.pcm.all(it == 0)
 }
 
-fn test_aac_rejects_unsupported_rate_and_kbd_spectrum() ! {
+fn test_aac_coded_bands_require_a_supported_rate() ! {
 	units := aac_test_units()
 	track_32k := aac_test_track(5)
 	if _ := decode_aac(track_32k, aac_test_sample(track_32k, units[0], 0)) {
 		assert false
 	}
 	assert decode_aac(track_32k, aac_test_sample(track_32k, units[2], 0))!.pcm.all(it == 0)
+}
 
+fn test_aac_applies_previous_window_shape() ! {
+	units := aac_test_units()
 	track := aac_test_track(3)
 	mut decoder := new_aac_decoder(track)!
-	mut kbd_signal := units[0].clone()
-	kbd_signal[2] |= 0x20
-	if _ := decoder.decode(aac_test_sample(track, kbd_signal, 0)) {
-		assert false
-	}
 	kbd_silence := [u8(0), 0xc8, 0x20, 0x07]
 	assert decoder.decode(aac_test_sample(track, kbd_silence, 0))!.pcm.all(it == 0)
-	if _ := decoder.decode(aac_test_sample(track, units[0], 1)) {
+	kbd_left := decoder.decode(aac_test_sample(track, units[0], 1))!
+	decoder.reset()
+	sine_left := decoder.decode(aac_test_sample(track, units[0], 0))!
+	assert kbd_left.pcm.any(it != 0)
+	assert sine_left.pcm.any(it != 0)
+	assert kbd_left.pcm != sine_left.pcm
+}
+
+fn test_aac_escape_magnitudes_are_bounded() ! {
+	mut minimum := Bits{
+		data: aac_test_bits('00000')
+	}
+	assert aac_escape_magnitude(mut minimum)! == 16
+	mut maximum := Bits{
+		data: aac_test_bits('111111110' + '111111111111')
+	}
+	assert aac_escape_magnitude(mut maximum)! == 8191
+	mut too_large := Bits{
+		data: aac_test_bits('111111111')
+	}
+	if _ := aac_escape_magnitude(mut too_large) {
 		assert false
 	}
-	decoder.reset()
-	assert decoder.decode(aac_test_sample(track, units[0], 0))!.pcm.any(it != 0)
+}
+
+fn test_aac_sync_extension_must_signal_sbr_absent() ! {
+	base := fixture_esds()
+	mut extended := base[..28].clone()
+	extended[5] += 3 // ES descriptor size
+	extended[10] += 3 // DecoderConfigDescriptor size
+	extended[25] += 3 // AudioSpecificConfig size
+	extended << [u8(0x56), 0xe5, 0]
+	extended << base[28..]
+	assert aac_rate(extended)! == 48000
+	extended[30] |= 0x80 // sbrPresentFlag
+	if _ := aac_rate(extended) {
+		assert false
+	}
 }
 
 fn test_aac_nonzero_ffmpeg_reference() ! {
@@ -624,6 +654,76 @@ fn test_aac_nonzero_ffmpeg_reference() ! {
 				}
 			}
 			println('${track.timescale} Hz mono AAC, ${pcm.len / 2} samples, max absolute error ${max_error} LSB')
+			assert max_error <= 1
+		}
+	}
+}
+
+fn test_aac_encoder_output_matches_ffmpeg_through_fragmented_mp4() ! {
+	$if media_reference ? {
+		dir := os.join_path(os.temp_dir(), 'nico-aac-encoder-' + rand.uuid_v4())
+		os.mkdir(dir)!
+		defer {
+			os.rmdir_all(dir) or { panic(err) }
+		}
+		ffmpeg := 'ffmpeg -nostdin -hide_banner -loglevel error'
+		for rate in [44100, 48000] {
+			mp4 := os.quoted_path(os.join_path(dir, 'encoded-${rate}.mp4'))
+			adts := os.quoted_path(os.join_path(dir, 'same-packets-${rate}.aac'))
+			output := os.join_path(dir, 'reference-${rate}.s16le')
+			input := 'aevalsrc=0.14*sin(2*PI*440*t)+0.045*sin(2*PI*990*t):s=${rate}:d=0.185'
+			reference_command('${ffmpeg} -f lavfi -i "${input}" -c:a aac -profile:a aac_low -b:a 64k -aac_pns 0 -aac_tns 0 -movflags +empty_moov+default_base_moof -use_editlist 0 ${mp4}')!
+			// Copy the same access units to ADTS so the reference includes
+			// encoder priming and padding regardless of MP4 timestamps.
+			reference_command('${ffmpeg} -i ${mp4} -map 0:a:0 -c:a copy -f adts ${adts}')!
+			reference_command('${ffmpeg} -xerror -err_detect explode -c:a aac -f aac -i ${adts} -c:a pcm_s16le -f s16le ${os.quoted_path(output)}')!
+
+			data := os.read_bytes(os.join_path(dir, 'encoded-${rate}.mp4'))!
+			fragment := child(boxes(data, 0, data.len)!, 'moof')!
+			init := parse_init(data[..fragment.start])!
+			assert init.tracks.len == 1
+			track := init.tracks[0]
+			samples := demux_fragment(init, data[fragment.start..])!
+			assert samples.len == if rate == 44100 {
+				9
+			} else {
+				10
+			}
+			reference := os.read_bytes(output)!
+			assert reference.len == samples.len * aac_frame_samples * 2
+			mut decoder := new_aac_decoder(track)!
+			mut max_error := 0
+			mut square_error := f64(0)
+			mut peak := 0
+			mut windows := map[AacWindowSequence]bool{}
+			mut kbd_seen := false
+			for index, sample in samples {
+				// Verify which filterbank paths the independently produced
+				// fixture actually covers.
+				spectrum := aac_spectrum(sample.data, rate)!
+				windows[spectrum.sequence] = true
+				kbd_seen = kbd_seen || spectrum.kbd
+				frame := decoder.decode(sample)!
+				assert frame.channels == 1
+				assert frame.sample_rate == rate
+				assert frame.pcm.len == aac_frame_samples
+				assert frame.pts == sample.pts
+				assert frame.timescale == sample.timescale
+				for offset, value in frame.pcm {
+					byte_index := 2 * (index * aac_frame_samples + offset)
+					expected := i16(binary.little_endian_u16(reference[byte_index..byte_index + 2]))
+					delta := math.abs(int(value) - int(expected))
+					max_error = math.max(max_error, delta)
+					square_error += f64(delta) * delta
+					peak = math.max(peak, math.abs(int(value)))
+				}
+			}
+			count := samples.len * aac_frame_samples
+			rms := math.sqrt(square_error / count)
+			println('${rate} Hz native encoder, ${count} samples, peak ${peak} LSB, max error ${max_error} LSB, RMS error ${rms:.5f} LSB')
+			assert windows.len == 4
+			assert kbd_seen
+			assert peak > 5000
 			assert max_error <= 1
 		}
 	}
