@@ -1,0 +1,160 @@
+module media
+
+// ITU-T H.264 (08/2024), Tables 8-16 and 8-17 for 8-bit samples.
+// Only bS=3 (within a macroblock) and bS=4 (between macroblocks) apply
+// to this decoder's progressive, all-intra slice.
+const avc_deblock_alpha = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 5, 6, 7, 8, 9,
+	10, 12, 13, 15, 17, 20, 22, 25, 28, 32, 36, 40, 45, 50, 56, 63, 71, 80, 90, 101, 113, 127,
+	144, 162, 182, 203, 226, 255, 255]!
+const avc_deblock_beta = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 3, 3, 3, 3,
+	4, 4, 4, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17,
+	17, 18, 18]!
+const avc_deblock_tc3 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1,
+	1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 23, 25]!
+
+struct AvcDeblock {
+	enabled  bool
+	offset_a int
+	offset_b int
+}
+
+// 7.4.3. In a single slice idc=2 filters the same edges as idc=0.
+fn avc_deblock_header(mut r Bits, present bool) !AvcDeblock {
+	if !present {
+		return AvcDeblock{
+			enabled: true
+		}
+	}
+	idc := r.ue()!
+	if idc == 1 {
+		return AvcDeblock{}
+	}
+	if idc > 2 {
+		return error('invalid AVC disable_deblocking_filter_idc')
+	}
+	alpha_div2 := r.se()!
+	beta_div2 := r.se()!
+	if alpha_div2 < -6 || alpha_div2 > 6 || beta_div2 < -6 || beta_div2 > 6 {
+		return error('invalid AVC deblocking offsets')
+	}
+	return AvcDeblock{
+		enabled:  true
+		offset_a: 2 * alpha_div2
+		offset_b: 2 * beta_div2
+	}
+}
+
+fn avc_abs_diff(a int, b int) int {
+	return if a >= b { a - b } else { b - a }
+}
+
+fn avc_clip_delta(value int, limit int) int {
+	return avc_clip(value + limit, 2 * limit) - limit
+}
+
+// 8.7.2.4. Calculate both sides from the input samples before either is written.
+fn avc_deblock_strong_side(p [4]int, q [4]int, extend bool) [3]int {
+	if extend {
+		return [
+			(p[2] + 2 * p[1] + 2 * p[0] + 2 * q[0] + q[1] + 4) >> 3,
+			(p[2] + p[1] + p[0] + q[0] + 2) >> 2,
+			(2 * p[3] + 3 * p[2] + p[1] + p[0] + q[0] + 4) >> 3,
+		]!
+	}
+	return [(2 * p[1] + p[0] + q[1] + 2) >> 2, p[1], p[2]]!
+}
+
+fn avc_deblock_line(mut pixels []u8, q0 int, step int, alpha int, beta int, tc0 int,
+	macroblock_edge bool, chroma bool) {
+	p := [int(pixels[q0 - step]), int(pixels[q0 - 2 * step]), int(pixels[q0 - 3 * step]),
+		int(pixels[q0 - 4 * step])]!
+	q := [int(pixels[q0]), int(pixels[q0 + step]), int(pixels[q0 + 2 * step]),
+		int(pixels[q0 + 3 * step])]!
+	across := avc_abs_diff(p[0], q[0])
+	if across >= alpha || avc_abs_diff(p[1], p[0]) >= beta || avc_abs_diff(q[1], q[0]) >= beta {
+		return
+	}
+	near_p := avc_abs_diff(p[2], p[0]) < beta
+	near_q := avc_abs_diff(q[2], q[0]) < beta
+	if macroblock_edge {
+		extend := !chroma && across < ((alpha >> 2) + 2)
+		left := avc_deblock_strong_side(p, q, extend && near_p)
+		right := avc_deblock_strong_side(q, p, extend && near_q)
+		for i in 0 .. 3 {
+			pixels[q0 - (i + 1) * step] = u8(left[i])
+			pixels[q0 + i * step] = u8(right[i])
+		}
+		return
+	}
+
+	// 8.7.2.3. Only luma can also update p1/q1.
+	mut tc := tc0
+	if chroma {
+		tc++
+	} else {
+		mean := (p[0] + q[0] + 1) >> 1
+		if near_p {
+			tc++
+			pixels[q0 - 2 * step] = u8(p[1] + avc_clip_delta((p[2] + mean - 2 * p[1]) >> 1, tc0))
+		}
+		if near_q {
+			tc++
+			pixels[q0 + step] = u8(q[1] + avc_clip_delta((q[2] + mean - 2 * q[1]) >> 1, tc0))
+		}
+	}
+	delta := avc_clip_delta((4 * (q[0] - p[0]) + p[1] - q[1] + 4) >> 3, tc)
+	pixels[q0 - step] = u8(avc_clip(p[0] + delta, 255))
+	pixels[q0] = u8(avc_clip(q[0] - delta, 255))
+}
+
+fn (filter AvcDeblock) edge(mut pixels []u8, start int, across int, along int, length int,
+	qp_p int, qp_q int, macroblock_edge bool, chroma bool) {
+	average := (qp_p + qp_q + 1) >> 1
+	index_a := avc_clip(average + filter.offset_a, 51)
+	index_b := avc_clip(average + filter.offset_b, 51)
+	alpha := avc_deblock_alpha[index_a]
+	beta := avc_deblock_beta[index_b]
+	if alpha == 0 || beta == 0 {
+		return
+	}
+	for i in 0 .. length {
+		avc_deblock_line(mut pixels, start + along * i, across, alpha, beta, avc_deblock_tc3[index_a],
+			macroblock_edge, chroma)
+	}
+}
+
+// 8.7. Process each macroblock in raster order and its vertical edges before
+// its horizontal edges. Each plane uses its own samples. At an outside
+// picture edge skip filtering; at other edges there are four samples per side.
+fn (filter AvcDeblock) plane(mut plane AvcPlane, qps []u8, width int, height int,
+	chroma_offset int) {
+	size := plane.edge
+	stride := plane.stride
+	chroma := size == 8
+	for y in 0 .. height {
+		for x in 0 .. width {
+			mb := y * width + x
+			base := y * size * stride + x * size
+			qpy := int(qps[mb])
+			qp := if chroma { avc_chroma_qp(qpy, chroma_offset) } else { qpy }
+			for vertical in [true, false] {
+				across, along := if vertical { 1, stride } else { stride, 1 }
+				neighbor := if vertical { x > 0 } else { y > 0 }
+				first := if neighbor { 0 } else { 4 }
+				for offset := first; offset < size; offset += 4 {
+					mut prev_qp := qp
+					if offset == 0 {
+						prev_qpy := int(qps[mb - if vertical { 1 } else { width }])
+						prev_qp = if chroma {
+							avc_chroma_qp(prev_qpy, chroma_offset)
+						} else {
+							prev_qpy
+						}
+					}
+					filter.edge(mut plane.pixels, base + offset * across, across, along,
+						size, prev_qp, qp, offset == 0, chroma)
+				}
+			}
+		}
+	}
+}

@@ -298,10 +298,14 @@ fn avc_read_qp_delta(mut r Bits, qp int) !int {
 	return (qp + delta + 52) % 52
 }
 
+fn avc_chroma_qp(luma_qp int, chroma_offset int) int {
+	index := avc_clip(luma_qp + chroma_offset, 51)
+	return if index < 30 { index } else { avc_chroma_qp_high[index - 30] }
+}
+
 fn avc_decode_chroma(mut r Bits, x int, y int, pred AvcPrediction, pattern int, qp int,
 	chroma_offset int, mut cb AvcPlane, mut cr AvcPlane) ! {
-	chroma_index := avc_clip(qp + chroma_offset, 51)
-	chroma_qp := if chroma_index < 30 { chroma_index } else { avc_chroma_qp_high[chroma_index - 30] }
+	chroma_qp := avc_chroma_qp(qp, chroma_offset)
 	mut cb_dc := [16]int{}
 	mut cr_dc := [16]int{}
 	if pattern > 0 {

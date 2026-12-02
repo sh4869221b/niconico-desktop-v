@@ -35,13 +35,80 @@ fn test_intra_avc_matches_external_yuv() ! {
 	}
 }
 
-fn test_intra_avc_rejects_deblocking() ! {
-	track, sample, _ := intra_fixture('deblock-32x32-24')!
-	if _ := decode_avc(track, sample) {
-		assert false, 'unexpectedly accepted enabled deblocking'
-	} else {
-		assert err.msg() == 'AVC deblocking must be disabled for this decoder'
+struct DeblockFixture {
+	name    string
+	changed [3]int
+}
+
+fn altered_samples(filtered []u8, unfiltered []u8) int {
+	mut changed := 0
+	for i, sample in filtered {
+		if sample != unfiltered[i] {
+			changed++
+		}
 	}
+	return changed
+}
+
+fn test_avc_deblocks_reference_frames() ! {
+	for fixture in [
+		DeblockFixture{
+			name:    'deblock-32x32-24'
+			changed: [562, 103, 112]!
+		},
+		DeblockFixture{
+			name:    'deblock-inner-16x16-30'
+			changed: [203, 26, 26]!
+		},
+		DeblockFixture{
+			name:    'deblock-plateau-32x32-34'
+			changed: [342, 59, 59]!
+		},
+		DeblockFixture{
+			name:    'deblock-tilt-48x32-27'
+			changed: [1214, 224, 224]!
+		},
+		DeblockFixture{
+			name:    'deblock-reverse-32x48-36'
+			changed: [1159, 158, 153]!
+		},
+	] {
+		track, sample, reference := intra_fixture(fixture.name)!
+		out := decode_avc(track, sample)!
+		mut yuv := out.y.clone()
+		yuv << out.cb
+		yuv << out.cr
+		assert yuv == os.read_bytes(reference)!, fixture.name
+		control_path := os.join_path(os.dir(reference), fixture.name + '.unfiltered.yuv')
+		control := os.read_bytes(control_path)!
+		assert control.len == yuv.len
+		cb_start := out.y.len
+		cr_start := cb_start + out.cb.len
+		assert altered_samples(out.y, control[..cb_start]) == fixture.changed[0], fixture.name
+		assert altered_samples(out.cb, control[cb_start..cr_start]) == fixture.changed[1], fixture.name
+		assert altered_samples(out.cr, control[cr_start..]) == fixture.changed[2], fixture.name
+		assert out.pts == sample.pts
+		assert out.timescale == sample.timescale
+	}
+}
+
+fn test_avc_deblock_filters_luma_and_chroma_edges() {
+	input := [u8(100), 100, 100, 100, 104, 104, 104, 104]
+	mut luma := input.clone()
+	avc_deblock_line(mut luma, 4, 1, 50, 11, 4, false, false)
+	assert luma == [u8(100), 100, 101, 102, 102, 103, 104, 104]
+	luma = input.clone()
+	avc_deblock_line(mut luma, 4, 1, 50, 11, 4, true, false)
+	assert luma == [u8(100), 101, 101, 102, 103, 103, 104, 104]
+	mut chroma := input.clone()
+	avc_deblock_line(mut chroma, 4, 1, 50, 11, 4, false, true)
+	assert chroma == [u8(100), 100, 100, 102, 102, 104, 104, 104]
+	chroma = input.clone()
+	avc_deblock_line(mut chroma, 4, 1, 50, 11, 4, true, true)
+	assert chroma == [u8(100), 100, 100, 101, 103, 104, 104, 104]
+	mut at_threshold := input.clone()
+	avc_deblock_line(mut at_threshold, 4, 1, 4, 11, 4, true, false)
+	assert at_threshold == input // The threshold comparisons are strict.
 }
 
 fn test_intra_avc_rejects_truncated_sample_and_sample_budget() ! {
@@ -71,6 +138,41 @@ fn intra_test_bits(pattern string) Bits {
 	}
 	return Bits{
 		data: data
+	}
+}
+
+fn test_avc_deblock_header_semantics() ! {
+	mut inferred := Bits{}
+	assert avc_deblock_header(mut inferred, false)! == AvcDeblock{
+		enabled: true
+	}
+	assert inferred.pos == 0
+	mut disabled := intra_test_bits('010')
+	assert avc_deblock_header(mut disabled, true)! == AvcDeblock{}
+	assert disabled.pos == 3
+
+	// Both idc=0 and idc=2 use the same offsets within one slice.
+	for idc in ['1', '011'] {
+		mut r := intra_test_bits(idc + '0001100' + '0001101')
+		filter := avc_deblock_header(mut r, true)!
+		assert filter == AvcDeblock{
+			enabled:  true
+			offset_a: 12
+			offset_b: -12
+		}
+	}
+	for code in ['00100', '1' + '0001110' + '1', '1' + '1' + '0001111'] {
+		mut r := intra_test_bits(code)
+		if _ := avc_deblock_header(mut r, true) {
+			assert false, 'unexpectedly accepted invalid deblock idc or offset'
+		}
+	}
+	mut truncated := Bits{
+		data: [u8(1)]
+		pos:  7
+	}
+	if _ := avc_deblock_header(mut truncated, true) {
+		assert false, 'unexpectedly accepted truncated deblock header'
 	}
 }
 

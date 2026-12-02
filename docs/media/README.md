@@ -8,7 +8,7 @@
 | --- | --- |
 | `parse_playlist` | UTF-8 のマスター／メディアプレイリスト、画質候補、代替音声の参照、`EXT-X-MAP`、メディアシーケンス、discontinuity の境界と番号。URI は受信時の文字列を保持する。 |
 | `parse_init`、`demux_fragment` | 自己完結した初期化セグメントと、`default-base-is-moof` を使うフラグメント。`avc1`、`mp4a`、`trex`／`tfhd`／`trun` の既定値と上書き、`tfdt`、複数のランとトラック。 |
-| `decode_avc` | H.264 Baseline、8 ビット 4:2:0、プログレッシブ、デブロッキング無効。SPS/PPS 各1個と、単一 IDR スライス。I_PCM は最大 1920×1088。圧縮 Intra_4x4 と I_16x16 の対応範囲は [AVC 復号の詳細](h264-intra.md) を参照。 |
+| `decode_avc` | H.264 Baseline、8 ビット 4:2:0、プログレッシブ、デブロッキングの有効・無効。SPS/PPS 各1個と、単一 IDR スライス。I_PCM は最大 1920×1088。圧縮 Intra_4x4 と I_16x16 の対応範囲は [AVC 復号の詳細](h264-intra.md) を参照。 |
 | `decode_aac`、`new_aac_decoder`、`AacDecoder.decode` | AAC-LC モノラル、44.1 / 48 kHz、1024 サンプル、単一チャネル要素。長窓・開始窓・短窓・停止窓、正弦・KBD 窓、スペクトル符号表 1〜11、逆量子化、IMDCT と重畳を経て符号付き 16 ビット PCM を出力する。 |
 
 DTS は `tfdt` から各サンプルの duration を積算し、PTS は DTS に composition offset を加算します。オフセットは `trun` v0 では符号なし、v1 では符号付きです。値はトラック固有の整数 tick と timescale で返します。呼び出し側は再生時計へ変換し、discontinuity で状態を切り替えます。サンプルのデータは入力フラグメントを参照するため、利用中の入力とサンプルを読み取り専用として扱います。
@@ -81,6 +81,6 @@ v -skip-running -os windows -arch amd64 -gc none -o /tmp/media-test.exe modules/
 
 ## 一般動画の再生に残る作業
 
-- H.264 は P/B の画面間予測、CABAC、デブロッキング、参照画像、複数スライスと表示順を実装し、動きのある連続フレームを独立した復号結果と照合する。
+- H.264 は P/B の画面間予測、CABAC、参照画像、複数スライスと表示順を実装し、動きのある連続フレームを独立した復号結果と照合する。
 - AAC はステレオの CPE と M/S、PNS、TNS などへ対応を広げ、44.1 / 48 kHz のステレオで連続フレームの PCM、サンプル数、チャンネル順を検証する。
 - 許諾済みの素材から、必要なコンテナ機能とタイムラインの条件を確定する。別プレイリスト音声との同期、シーク、停止と再開、Windows での映像・音声出力を統合して実機で確かめる。
