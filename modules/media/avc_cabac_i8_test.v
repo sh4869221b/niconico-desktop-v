@@ -171,9 +171,9 @@ fn test_cabac_intra8_360p_pan_matches_ffmpeg_after_unsupported_p() ! {
 	for index, sample in pan {
 		if index == 1 {
 			if _ := decoder.decode(ordinary[1]) {
-				assert false, 'accepted an unsupported P-slice 8x8 transform'
+				assert false, 'accepted an unsupported P-slice intra macroblock'
 			} else {
-				assert err.msg() == 'High AVC CABAC 8x8 transform is unsupported'
+				assert err.msg() == 'High AVC CABAC P intra macroblocks are unsupported'
 			}
 		}
 		out := decoder.decode(sample)!

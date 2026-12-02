@@ -450,7 +450,7 @@ fn test_cabac_p8x8_sixteen_4x4_partitions_fill_macroblock() ! {
 	assert entropy.bits.pos == 47
 }
 
-fn test_cabac_p8x8_rejects_truncated_type_and_8x8_transform() ! {
+fn test_cabac_p8x8_rejects_truncated_type_and_8x8_residual() ! {
 	for i, raw in ['dbd481', 'c4d38420'] {
 		mut entropy := avc_cabac_start(Bits{ data: hex.decode(raw)! }, 60)!
 		mut models := avc_cabac_p_models(24)
@@ -458,7 +458,7 @@ fn test_cabac_p8x8_rejects_truncated_type_and_8x8_transform() ! {
 		message := if _ := avc_cabac_p_macroblock(mut entropy, mut models, true, AvcCabacPNeighbors{},
 			0, 0, mut deltas)
 		{
-			return error('accepted an invalid or unsupported P_8x8 picture')
+			return error('accepted a truncated P_8x8 picture')
 		} else {
 			err.msg()
 		}
@@ -466,8 +466,8 @@ fn test_cabac_p8x8_rejects_truncated_type_and_8x8_transform() ! {
 			assert message == 'truncated or invalid codec bit field'
 			assert entropy.bits.pos == 23 && deltas.cells.all(!it.ready)
 		} else {
-			assert message == 'High AVC CABAC 8x8 transform is unsupported'
-			assert entropy.bits.pos == 28 && deltas.cells.all(it.ready)
+			assert message == 'truncated or invalid codec bit field'
+			assert entropy.bits.pos == 32 && deltas.cells.all(it.ready)
 		}
 	}
 }

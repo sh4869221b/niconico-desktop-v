@@ -158,6 +158,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
 	mut states := []AvcCabacPState{len: blocks}
 	mut filter_qps := []u8{len: blocks}
+	mut filter_transforms := []bool{len: blocks}
 	mut deltas := avc_motion_grid(sps.mb_width, sps.mb_height)
 	mut motion_grid := avc_motion_grid(sps.mb_width, sps.mb_height)
 	mut qp := slice_qp
@@ -187,15 +188,8 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 				cb.pixels, mut cr.pixels)!
 			motion_grid.store(part, motion)
 		}
-		for index, block in mb.luma_blocks {
-			if block.count != 0 {
-				col4 := x * 4 + index % 4
-				row4 := row * 4 + index / 4
-				y.counts[row4 * (y.stride / 4) + col4] = block.count
-				dc := avc_scale4(block.values[0], qp, 0)!
-				y.add_residual_block(col4, row4, block.values, dc, qp)!
-			}
-		}
+		y.add_cabac_p_luma(x, row, mb, qp)!
+		filter_transforms[pos] = mb.transform8x8
 		cb.add_cabac_chroma(x, row, mb.chroma.cb_dc, mb.chroma.cb_ac, chroma_qp)!
 		cr.add_cabac_chroma(x, row, mb.chroma.cr_dc, mb.chroma.cr_ac, chroma_qp)!
 		states[pos] = mb.state()
@@ -206,6 +200,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			width:        sps.mb_width
 			height:       sps.mb_height
 			qps:          filter_qps
+			transform8x8: filter_transforms
 			luma_counts:  y.counts
 			motion_cells: motion_grid.cells
 		}
@@ -214,4 +209,33 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
 	return avc_cabac_frame(sample, width, height, y.pixels, cb.pixels, cr.pixels)
+}
+
+fn (mut plane AvcPlane) add_cabac_p_luma(x int, row int, mb AvcCabacPMacroblock, qp int) ! {
+	stride4 := plane.stride / 4
+	if mb.transform8x8 {
+		for index in 0 .. 4 {
+			if mb.pattern & (1 << index) != 0 {
+				plane.add_residual8(x * 2 + index % 2, row * 2 + index / 2, mb.luma8[index],
+					qp)!
+			}
+		}
+		// 8.7.2.1. An 8x8 block with coefficients gives bS=2 at every
+		// eligible edge segment touching its footprint, including chroma.
+		for index in 0 .. 16 {
+			if mb.luma_flags & (1 << index) != 0 {
+				plane.counts[(row * 4 + index / 4) * stride4 + x * 4 + index % 4] = 1
+			}
+		}
+		return
+	}
+	for index, block in mb.luma_blocks {
+		if block.count != 0 {
+			col4 := x * 4 + index % 4
+			row4 := row * 4 + index / 4
+			plane.counts[row4 * stride4 + col4] = block.count
+			dc := avc_scale4(block.values[0], qp, 0)!
+			plane.add_residual_block(col4, row4, block.values, dc, qp)!
+		}
+	}
 }

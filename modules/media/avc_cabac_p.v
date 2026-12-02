@@ -318,6 +318,8 @@ struct AvcCabacPMacroblock {
 	chroma_pattern int
 	luma_flags     int
 	luma_blocks    [16]AvcCoefficients // Raster positions, independent of CABAC scan order.
+	luma8          [4][64]int
+	transform8x8   bool
 	chroma         AvcCabacChroma
 	skipped        bool
 }
@@ -328,24 +330,26 @@ struct AvcCabacMotionPart {
 }
 
 struct AvcCabacPState {
-	pattern    AvcCabacPattern
-	skipped    bool
-	luma_flags int
-	cb_dc      bool
-	cr_dc      bool
-	cb_ac      int
-	cr_ac      int
+	pattern      AvcCabacPattern
+	skipped      bool
+	transform8x8 bool
+	luma_flags   int
+	cb_dc        bool
+	cr_dc        bool
+	cb_ac        int
+	cr_ac        int
 }
 
 fn (mb AvcCabacPMacroblock) state() AvcCabacPState {
 	return AvcCabacPState{
-		pattern:    AvcCabacPattern{true, mb.pattern, mb.chroma_pattern}
-		skipped:    mb.skipped
-		luma_flags: mb.luma_flags
-		cb_dc:      mb.chroma.cb_dc.count != 0
-		cr_dc:      mb.chroma.cr_dc.count != 0
-		cb_ac:      mb.chroma.cb_ac.flags
-		cr_ac:      mb.chroma.cr_ac.flags
+		pattern:      AvcCabacPattern{true, mb.pattern, mb.chroma_pattern}
+		skipped:      mb.skipped
+		transform8x8: mb.transform8x8
+		luma_flags:   mb.luma_flags
+		cb_dc:        mb.chroma.cb_dc.count != 0
+		cr_dc:        mb.chroma.cr_dc.count != 0
+		cb_ac:        mb.chroma.cb_ac.flags
+		cr_ac:        mb.chroma.cr_ac.flags
 	}
 }
 
@@ -432,15 +436,26 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 		parts[index] = AvcCabacMotionPart{part, mvd}
 	}
 	pattern, chroma_pattern := models.patterns(mut a, n.left.pattern, n.above.pattern)!
-	mut qp_delta := 0
-	if pattern != 0 || chroma_pattern != 0 {
-		// 7.3.5 suppresses the flag when any subpartition is smaller than 8x8.
-		if pattern != 0 && transform8x8 && transform_allowed && models.bin(mut a, 399)! != 0 {
-			return error('High AVC CABAC 8x8 transform is unsupported')
-		}
-		qp_delta = models.qp_delta(mut a, previous_delta)!
+	// 7.3.5 and Eq. 9-20. A smaller subpartition or zero luma pattern
+	// omits the flag. Skipped and unavailable neighbours contribute zero.
+	use_transform8x8 := pattern != 0 && transform8x8 && transform_allowed
+		&& models.bin(mut a, 399 + int(n.left.transform8x8) + int(n.above.transform8x8))! == 1
+	qp_delta := if pattern != 0 || chroma_pattern != 0 {
+		models.qp_delta(mut a, previous_delta)!
+	} else {
+		0
 	}
-	blocks := models.luma4_blocks(mut a, pattern, AvcCabacBlockEdges{n.left.luma_flags, n.above.luma_flags})!
+	mut blocks := AvcCabacAcBlocks{}
+	mut luma8 := [4][64]int{}
+	if use_transform8x8 {
+		for index in 0 .. 4 {
+			if pattern & (1 << index) != 0 {
+				luma8[index] = models.residual8(mut a)!
+			}
+		}
+	} else {
+		blocks = models.luma4_blocks(mut a, pattern, AvcCabacBlockEdges{n.left.luma_flags, n.above.luma_flags})!
+	}
 	chroma := models.chroma(mut a, chroma_pattern, AvcCabacChromaEdges{
 		cb_dc_inc: int(n.left.cb_dc) + 2 * int(n.above.cb_dc)
 		cr_dc_inc: int(n.left.cr_dc) + 2 * int(n.above.cr_dc)
@@ -460,8 +475,10 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 		qp_delta:       qp_delta
 		pattern:        pattern
 		chroma_pattern: chroma_pattern
-		luma_flags:     blocks.flags
+		luma_flags:     if use_transform8x8 { avc_luma8_flags(pattern) } else { blocks.flags }
 		luma_blocks:    blocks.coeffs
+		luma8:          luma8
+		transform8x8:   use_transform8x8
 		chroma:         chroma
 	}
 }
