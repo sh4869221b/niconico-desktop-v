@@ -18,6 +18,7 @@ struct Sps {
 	id         u32
 	frame_bits int
 	poc_bits   int
+	max_refs   u32
 	mb_width   int
 	mb_height  int
 }
@@ -25,6 +26,7 @@ struct Sps {
 struct Pps {
 	id               u32
 	initial_qp       int
+	l0_default       u32
 	chroma_qp_offset int
 	deblocking_flag  bool
 }
@@ -71,7 +73,8 @@ fn avc_sps(nal []u8, compatibility u8, level u8) !Sps {
 	} else if poc_type != 2 {
 		return error('unsupported AVC picture order count type')
 	}
-	if id > 31 || frame_bits_minus_four > 12 || r.ue()! > 16 || r.read(1)! != 0 {
+	max_refs := r.ue()!
+	if id > 31 || frame_bits_minus_four > 12 || max_refs > 16 || r.read(1)! != 0 {
 		return error('unsupported AVC frame number or references')
 	}
 	width := r.ue()! + 1
@@ -91,6 +94,7 @@ fn avc_sps(nal []u8, compatibility u8, level u8) !Sps {
 		id:         id
 		frame_bits: int(frame_bits_minus_four) + 4
 		poc_bits:   poc_bits
+		max_refs:   max_refs
 		mb_width:   int(width)
 		mb_height:  int(height)
 	}
@@ -151,7 +155,8 @@ fn avc_pps(nal []u8, sps Sps) !Pps {
 	if id > 255 || r.ue()! != sps.id || r.read(2)! != 0 || r.ue()! != 0 {
 		return error('unsupported AVC picture parameters or slice groups')
 	}
-	if r.ue()! > 31 || r.ue()! > 31 || r.read(3)! != 0 {
+	l0_default := r.ue()!
+	if l0_default > 31 || r.ue()! > 31 || r.read(3)! != 0 {
 		return error('unsupported AVC reference defaults')
 	}
 	qp := r.se()!
@@ -169,6 +174,7 @@ fn avc_pps(nal []u8, sps Sps) !Pps {
 	return Pps{
 		id:               id
 		initial_qp:       26 + qp
+		l0_default:       l0_default
 		chroma_qp_offset: chroma_qp
 		deblocking_flag:  deblocking
 	}
@@ -204,8 +210,9 @@ fn avc_config(data []u8) !(int, Sps, Pps) {
 }
 
 struct AvcSliceHeader {
-	qp      int
-	deblock AvcDeblock
+	qp        int
+	deblock   AvcDeblock
+	long_term bool
 }
 
 fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !AvcSliceHeader {
@@ -216,15 +223,21 @@ fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !AvcSliceHeader {
 		return error('unsupported AVC IDR slice header')
 	}
 	r.read(sps.poc_bits)!
-	r.read(2)! // IDR reference marking flags.
+	r.read(1)! // no_output_of_prior_pics_flag: this decoder has no output queue.
+	long_term := r.read(1)! != 0
+	return AvcSliceHeader{
+		qp:        avc_slice_qp(mut r, pps)!
+		deblock:   avc_deblock_header(mut r, pps.deblocking_flag)!
+		long_term: long_term
+	}
+}
+
+fn avc_slice_qp(mut r Bits, pps Pps) !int {
 	qp := pps.initial_qp + r.se()!
 	if qp < 0 || qp > 51 {
 		return error('invalid AVC slice quantization parameter')
 	}
-	return AvcSliceHeader{
-		qp:      qp
-		deblock: avc_deblock_header(mut r, pps.deblocking_flag)!
-	}
+	return qp
 }
 
 fn pcm_plane(mut r Bits, mut plane []u8, mb_x int, mb_y int, edge int, stride int) {
@@ -244,6 +257,23 @@ fn check_sample(track Track, sample Sample, codec Codec) ! {
 	}
 }
 
+fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
+	if sample.data.len > max_avc_sample {
+		return error('AVC sample exceeds size limit')
+	}
+	mut length := u32(0)
+	if sample.data.len < length_size {
+		return error('truncated AVC NAL length')
+	}
+	for byte in sample.data[..length_size] {
+		length = (length << 8) | u32(byte)
+	}
+	if length < 2 || length != u32(sample.data.len - length_size) {
+		return error('expected one complete AVC slice NAL')
+	}
+	return sample.data[length_size..]
+}
+
 // decode_avc decodes one progressive Baseline, 8-bit 4:2:0 IDR access unit
 // containing one slice of I_PCM, I_16x16 or Intra_4x4 macroblocks.
 pub fn decode_avc(track Track, sample Sample) !VideoFrame {
@@ -252,20 +282,20 @@ pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 		return error('AVC sample is not a supported sync sample')
 	}
 	length_size, sps, pps := avc_config(track.config)!
-	mut length := u32(0)
-	if sample.data.len < length_size {
-		return error('truncated AVC NAL length')
-	}
-	for byte in sample.data[..length_size] {
-		length = (length << 8) | u32(byte)
-	}
-	if length != u32(sample.data.len - length_size) {
-		return error('expected one complete AVC slice NAL')
+	return avc_idr(avc_sample_nal(sample, length_size)!, sample, sps, pps, false)
+}
+
+fn avc_idr(nal []u8, sample Sample, sps Sps, pps Pps, short_term_only bool) !VideoFrame {
+	if !sample.sync {
+		return error('AVC IDR needs a sync sample')
 	}
 	mut r := Bits{
-		data: nal_rbsp(sample.data[length_size..], 5)!
+		data: nal_rbsp(nal, 5)!
 	}
 	slice := avc_slice_header(mut r, sps, pps)!
+	if short_term_only && slice.long_term {
+		return error('AVC long-term reference pictures are unsupported')
+	}
 	mut qp := slice.qp
 	blocks := sps.mb_width * sps.mb_height
 	// A compressed macroblock needs at least 6 bits for its header and DC token.
