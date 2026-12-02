@@ -22,20 +22,33 @@
 ```v
 import niconico
 
-fn find_videos(text string) !niconico.SearchPage {
+fn find_videos(text string, mode niconico.SearchMode, offset int) !niconico.SearchPage {
 	client := niconico.new_client()
 	return client.search(niconico.SearchQuery{
-		text: text
-		sort: .posted_at
+		text:   text
+		mode:   mode
+		sort:   .posted_at
+		offset: offset
+		limit:  32
 	})
 }
 ```
 
-- `next_offset` がある場合は、同じ条件と件数で次の検索を呼び出せます。公開コレクションの `PageRequest.page` は1始まりです。`Page.total` はサービスが総数を返した場合に設定されます。
-- `VideoSlot.video` が `none` の位置は取得不能な項目です。コメント数のゼロと未提供を区別します。`Video.tags` の未提供と空配列も区別します。
+- 初回は offset に `0` を渡します。キーワードは `.keyword`、タグクリック時は `.exact_tag` とタグ名を渡します。`next_offset` がある場合は、同じ条件と件数で次の検索を呼び出せます。公開コレクションの `PageRequest.page` は1始まりです。`Page.total` はサービスが総数を返した場合に設定されます。
+- `VideoSlot.video` が `none` の位置は取得不能な項目です。コメント数のゼロと未提供を区別します。
 - `parse_resource` は動画 ID と対応する公式の HTTPS 共有 URL を受け取り、リソース種別と ASCII ID を返します。共有 URL のクエリ・フラグメントは捨てます。API 呼び出しには検証済み ID と固定の URL を使用します。
 - `Video.thumbnail_url` は既知の画像 CDN とパスを検証した公開 URL です。画像を取得する側でも URL 制約、証明書検証、リダイレクト制限、受信量・画像寸法の上限を適用します。公開カタログがマスクを要求した画像は空 URL になります。
 - `ServiceError.kind` で入力、並べ替え、アクセス拒否、取得不能、通信、応答形式、レート制限を判定できます。`status` は HTTP または API にステータスがある場合に使えます。
+
+### 取得元ごとの表示項目
+
+| 項目 | スナップショット検索 v2 | 匿名カタログと動画詳細 |
+| --- | --- | --- |
+| タグ | `tags` は空白区切りです。`tagsExact` は検索対象の指定に使います。 | カタログのタグは複数形式を取り、旧 XML ではロケール別の `tag` 要素です。 |
+| 投稿日時 | `startTime` は ISO 8601 形式で、フィールドに値がない場合は `null` になり得ます。 | カタログは `registeredAt`、旧 XML は `first_retrieve` です。 |
+| サムネイル | `thumbnailUrl` は値がない場合に `null` になり得ます。 | カタログは画像サイズ別 URL やマスク指定を返すことがあり、旧 XML は `thumbnail_url` です。 |
+
+`Video.tags` の `none` は未提供、空配列は提供されたタグ項目に表示できるタグがなかった状態です。スナップショット行の `Video.snapshot_fields` は投稿日時・最終コメント日時・サムネイルについて、キーの欠落や `null` を `.unavailable`、明示的な空文字を `.empty`、値ありを `.present` として返します。既知の CDN とパスの条件を満たさなかった URL は `.rejected` になり、表示用 URL は空のままです。カタログのマスク指定は `thumbnail_masked` を参照します。日時の値は API の表記を保持します。[公式フィールド仕様](https://site.nicovideo.jp/search-api-docs/snapshot#2-%E3%83%95%E3%82%A3%E3%83%BC%E3%83%AB%E3%83%89%E4%BB%95%E6%A7%98)
 
 ## セッションと Cookie
 
@@ -55,4 +68,6 @@ v -d niconico_live test modules/niconico/live_test.v
 v -d niconico_live -d niconico_live_proxy test modules/niconico/live_test.v
 ```
 
-通常のテストはネットワークを使いません。明示して有効にする公開スモークは、存在しない合成の検索語・ID だけを使用します。キーワード・タグ・人気順の0件、公開の投稿・シリーズ一覧の空結果、存在しない投稿者のマイリスト一覧・動画・マイリスト・シリーズの応答を、Cloud の匿名 CONNECT プロキシ経由で確認しました。実在するメタデータを含む成功応答は合成フィクスチャで検証します。Cloud の匿名 CONNECT プロキシ経由では、必要に応じて `-d niconico_live_proxy` と環境の信頼 CA を使用できます。
+通常のテストはネットワークを使いません。既存の合成テストに、欠落、`null`、空、値あり、拒否された画像 URL を区別するフィクスチャを追加しました。従来の `niconico_live` は、合成入力に対する各取得先の0件や取得不能応答を確認します。
+
+データ入りのスモークは `v -d niconico_live_snapshot modules/niconico/live_test.v` で別に有効にできます。Cloud では `-d niconico_live_proxy` を追加します。2026年12月2日、公式イベントページ掲載の動画を `contentId` フィルタで1件に絞り、公式スナップショット検索で HTTP 200、API 200、1件の解析に成功しました。タグ、投稿日時、検証済みサムネイル URL に値がありました。応答本文の保存や画像の取得は行っていません。カタログ・旧 XML のデータ入りの応答形は合成フィクスチャで確認しています。[ニコニコ超会議2025の公式企画ページ](https://chokaigi.jp/2025/plan/odottemita/)

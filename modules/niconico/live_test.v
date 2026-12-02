@@ -75,3 +75,30 @@ fn test_public_endpoints_with_synthetic_inputs() {
 		}
 	}
 }
+
+fn test_public_snapshot_with_known_video() {
+	$if niconico_live_snapshot ? {
+		mut client := new_client()
+		$if niconico_live_proxy ? {
+			client = Client{ fetch: proxy_smoke_fetch }
+		}
+		// The organizer's official event page embeds this public video.
+		video_id := 'so44788568'
+		input := SearchQuery{ text: '今日が最高なんだもん', limit: 1 }
+		mut params := snapshot_query(input)!
+		params['filters[contentId][0]'] = video_id
+		body := client.get(snapshot_host, snapshot_path, params)!
+		result := parse_snapshot(body, input)!
+		assert result.source == .snapshot
+		assert result.total == 1 && result.videos.len == 1
+		video := result.videos[0]
+		assert video.id == video_id
+		fields := video.snapshot_fields or { panic('Missing Snapshot field states') }
+		tags_state := if tags := video.tags {
+			if tags.len == 0 { 'empty' } else { 'present' }
+		} else {
+			'unavailable'
+		}
+		println('Snapshot HTTP 200 / API 200 / rows 1 / tags ${tags_state} / posted_at ${fields.posted_at} / thumbnail ${fields.thumbnail_url}')
+	}
+}
