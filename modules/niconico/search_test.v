@@ -107,3 +107,37 @@ fn test_search_rejects_missing_and_invalid_envelopes() {
 		}
 	}
 }
+
+fn test_snapshot_field_states_for_missing_null_empty_present_and_rejected_values() {
+	body := '{"meta":{"status":200,"totalCount":5},"data":[
+		{"contentId":"sm987650011","title":"欠落"},
+		{"contentId":"sm987650012","title":"null","tags":null,"startTime":null,"lastCommentTime":null,"thumbnailUrl":null},
+		{"contentId":"sm987650013","title":"空","tags":"","startTime":"","lastCommentTime":"","thumbnailUrl":""},
+		{"contentId":"sm987650014","title":"値あり","tags":"合成 タグ","startTime":"2025-01-02T03:04:05+09:00",
+		 "lastCommentTime":"2025-01-03T03:04:05+09:00","thumbnailUrl":"https://nicovideo.cdn.nimg.jp/thumbnails/987650014/fixture"},
+		{"contentId":"sm987650015","title":"別ホスト","thumbnailUrl":"https://example.invalid/thumbnails/987650015/fixture"}]}'
+	page := parse_snapshot(body, SearchQuery{})!
+	assert page.videos.len == 5
+	for i in 0 .. 2 {
+		v := page.videos[i]
+		states := v.snapshot_fields?
+		assert v.tags == none
+		assert v.posted_at == '' && states.posted_at == .unavailable
+		assert v.last_comment_at == '' && states.last_comment_at == .unavailable
+		assert v.thumbnail_url == '' && states.thumbnail_url == .unavailable
+	}
+	empty := page.videos[2]
+	assert empty.tags? == []string{}
+	assert empty.posted_at == '' && empty.snapshot_fields?.posted_at == .empty
+	assert empty.last_comment_at == '' && empty.snapshot_fields?.last_comment_at == .empty
+	assert empty.thumbnail_url == '' && empty.snapshot_fields?.thumbnail_url == .empty
+	present := page.videos[3]
+	assert present.tags? == ['合成', 'タグ']
+	assert present.posted_at != '' && present.snapshot_fields?.posted_at == .present
+	assert present.last_comment_at != '' && present.snapshot_fields?.last_comment_at == .present
+	assert present.thumbnail_url.ends_with('/fixture')
+	assert present.snapshot_fields?.thumbnail_url == .present
+	rejected := page.videos[4]
+	assert rejected.thumbnail_url == '' && rejected.snapshot_fields?.thumbnail_url == .rejected
+	assert !rejected.thumbnail_masked
+}

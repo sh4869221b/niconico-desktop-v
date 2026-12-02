@@ -105,9 +105,9 @@ struct SnapshotVideo {
 	id              string @[json: 'contentId']
 	title           string
 	description     string
-	thumbnail       string @[json: 'thumbnailUrl']
-	posted          string @[json: 'startTime']
-	last_comment_at string @[json: 'lastCommentTime']
+	thumbnail       ?string @[json: 'thumbnailUrl']
+	posted          ?string @[json: 'startTime']
+	last_comment_at ?string @[json: 'lastCommentTime']
 	tags            ?string
 	duration        ?i64 @[json: 'lengthSeconds']
 	views           ?i64 @[json: 'viewCounter']
@@ -151,15 +151,25 @@ fn snapshot_publisher(row SnapshotVideo) ?Publisher {
 	return none
 }
 
+fn snapshot_field_state(value ?string) SnapshotFieldState {
+	text := value or { return .unavailable }
+	return if text == '' { .empty } else { .present }
+}
+
 fn (row SnapshotVideo) video() Video {
 	tags := if packed := row.tags { ?[]string(tag_names(packed.split(' '))) } else { none }
+	thumbnail := thumbnail_url(row.thumbnail or { '' })
+	mut thumbnail_state := snapshot_field_state(row.thumbnail)
+	if thumbnail_state == .present && thumbnail == '' {
+		thumbnail_state = .rejected
+	}
 	return Video{
 		id:               row.id
 		title:            row.title
 		description:      row.description
-		thumbnail_url:    thumbnail_url(row.thumbnail)
-		posted_at:        row.posted
-		last_comment_at:  row.last_comment_at
+		thumbnail_url:    thumbnail
+		posted_at:        row.posted or { '' }
+		last_comment_at:  row.last_comment_at or { '' }
 		duration_seconds: row.duration
 		views:            row.views
 		comments:         row.comments
@@ -167,6 +177,11 @@ fn (row SnapshotVideo) video() Video {
 		mylists:          row.mylists
 		tags:             tags
 		publisher:        snapshot_publisher(row)
+		snapshot_fields:  SnapshotFieldStates{
+			posted_at:       snapshot_field_state(row.posted)
+			last_comment_at: snapshot_field_state(row.last_comment_at)
+			thumbnail_url:   thumbnail_state
+		}
 	}
 }
 

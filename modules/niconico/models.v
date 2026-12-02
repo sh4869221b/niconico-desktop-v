@@ -47,6 +47,21 @@ pub:
 	name string
 }
 
+// SnapshotFieldState describes a requested string field from Snapshot Search.
+pub enum SnapshotFieldState {
+	unavailable // omitted or null
+	empty
+	present
+	rejected // supplied URL failed the thumbnail policy
+}
+
+pub struct SnapshotFieldStates {
+pub:
+	posted_at       SnapshotFieldState
+	last_comment_at SnapshotFieldState
+	thumbnail_url   SnapshotFieldState
+}
+
 pub struct Video {
 pub:
 	id               string
@@ -63,6 +78,7 @@ pub:
 	tags             ?[]string
 	publisher        ?Publisher
 	thumbnail_masked bool
+	snapshot_fields  ?SnapshotFieldStates
 }
 
 // VideoSlot preserves the position of an unavailable video in a collection.
