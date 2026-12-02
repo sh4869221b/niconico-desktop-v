@@ -22,6 +22,16 @@ IDR_HASHES = {
     (32, 16): "9c7e552e8b1a8925b38aa963b887a67529145a58585c3e6552d3935b82a1794a",
     (16, 32): "9d7e4136db6929cd98a9c729434e5e882e1e49440dded48fc9e1d0b2bf12d67b",
 }
+# Width, height, IDR bias/amplitude, P2 amplitude, changed macroblocks,
+# and whether the P2 residual alternates by row. P1 moves diagonally in all cases.
+GRIDS = (
+    (32, 32, 1, 8, 4, (0,), False),
+    (48, 16, 1, 8, 4, (0,), True),
+    (16, 48, 2, 14, 4, (0,), True),
+    (48, 32, 2, 8, 12, None, False),
+    (32, 48, 2, 14, 12, None, False),
+    (48, 48, 2, 24, 4, (8,), True),
+)
 
 
 def ffmpeg(*args, data=None):
@@ -68,6 +78,92 @@ def motion_source(reference, width, height):
     return bytes(target)
 
 
+def grid_source(reference, width, height, dx, dy, amplitude, changed_blocks, rows=False):
+    # Offsets are in luma pixels. Bound taps to the plane and add alternating
+    # residuals only in the selected macroblocks, in raster order.
+    target = bytearray()
+    offset = 0
+    for scale in (1, 2, 2):
+        w, h = width // scale, height // scale
+        for y in range(h):
+            for x in range(w):
+                source_y = min(h - 1, max(0, y + dy // scale))
+                source_x = min(w - 1, max(0, x + dx // scale))
+                block = x * scale // 16 + (y * scale // 16) * (width // 16)
+                delta = 0
+                if block in changed_blocks and (x // 4 + y // 4) % 3 != 2:
+                    delta = amplitude if (y if rows else x) % 2 else -amplitude
+                target.append(reference[offset + source_y * w + source_x] + delta)
+        offset += w * h
+    return bytes(target)
+
+
+def vcl(path):
+    return [nal for nal in re.split(b"\x00\x00(?:\x00)?\x01", path.read_bytes())[1:]
+            if nal and nal[0] & 31 in (1, 5)]
+
+
+def mux(path, video):
+    ffmpeg("-framerate", "5", "-f", "h264", "-i", path, "-c:v", "copy",
+           "-bsf:v", "filter_units=remove_types=6|7|8|9", "-movflags",
+           "empty_moov+default_base_moof+frag_every_frame", "-use_editlist", "0", video)
+
+
+def generate_grid(dest, path, width, height, bias, idr_amplitude, p2_amplitude,
+                  changed_blocks, rows):
+    name = f"grid_{width // 16}x{height // 16}"
+    first = idr_source(width, height, bias, idr_amplitude)
+    size = len(first)
+    encode(first, width, height, path)
+    idr = decode(path)
+    units = vcl(path)
+
+    all_blocks = range(width * height // 256)
+    second = grid_source(idr, width, height, 2, 2, 5, all_blocks)
+    encode(first + second, width, height, path)
+    first_two = decode(path)
+    assert len(first_two) == 2 * size and first_two[:size] == idr and vcl(path)[:1] == units
+    units = vcl(path)
+    p1 = first_two[size:]
+
+    third = grid_source(p1, width, height, 0, 0, p2_amplitude,
+                        all_blocks if changed_blocks is None else changed_blocks, rows)
+    encode(first + second + third, width, height, path)
+    first_three = decode(path)
+    assert len(first_three) == 3 * size and first_three[:2 * size] == first_two
+    assert vcl(path)[:2] == units
+    units = vcl(path)
+    p2 = first_three[2 * size:]
+
+    encode(first + second + third + p2, width, height, path)
+    assert [nal[0] & 31 for nal in vcl(path)] == [5, 1, 1, 1]
+    assert vcl(path)[:3] == units
+    video = dest / (name + ".mp4")
+    mux(path, video)
+    expected = decode(video)
+    assert expected == first_three + p2
+    (dest / (name + ".yuv")).write_bytes(expected)
+
+
+def generate_dc_neighbors(dest, path):
+    # Three neutral I16 blocks make both available DC flags zero at the last MB.
+    intra = bytes(128 if x * scale < 16 or y * scale < 16 else value
+                  for scale, value in ((1, 116), (2, 134), (2, 137))
+                  for y in range(32 // scale) for x in range(32 // scale))
+    first = idr_source(32, 32, 1, 8)
+    encode(first, 32, 32, path)
+    reference = decode(path)
+    # A uniform chroma offset produces coded DC in both neighbours for P.
+    predicted = reference[:1024] + bytes(value + 7 for value in reference[1024:])
+    for name, frames in (("grid_i_dc", intra), ("grid_p_dc", first + predicted)):
+        encode(frames, 32, 32, path)
+        video = dest / (name + ".mp4")
+        mux(path, video)
+        pixels = decode(video)
+        assert len(pixels) == len(frames) and pixels == decode(path)
+        (dest / (name + ".yuv")).write_bytes(pixels)
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -95,12 +191,13 @@ def generate(dest):
             units.append(bytes.fromhex("419a435f") + skip)
             path.write_bytes(b"".join(b"\x00\x00\x00\x01" + nal for nal in units))
             video = dest / (name + ".mp4")
-            ffmpeg("-framerate", "5", "-f", "h264", "-i", path, "-c:v", "copy",
-                   "-bsf:v", "filter_units=remove_types=6|7|8|9", "-movflags",
-                   "empty_moov+default_base_moof+frag_every_frame", "-use_editlist", "0", video)
+            mux(path, video)
             expected = decode(video)
             assert expected == native + native[len(idr):]
             (dest / (name + ".yuv")).write_bytes(expected)
+        for grid in GRIDS:
+            generate_grid(dest, path, *grid)
+        generate_dc_neighbors(dest, path)
 
 
 if __name__ == "__main__":

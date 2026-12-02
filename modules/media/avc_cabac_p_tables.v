@@ -46,6 +46,7 @@ const avc_cabac_p_params = [
 	[97, 5, 54]!,
 	[98, 6, 60]!,
 	[99, 6, 59]!,
+	[100, 6, 69]!,
 	// Luma 4x4 significant and last significant (9-19, 9-20).
 	[134, 9, 53]!,
 	[135, 2, 53]!,
