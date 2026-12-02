@@ -25,7 +25,7 @@ fn hex_color(token string) ?u32 {
 			`A`...`F` { b - `A` + 10 }
 			else { return none }
 		}
-		color = color * 16 + digit
+		color = color * 16 + u32(digit)
 	}
 	return color
 }

@@ -89,10 +89,12 @@ mut:
 	muted         bool
 	scrubbing     bool
 	resume_seek   bool
+	stopped       bool
 	video_pressed bool
 	image         int
 	audio         DemoAudio
 	audio_status  string
+	comments      PlayerComments
 }
 
 fn read_selections(updates chan PlayerSelection) {
@@ -121,10 +123,10 @@ fn run_player(font_path string) {
 	}
 	mut window := ui.window(
 		title:            'Niconico Desktop V • プレイヤー'
-		width:            700
-		height:           500
-		min_width:        540
-		min_height:       380
+		width:            1050
+		height:           560
+		min_width:        770
+		min_height:       500
 		font_path:        font_path
 		enable_dragndrop: false
 		on_init:          view.init
@@ -154,6 +156,7 @@ fn (mut view PlayerView) close_audio(_ &ui.Window) {
 }
 
 fn (mut view PlayerView) draw(window &ui.Window) {
+	view.comments.right_release = false
 	select {
 		item := <-view.updates {
 			if item.id == '' {
@@ -181,6 +184,10 @@ fn (mut view PlayerView) draw(window &ui.Window) {
 		}
 		else {}
 	}
+	if view.comments.dirty {
+		view.refresh_comments(window, false)
+	}
+	view.show_comment_controls(window)
 	if clip := view.clip {
 		view.finish_seek(window, clip)
 		view.draw_clip(window, clip)
@@ -197,9 +204,11 @@ fn (mut view PlayerView) select_video(window &ui.Window, item PlayerSelection) {
 	view.pending = none
 	view.picture = -1
 	view.scrubbing = false
+	view.stopped = false
 	view.video_pressed = false
 	view.clock = DemoClock{}
 	view.frame = media.VideoFrame{}
+	view.load_comments(window, item)
 	gg.set_window_title('プレイヤー • ${item.title}')
 	mut heading := window.get_or_panic[ui.Label]('player-title')
 	heading.set_text(item.title)
@@ -269,13 +278,19 @@ fn (mut view PlayerView) draw_clip(window &ui.Window, clip DemoClip) {
 		}
 	}
 	rect := view.video_rect(window)
+	ended := now >= clip.duration_ns
+	comment_frame := view.tick_comments(window, now)
 	if picture >= 0 && rect.width > 0 {
 		graphics.draw_image_by_id(rect.x, rect.y, rect.width, rect.height, view.image)
+		if !view.stopped && !ended {
+			draw_danmaku(window, rect, comment_frame.active)
+		}
 	}
 	mut status := window.get_or_panic[ui.Label]('player-status')
-	ended := now >= clip.duration_ns
 	stage := if ended {
 		'再生完了'
+	} else if view.stopped {
+		'停止中'
 	} else if view.clock.running {
 		'再生中'
 	} else {

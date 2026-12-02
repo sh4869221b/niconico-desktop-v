@@ -13,7 +13,12 @@ fn (view &PlayerView) layout() &ui.Stack {
 		children: [
 			ui.label(id: 'player-title', clipping: true, text_size: 22),
 			ui.label(id: 'player-status', clipping: true, text_size: 15),
-			ui.canvas(id: 'player-video'),
+			ui.row(
+				spacing:  12
+				widths:   [ui.stretch, 280.0]
+				heights:  ui.stretch
+				children: [ui.canvas(id: 'player-video'), view.comment_panel()]
+			),
 			ui.row(
 				spacing:  10
 				widths:   [ui.compact, ui.stretch]
@@ -29,7 +34,7 @@ fn (view &PlayerView) layout() &ui.Stack {
 			),
 			ui.row(
 				spacing:  8
-				widths:   [104.0, 122.0, 78.0, 66.0, 78.0]
+				widths:   [104.0, 78.0, 122.0, 78.0, 66.0, 78.0]
 				heights:  ui.stretch
 				children: [
 					ui.button(
@@ -39,6 +44,7 @@ fn (view &PlayerView) layout() &ui.Stack {
 						height:   40
 						on_click: view.play_button
 					),
+					ui.button(id: 'player-stop', text: '停止', on_click: view.stop_button),
 					ui.button(
 						id:       'player-mute'
 						text:     'ミュート'
@@ -75,9 +81,13 @@ fn (view &PlayerView) in_video(window &ui.Window, event ui.MouseEvent) bool {
 
 fn (mut view PlayerView) video_press(window &ui.Window, event ui.MouseEvent) {
 	view.video_pressed = event.button == .left && view.in_video(window, event)
+	if event.button == .right {
+		view.target_comment_at(window, event)
+	}
 }
 
 fn (mut view PlayerView) video_release(window &ui.Window, event ui.MouseEvent) {
+	view.comments.right_release = event.button == .right
 	if view.video_pressed && event.button == .left && view.in_video(window, event) {
 		view.toggle_playback()
 	}
@@ -86,6 +96,13 @@ fn (mut view PlayerView) video_release(window &ui.Window, event ui.MouseEvent) {
 
 fn (mut view PlayerView) play_button(_ &ui.Button) {
 	view.toggle_playback()
+}
+
+fn (mut view PlayerView) stop_button(_ &ui.Button) {
+	clip := view.clip or { return }
+	view.scrubbing = false
+	view.stopped = true
+	view.move_playback(clip, 0, false)
 }
 
 fn (mut view PlayerView) toggle_playback() {
@@ -99,6 +116,9 @@ fn (mut view PlayerView) toggle_playback() {
 }
 
 fn (mut view PlayerView) move_playback(clip DemoClip, position i64, running bool) {
+	if running {
+		view.stopped = false
+	}
 	view.audio.stop()
 	view.audio_status = if !running {
 		'音声停止'
@@ -112,6 +132,7 @@ fn (mut view PlayerView) move_playback(clip DemoClip, position i64, running bool
 
 fn (mut view PlayerView) seek(slider &ui.Slider) {
 	clip := view.clip or { return }
+	view.stopped = false
 	if !view.scrubbing {
 		now := view.clock.at(i64(time.sys_mono_now()))
 		view.resume_seek = view.clock.running && now < clip.duration_ns
@@ -170,6 +191,8 @@ fn (mut view PlayerView) apply_volume() {
 fn (view &PlayerView) show_controls(window &ui.Window, ready bool, playing bool, ended bool) {
 	mut play := window.get_or_panic[ui.Button]('player-play')
 	play.disabled = !ready
+	mut stop := window.get_or_panic[ui.Button]('player-stop')
+	stop.disabled = !ready || view.stopped
 	play_label := if ended {
 		'もう一度'
 	} else if playing {

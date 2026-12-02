@@ -1,10 +1,11 @@
 module danmaku
 
 import encoding.utf8
-import json2
+import x.json2
 import strconv
 
-struct WireComment {
+// V 0.5.2's x.json2 generic decoder requires a public target type.
+pub struct WireComment {
 	position_ms string @[raw]
 	user_key    ?string
 	text        string
@@ -141,6 +142,9 @@ fn validate_text(text string) ! {
 fn (wire WireComment) comment() !Comment {
 	// The standard decoder may coerce a JSON decimal into an integer.
 	// Positions use digits-only JSON tokens so a seek never rounds a timestamp.
+	if wire.position_ms == '' {
+		return ModelError{ kind: .invalid_input }
+	}
 	for b in wire.position_ms {
 		if b < `0` || b > `9` {
 			return ModelError{ kind: .invalid_input }
@@ -165,7 +169,7 @@ fn (wire WireComment) comment() !Comment {
 // decode_comments decodes the module's local JSON format atomically.
 pub fn decode_comments(input string) !Timeline {
 	preflight(input)!
-	rows := json2.decode_standard[[]WireComment](input, strict: true) or {
+	rows := json2.decode[[]WireComment](input, strict: true) or {
 		return ModelError{ kind: .invalid_input }
 	}
 	mut ordered := []OrderedComment{cap: rows.len}

@@ -1,5 +1,35 @@
 module main
 
+import danmaku
+
+fn test_only_moving_fixture_selections_load_synthetic_comments() {
+	for item in [PlayerSelection{ id: 'demo-005' }, PlayerSelection{ id: 'demo-001', fixture: true }] {
+		assert synthetic_comments(item)!.len() == 0
+	}
+	for id in ['demo-005', 'demo-006'] {
+		timeline := synthetic_comments(PlayerSelection{ id: id, fixture: true })!
+		assert timeline.len() == 60
+		mut model := danmaku.new_player(timeline)
+		frame := model.seek(800)
+		assert frame.active.len == danmaku.max_active_comments
+		assert frame.active.filter(it.comment.style.placement == .scrolling).len == 12
+		assert frame.active.filter(it.comment.style.placement == .top).len == 4
+		assert frame.active.filter(it.comment.style.placement == .bottom).len == 4
+		assert model.seek(0).active.len == 0
+		after_seek := model.seek(880)
+		assert after_seek.active.len == frame.active.len
+		for i, entry in after_seek.active {
+			assert entry.comment == frame.active[i].comment
+			assert entry.age_ms == frame.active[i].age_ms + 80
+		}
+		prefix := if id == 'demo-005' { '夕景' } else { '朝景' }
+		assert frame.active.all(it.comment.text.starts_with(prefix))
+		model.set_user_blocked('fixture-A', true)!
+		assert model.list_count() == 48
+		assert model.seek(800).active.all(it.comment.user_key != 'fixture-A')
+	}
+}
+
 fn test_player_demo_decodes_one_gray_frame_and_silence() ! {
 	frame, audio := decode_player_demo()!
 	assert frame.width == 16 && frame.height == 16
