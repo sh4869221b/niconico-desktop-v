@@ -203,7 +203,12 @@ fn avc_config(data []u8) !(int, Sps, Pps) {
 	return int(length & 3) + 1, sps, pps
 }
 
-fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !int {
+struct AvcSliceHeader {
+	qp      int
+	deblock AvcDeblock
+}
+
+fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !AvcSliceHeader {
 	first_mb := r.ue()!
 	slice_type := r.ue()!
 	if first_mb != 0 || slice_type !in [u32(2), 7] || r.ue()! != pps.id
@@ -216,10 +221,10 @@ fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !int {
 	if qp < 0 || qp > 51 {
 		return error('invalid AVC slice quantization parameter')
 	}
-	if !pps.deblocking_flag || r.ue()! != 1 {
-		return error('AVC deblocking must be disabled for this decoder')
+	return AvcSliceHeader{
+		qp:      qp
+		deblock: avc_deblock_header(mut r, pps.deblocking_flag)!
 	}
-	return qp
 }
 
 fn pcm_plane(mut r Bits, mut plane []u8, mb_x int, mb_y int, edge int, stride int) {
@@ -240,7 +245,7 @@ fn check_sample(track Track, sample Sample, codec Codec) ! {
 }
 
 // decode_avc decodes one progressive Baseline, 8-bit 4:2:0 IDR access unit
-// containing one slice of I_PCM, I_16x16 or Intra_4x4 macroblocks with deblocking disabled.
+// containing one slice of I_PCM, I_16x16 or Intra_4x4 macroblocks.
 pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 	check_sample(track, sample, .avc)!
 	if !sample.sync || sample.data.len > max_avc_sample {
@@ -260,7 +265,8 @@ pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 	mut r := Bits{
 		data: nal_rbsp(sample.data[length_size..], 5)!
 	}
-	mut qp := avc_slice_header(mut r, sps, pps)!
+	slice := avc_slice_header(mut r, sps, pps)!
+	mut qp := slice.qp
 	blocks := sps.mb_width * sps.mb_height
 	// A compressed macroblock needs at least 6 bits for its header and DC token.
 	minimum_bits := if blocks <= max_avc_intra_macroblocks { 6 } else { 384 * 8 }
@@ -270,6 +276,7 @@ pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
 	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
 	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
+	mut filter_qps := []u8{len: if slice.deblock.enabled { blocks } else { 0 }}
 	mut modes := []u8{len: if blocks <= max_avc_intra_macroblocks { blocks * 16 } else { 0 }, init: avc_intra4_dc}
 	for row in 0 .. sps.mb_height {
 		for col in 0 .. sps.mb_width {
@@ -291,9 +298,21 @@ pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 			} else {
 				return error('unsupported AVC macroblock type or compressed picture size')
 			}
+			// An I_PCM macroblock leaves the running QP unchanged. Its own
+			// luma QP for filtering is zero (already in filter_qps).
+			if slice.deblock.enabled && mb_type != 25 {
+				filter_qps[row * sps.mb_width + col] = u8(qp)
+			}
 		}
 	}
 	r.trailing_rbsp()!
+	// Intra prediction uses the unfiltered reconstruction everywhere.
+	if slice.deblock.enabled {
+		for_chroma := pps.chroma_qp_offset
+		slice.deblock.plane(mut y, filter_qps, sps.mb_width, sps.mb_height, 0)
+		slice.deblock.plane(mut cb, filter_qps, sps.mb_width, sps.mb_height, for_chroma)
+		slice.deblock.plane(mut cr, filter_qps, sps.mb_width, sps.mb_height, for_chroma)
+	}
 	return VideoFrame{
 		width:     y.stride
 		height:    sps.mb_height * 16

@@ -15,6 +15,14 @@ CASES = (
 )
 
 
+DEBLOCK_CASES = (
+    ("inner", 16, 16, 30, "0,0", 0),
+    ("plateau", 32, 32, 34, "0,0", 2),
+    ("tilt", 48, 32, 27, "3,-2", -4),
+    ("reverse", 32, 48, 36, "-2,4", 4),
+)
+
+
 def planar(width, height, planes):
     return bytes(
         plane(x, y)
@@ -65,35 +73,70 @@ def ffmpeg(*args, **kwargs):
     )
 
 
+def encode(video, raw, width, height, qp, params):
+    ffmpeg(
+        "-f", "rawvideo", "-pixel_format", "yuv420p",
+        "-video_size", f"{width}x{height}", "-framerate", "1", "-i", "pipe:0",
+        "-frames:v", "1", "-c:v", "libx264", "-profile:v", "baseline",
+        "-qp", str(qp), "-x264-params", params,
+        "-bsf:v", "filter_units=remove_types=6",
+        "-movflags", "empty_moov+default_base_moof", "-use_editlist", "0",
+        "-f", "mp4", video, input=raw,
+    )
+
+
+def decode_reference(video, unfiltered=False):
+    stem = video.stem + (".unfiltered" if unfiltered else "")
+    options = ("-skip_loop_filter", "all") if unfiltered else ()
+    ffmpeg(
+        *options, "-i", video, "-frames:v", "1", "-pix_fmt", "yuv420p",
+        "-f", "rawvideo", video.with_name(stem + ".yuv"),
+    )
+
+
+def deblock_image(pattern, width, height):
+    def plane(x, y, component):
+        if pattern == "plateau":
+            edge = 16 if component == 0 else 8
+            ramp = x // edge * 9 + y // edge * 6
+        else:
+            ramp = x // 4 * 4 + y // 4 * 5
+        return 80 + component * 24 + ramp % 48
+
+    return planar(width, height, (
+        lambda x, y: plane(x, y, 0),
+        lambda x, y: plane(x, y, 1),
+        lambda x, y: plane(x, y, 2),
+    ))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     target = parser.parse_args().directory.resolve()
     target.mkdir(parents=True, exist_ok=True)
-    for case in CASES:
-        pattern, width, height, qp = case
-        stem = f"{pattern}-{width}x{height}-{qp}"
-        video = target / (stem + ".mp4")
+    for pattern, width, height, qp in CASES:
+        video = target / f"{pattern}-{width}x{height}-{qp}.mp4"
         params = "ipratio=1:keyint=1:scenecut=0"
         if pattern != "deblock":
             params += ":no-deblock=1"
         if pattern != "directions":
             params += ":partitions=none"
         params += ":threads=1"
-        ffmpeg(
-            "-f", "rawvideo", "-pixel_format", "yuv420p",
-            "-video_size", f"{width}x{height}", "-framerate", "1", "-i", "pipe:0",
-            "-frames:v", "1", "-c:v", "libx264", "-profile:v", "baseline",
-            "-qp", str(qp), "-x264-params", params,
-            "-bsf:v", "filter_units=remove_types=6",
-            "-movflags", "empty_moov+default_base_moof", "-use_editlist", "0",
-            "-f", "mp4", video, input=image(pattern, width, height),
+        encode(video, image(pattern, width, height), width, height, qp, params)
+        decode_reference(video)
+        if pattern == "deblock":
+            decode_reference(video, unfiltered=True)
+
+    for pattern, width, height, qp, offsets, chroma_offset in DEBLOCK_CASES:
+        video = target / f"deblock-{pattern}-{width}x{height}-{qp}.mp4"
+        params = (
+            "ipratio=1:threads=1:keyint=1:scenecut=0:"
+            f"deblock={offsets}:chroma-qp-offset={chroma_offset}"
         )
-        if pattern != "deblock":
-            ffmpeg(
-                "-i", video, "-frames:v", "1", "-pix_fmt", "yuv420p",
-                "-f", "rawvideo", target / (stem + ".yuv"),
-            )
+        encode(video, deblock_image(pattern, width, height), width, height, qp, params)
+        decode_reference(video)
+        decode_reference(video, unfiltered=True)
 
 
 if __name__ == "__main__":
