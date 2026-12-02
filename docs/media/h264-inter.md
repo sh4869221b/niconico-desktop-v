@@ -2,7 +2,7 @@
 
 `media.new_avc_decoder(track)` は fMP4 の1トラックに対応するデコーダーを作ります。分離した `Sample` を復号順に `AvcDecoder.decode` に渡すと、Y・Cb・Cr の平面と元の PTS・timescale が返ります。IDR 専用の `media.decode_avc` も利用できます。
 
-このページの対応表は Baseline のものです。同じ時系列 API から使える単一マクロブロックの High CABAC I/P は別に範囲を定めています。 [High CABAC の対応範囲](h264-cabac.md)
+このページの対応表は Baseline のものです。同じ時系列 API は1〜2マクロブロックの High CABAC I/P も扱います。 [High CABAC の対応範囲](h264-cabac.md)
 
 | 項目 | 対応範囲 |
 | --- | --- |
@@ -148,7 +148,7 @@ x86_64-w64-mingw32-gcc -std=gnu11 -municode \
 
 現行のニコニコ配信の全画質・全素材に共通する AVC 構成は未確認です。将来、利用条件を確認した素材で SPS・PPS・スライスから必要な組み合わせを調べ、次の項目を個別と組み合わせの両方で照合します。
 
-[CABAC 算術基盤](h264-cabac.md) では合成 High P/B スライスの skip・終端をビン単位で、単一マクロブロックの High CABAC IDR/P を画素単位で検証しています。
+合成 High P/B スライスの skip・終端をビン単位で、1〜2マクロブロックの High CABAC IDR/P を画素単位で検証しています。 [CABAC 算術基盤と画素照合](h264-cabac.md)
 
 | 項目 | 実装と検証の条件 |
 | --- | --- |

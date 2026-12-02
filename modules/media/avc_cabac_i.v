@@ -9,64 +9,121 @@ fn avc_cabac_i_models(qp int) AvcCabacModels {
 }
 
 struct AvcCabacI16Macroblock {
-	luma_dc   AvcCoefficients
-	chroma_dc AvcCabacChromaDC
+	luma_mode   AvcPrediction
+	chroma_mode int
+	luma_dc     AvcCoefficients
+	luma_ac     AvcCabacAcBlocks
+	chroma      AvcCabacChroma
 }
 
-// Table 9-36 after the initial one and a zero termination bin. Restrict
-// I16 to the DC predictions permitted with neither left nor top samples.
-fn avc_cabac_i16_macroblock(mut a AvcCabac, mut models AvcCabacModels) !AvcCabacI16Macroblock {
-	if models.bin(mut a, 6)! != 0 {
-		return error('High AVC CABAC I16 luma AC is unsupported')
+struct AvcCabacI16State {
+	present     bool
+	chroma_mode int
+	luma_dc     bool
+	luma_ac     int
+	cb_dc       bool
+	cr_dc       bool
+	cb_ac       int
+	cr_ac       int
+}
+
+fn (mb AvcCabacI16Macroblock) state() AvcCabacI16State {
+	return AvcCabacI16State{
+		present:     true
+		chroma_mode: mb.chroma_mode
+		luma_dc:     mb.luma_dc.count != 0
+		luma_ac:     mb.luma_ac.flags
+		cb_dc:       mb.chroma.cb_dc.count != 0
+		cr_dc:       mb.chroma.cr_dc.count != 0
+		cb_ac:       mb.chroma.cb_ac.flags
+		cr_ac:       mb.chroma.cr_ac.flags
 	}
-	chroma := models.bin(mut a, 7)! == 1
-	if chroma && models.bin(mut a, 8)! != 0 {
-		return error('High AVC CABAC chroma AC is unsupported')
+}
+
+struct AvcCabacI16Neighbors {
+	left  AvcCabacI16State
+	above AvcCabacI16State
+}
+
+// Eq. 9-19: unavailable neighbours contribute one for the current intra MB.
+fn (n AvcCabacI16Neighbors) dc_inc(left_dc bool, above_dc bool) int {
+	return int(!n.left.present || left_dc) + 2 * int(!n.above.present || above_dc)
+}
+
+fn (n AvcCabacI16Neighbors) ac_edges(left_ac int, above_ac int, all_flags int) AvcCabacBlockEdges {
+	return AvcCabacBlockEdges{
+		left:  if n.left.present { left_ac } else { all_flags }
+		above: if n.above.present { above_ac } else { all_flags }
 	}
+}
+
+// Table 9-36 after the initial one and a zero termination bin.
+fn avc_cabac_i16_macroblock(mut a AvcCabac, mut models AvcCabacModels,
+	n AvcCabacI16Neighbors) !AvcCabacI16Macroblock {
+	has_luma_ac := models.bin(mut a, 6)! == 1
+	chroma_pattern := if models.bin(mut a, 7)! == 1 { 1 + models.bin(mut a, 8)! } else { 0 }
 	pred_mode := 2 * models.bin(mut a, 9)! + models.bin(mut a, 10)!
-	if pred_mode != 2 || models.bin(mut a, 64)! != 0 {
-		return error('High AVC CABAC I16 requires DC prediction')
+	chroma_inc := int(n.left.present && n.left.chroma_mode != 0) +
+		int(n.above.present && n.above.chroma_mode != 0)
+	mut chroma_mode := models.bin(mut a, 64 + chroma_inc)!
+	if chroma_mode == 1 {
+		for _ in 0 .. 2 {
+			if models.bin(mut a, 67)! == 0 {
+				break
+			}
+			chroma_mode++
+		}
 	}
 	if models.bin(mut a, 60)! != 0 {
 		return error('High AVC CABAC requires mb_qp_delta zero')
 	}
-	// Category 0, both neighbouring MBs unavailable for an intra slice.
-	luma_dc := if models.bin(mut a, 88)! == 1 {
+	luma_dc := if models.bin(mut a, 85 + n.dc_inc(n.left.luma_dc, n.above.luma_dc))! == 1 {
 		models.residual(mut a, avc_cabac_i16_dc_layout)!
 	} else {
 		AvcCoefficients{}
 	}
-	chroma_dc := if chroma {
-		models.chroma_dc(mut a, true)!
-	} else {
-		AvcCabacChromaDC{}
+	mut luma_ac := AvcCabacAcBlocks{}
+	if has_luma_ac {
+		luma_ac = models.ac_blocks(mut a, avc_cabac_i16_ac_layout, 89, 4, n.ac_edges(n.left.luma_ac,
+			n.above.luma_ac, 0xffff))!
+		if luma_ac.flags == 0 {
+			return error('High AVC CABAC I16 luma pattern marks empty AC blocks')
+		}
 	}
+	chroma := models.chroma(mut a, chroma_pattern, AvcCabacChromaEdges{
+		cb_dc_inc: n.dc_inc(n.left.cb_dc, n.above.cb_dc)
+		cr_dc_inc: n.dc_inc(n.left.cr_dc, n.above.cr_dc)
+		cb_ac:     n.ac_edges(n.left.cb_ac, n.above.cb_ac, 15)
+		cr_ac:     n.ac_edges(n.left.cr_ac, n.above.cr_ac, 15)
+	})!
 	return AvcCabacI16Macroblock{
-		luma_dc:   luma_dc
-		chroma_dc: chroma_dc
+		luma_mode:   [AvcPrediction.vertical, .horizontal, .dc, .plane]![pred_mode]
+		chroma_mode: chroma_mode
+		luma_dc:     luma_dc
+		luma_ac:     luma_ac
+		chroma:      chroma
 	}
 }
 
-fn avc_cabac_i16_frame(sample Sample, qp int, chroma_offset int, mb AvcCabacI16Macroblock) !VideoFrame {
-	mut y := avc_plane(1, 1, 16)
-	mut cb := avc_plane(1, 1, 8)
-	mut cr := avc_plane(1, 1, 8)
-	// DC prediction with no neighbours (8.3.3.3 and 8.3.4.1).
-	for i in 0 .. y.pixels.len {
-		y.pixels[i] = 128
+fn (mut plane AvcPlane) write_cabac_intra(x int, y int, mode AvcPrediction, dc [16]int,
+	ac AvcCabacAcBlocks, qp int) ! {
+	pred := avc_predict(plane.pixels, x * plane.edge, y * plane.edge, plane.stride, plane.edge,
+		mode)!
+	side := plane.edge / 4
+	for pos in 0 .. side * side {
+		res := avc_inverse_residual(ac.coeffs[pos].values, dc[pos], qp)!
+		avc_write_intra(mut plane.pixels, pred, res, plane.edge, plane.stride, x, y, pos % side,
+			pos / side)
 	}
-	for i in 0 .. cb.pixels.len {
-		cb.pixels[i] = 128
-		cr.pixels[i] = 128
-	}
-	if mb.luma_dc.count != 0 {
-		dc := avc_luma_dc(mb.luma_dc.values, qp)!
-		for pos, value in dc {
-			y.add_residual_block(pos % 4, pos / 4, [16]int{}, value, qp)!
-		}
-	}
-	chroma_qp := avc_chroma_qp(qp, chroma_offset)
-	cb.add_chroma_dc_blocks(mb.chroma_dc.cb, chroma_qp)!
-	cr.add_chroma_dc_blocks(mb.chroma_dc.cr, chroma_qp)!
-	return avc_cabac_frame(sample, y.pixels, cb.pixels, cr.pixels)
+}
+
+fn (mb AvcCabacI16Macroblock) reconstruct(x int, row int, qp int, chroma_qp int,
+	mut y AvcPlane, mut cb AvcPlane, mut cr AvcPlane) ! {
+	luma_dc := avc_luma_dc(mb.luma_dc.values, qp)!
+	y.write_cabac_intra(x, row, mb.luma_mode, luma_dc, mb.luma_ac, qp)!
+	chroma_mode := [AvcPrediction.dc, .horizontal, .vertical, .plane]![mb.chroma_mode]
+	cb_dc := avc_chroma_dc(mb.chroma.cb_dc.values, chroma_qp)!
+	cr_dc := avc_chroma_dc(mb.chroma.cr_dc.values, chroma_qp)!
+	cb.write_cabac_intra(x, row, chroma_mode, cb_dc, mb.chroma.cb_ac, chroma_qp)!
+	cr.write_cabac_intra(x, row, chroma_mode, cr_dc, mb.chroma.cr_ac, chroma_qp)!
 }

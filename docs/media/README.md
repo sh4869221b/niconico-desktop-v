@@ -9,7 +9,7 @@
 | `parse_playlist` | UTF-8 のマスター／メディアプレイリスト、画質候補、代替音声の参照、`EXT-X-MAP`、メディアシーケンス、discontinuity の境界と番号。URI は受信時の文字列を保持する。 |
 | `parse_init`、`demux_fragment` | 自己完結した初期化セグメントと、`default-base-is-moof` を使うフラグメント。`avc1`、`mp4a`、`trex`／`tfhd`／`trun` の既定値と上書き、`tfdt`、複数のランとトラック。 |
 | `decode_avc` | H.264 Baseline、8 ビット 4:2:0、プログレッシブ、デブロッキングの有効・無効。SPS/PPS 各1個と、単一 IDR スライス。I_PCM は最大 1920×1088。圧縮 Intra_4x4 と I_16x16 の対応範囲は [AVC 復号の詳細](h264-intra.md) を参照。 |
-| `new_avc_decoder`、`AvcDecoder.decode` | 直前の参照画像を1枚保持。限定 Baseline I/P と、16×16 単一マクロブロックの High CABAC I16/I_PCM/P を扱う。High は圧縮 I16 の輝度 DC と I/P の色差 DC に対応。 [Baseline の範囲](h264-inter.md)・[High CABAC の範囲](h264-cabac.md) |
+| `new_avc_decoder`、`AvcDecoder.decode` | 直前の参照画像を1枚保持。限定 Baseline I/P と、1〜2マクロブロックの High CABAC I16/P を扱う。High は I16 の輝度 DC・AC、I/P の色差 DC・AC と、単一マクロブロックの I_PCM に対応。 [Baseline の範囲](h264-inter.md)・[High CABAC の範囲](h264-cabac.md) |
 | `decode_aac` | AAC-LC モノラル、1024 サンプルのロングウィンドウ、単一チャネル要素、スペクトル帯域ゼロ。受理したフレームの逆変換と重畳はすべてゼロになり、無音 PCM を出力する。 |
 
 DTS は `tfdt` から各サンプルの duration を積算し、PTS は DTS に composition offset を加算します。オフセットは `trun` v0 では符号なし、v1 では符号付きです。値はトラック固有の整数 tick と timescale で返します。呼び出し側は再生時計へ変換し、discontinuity で状態を切り替えます。サンプルのデータは入力フラグメントを参照するため、利用中の入力とサンプルを読み取り専用として扱います。
@@ -52,6 +52,6 @@ v -d media_reference test modules/media
 
 ## 一般動画の再生に残る作業
 
-- H.264 は P の 8×8 とそのサブ分割、P のイントラ混在を追加する。[High CABAC](h264-cabac.md) は単一マクロブロックの合成 IDR/P を画素単位で照合済み。High の拡張、B／並べ替え、複数参照は [次の AVC 検証区切り](h264-inter.md#実配信に向けた次の検証区切り) を参照。
+- H.264 は P の 8×8 とそのサブ分割、P のイントラ混在が次の対象。High では1〜2マクロブロックの圧縮 IDR/P を画素単位で照合済み。 [High CABAC の試験](h264-cabac.md)・[B、並べ替え、複数参照の検証計画](h264-inter.md#実配信に向けた次の検証区切り)
 - AAC は非ゼロ音源のコードブック、逆量子化、IMDCT とウィンドウ重畳、短窓、ステレオと必要な符号化ツールを実装し、連続フレームの PCM、サンプル数、チャンネル順を検証する。
 - 許諾済みの素材から、必要なコンテナ機能とタイムラインの条件を確定する。別プレイリスト音声との同期、シーク、停止と再開、Windows での映像・音声出力を統合して実機で確かめる。

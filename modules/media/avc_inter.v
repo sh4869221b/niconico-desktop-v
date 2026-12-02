@@ -16,7 +16,7 @@ struct AvcReference {
 	next_frame u32
 }
 
-// new_avc_decoder opens the bounded Baseline I/P or single-macroblock High
+// new_avc_decoder opens the bounded Baseline I/P or one-/two-macroblock High
 // CABAC I16/I_PCM/P subset. Both use one short-term reference and POC type 2.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	if track.codec != .avc || track.id == 0 || track.timescale == 0 {
@@ -29,8 +29,8 @@ pub fn new_avc_decoder(track Track) !AvcDecoder {
 	if sps.mb_width * sps.mb_height > max_avc_intra_macroblocks {
 		return error('AVC sequence picture exceeds macroblock limit')
 	}
-	if pps.cabac && (sps.mb_width != 1 || sps.mb_height != 1) {
-		return error('High AVC CABAC requires one 16x16 macroblock')
+	if pps.cabac && sps.mb_width * sps.mb_height > 2 {
+		return error('High AVC CABAC requires one or two macroblocks')
 	}
 	return AvcDecoder{
 		track:       Track{

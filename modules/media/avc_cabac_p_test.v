@@ -35,8 +35,9 @@ fn cabac_p_trace(decoder AvcDecoder, sample Sample) !(AvcCabacPMacroblock, int) 
 	assert qp == 20
 	assert !deblock.enabled
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, 1)!)!
-	mb := avc_cabac_p_macroblock(mut a, qp, decoder.pps.transform8x8)!
-	a.end_single_macroblock()!
+	mut models := avc_cabac_p_models(qp)
+	mb := avc_cabac_p_macroblock(mut a, mut models, decoder.pps.transform8x8, AvcCabacPNeighbors{})!
+	a.end_macroblock(true)!
 	return mb, a.bits.pos
 }
 
@@ -55,7 +56,7 @@ fn test_cabac_p_matches_native_mvd_residual_and_full_reference() ! {
 	// Independent ITU trace of native libx264 P1 (QP 20, idc 0).
 	mb, consumed := cabac_p_trace(decoder, samples[1])!
 	assert !mb.skipped
-	assert mb.motion == AvcMotion{
+	assert mb.mvd == AvcMotion{
 		x: 8
 	}
 	assert mb.pattern == 1
@@ -101,7 +102,7 @@ fn test_cabac_p_matches_ac_scan_and_native_escape_paths() ! {
 		mut decoder := new_avc_decoder(track)!
 		mb, _ := cabac_p_trace(decoder, samples[1])!
 		assert !mb.skipped
-		assert mb.motion == AvcMotion{
+		assert mb.mvd == AvcMotion{
 			x: motions[i]
 		}
 		assert mb.pattern == 1
