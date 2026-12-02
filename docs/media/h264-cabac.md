@@ -19,7 +19,7 @@
 
 左・上のマクロブロック状態を予測と CABAC コンテキスト選択に使います。DC、AC、Cb、Cr の coded block flag は別々に持ちます。利用できない隣の coded block flag はイントラで1、インターで0です。MVD のコンテキストは再構成した動きベクトルに先立って構文の MVD から導きます。マクロブロック間で算術状態を保持し、最後の1個で terminate=1 と正常な末尾を確認してから参照を更新します。 [ITU-T H.264 V15 §7.3.5、§7.4.5、§8.3–8.5、§9.3.2–3](https://www.itu.int/rec/T-REC-H.264-202408-S/en)
 
-P スライス内では `constrained_intra_pred_flag=0` の I4・I8・I16 も扱います。単一参照Pの明示的な重み付き予測にも対応します。P のI_PCM、P内イントラでの制約付き予測、寸法上限を超える画像、複数スライス、5枚以上の参照を拒否します。明示 L0/L1/Bi 16×16、8×16・16×8 の分割、限定的な B_8x8、空間 skip/direct、I4・I8・I16 を含む非参照 B は [B の対応範囲](h264-cabac-b.md) を参照してください。実配信は未検証です。IDR 専用の `decode_avc` は Baseline API です。
+P スライス内では `constrained_intra_pred_flag=0` の I4・I8・I16 も扱います。Pは有効L0位置ごとの明示的な重み付き予測と、[短期L0リスト変更](h264-cabac-fourref.md#p-の短期-l0-リスト変更)を扱います。P のI_PCM、P内イントラでの制約付き予測、寸法上限を超える画像、複数スライス、5枚以上の参照を拒否します。明示 L0/L1/Bi 16×16、8×16・16×8 の分割、限定的な B_8x8、空間 skip/direct、I4・I8・I16 を含む非参照 B は [B の対応範囲](h264-cabac-b.md) を参照してください。実配信は未検証です。IDR 専用の `decode_avc` は Baseline API です。
 
 POC type 0では、IDRからの両フィールドの復号順と、失敗時の参照保持を検証します。 [単一参照POC type 0の範囲と照合](h264-poc0.md)
 

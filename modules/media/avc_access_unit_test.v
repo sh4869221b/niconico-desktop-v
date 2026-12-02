@@ -328,7 +328,7 @@ fn test_avc_au_default_x264_four_pictures_rejects_reference_b() ! {
 	avc_au_test_decode_reject(mut decoder, samples[2], 'unsupported AVC P slice header')
 }
 
-fn test_avc_au_x264_shifted_default_rejects_list_modification_after_b() ! {
+fn test_avc_au_x264_shifted_default_reorders_p_l0_after_b() ! {
 	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
 	if dir == '' {
 		return
@@ -346,7 +346,74 @@ fn test_avc_au_x264_shifted_default_rejects_list_modification_after_b() ! {
 			coded[display * full_size..(display + 1) * full_size])!
 	}
 	avc_au_test_b_picture(mut decoder, samples[2], visible[size..2 * size], coded[full_size..2 * full_size])!
-	avc_au_test_decode_reject(mut decoder, samples[3], 'AVC reference list modifications are unsupported')
+	p := samples[3]
+	anchors := decoder.reference or { return error('missing anchors before modified P list') }
+	assert anchors.count == 2 && anchors.next_frame == 2 && decoder.b_between_references
+	vcl := avc_sample_nal(p, 4)!
+	mut header := avc_cabac_vcl_reader(vcl)!
+	slice := avc_p_header(mut header, decoder.sps, decoder.pps, anchors.next_frame)!
+	slots := slice.modifications.slots(slice.active_refs, anchors.count, int(anchors.next_frame),
+		1 << decoder.sps.frame_bits)!
+	assert slice.active_refs == 3 && slice.modifications.count == 3
+	assert slots[..3] == [u8(0), 0, 1]
+	assert slice.weights.entries[0] == AvcPredWeights{}
+	assert slice.weights.entries[1] == AvcPredWeights{
+		y: AvcPredWeight{
+			offset: -1
+		}
+	}
+	assert slice.weights.entries[2] == AvcPredWeights{}
+
+	// Turn the first command from idc 0 to idc 2. The rest of the P, and the
+	// fact that the preceding non-reference B was consumed, stay in place.
+	mut long_term := vcl.clone()
+	assert long_term[3] & 0x1c == 0x1c
+	long_term[3] ^= 0x10
+	avc_au_test_decode_reject(mut decoder, Sample{
+		...p
+		data: avc_au_test_pack([
+			long_term,
+		], 4)
+	}, 'AVC P long-term reference list modification is unsupported')
+
+	mut control_decoder := decoder
+	control_prefix := os.join_path(dir, 'default_x264_shifted_l0_control')
+	control_nal := os.read_bytes(control_prefix + '.nal')!
+	control_visible := os.read_bytes(control_prefix + '.yuv')!
+	control_coded := os.read_bytes(control_prefix + '_coded.yuv')!
+	avc_au_test_picture(mut control_decoder, Sample{
+		...p
+		data: avc_au_test_pack([
+			control_nal,
+		], 4)
+	}, control_visible, control_coded)!
+	mut control_header := avc_cabac_vcl_reader(control_nal)!
+	control_slice := avc_p_header(mut control_header, decoder.sps, decoder.pps, anchors.next_frame)!
+	control_slots := control_slice.modifications.slots(control_slice.active_refs, anchors.count,
+		int(anchors.next_frame), 1 << decoder.sps.frame_bits)!
+	assert control_slots[..3] == [u8(0), 1, 1] && control_slice.weights == slice.weights
+	cabac_start := (header.pos + 7) / 8
+	assert header.pos == control_header.pos
+	assert header.data[cabac_start..] == control_header.data[cabac_start..]
+
+	display := samples.filter(it.pts < p.pts).len
+	assert display == 5
+	native := visible[display * size..(display + 1) * size]
+	avc_au_test_picture(mut decoder, p, native, coded[display * full_size..(display + 1) * full_size])!
+	assert avc_b_test_plane_changes(native, control_visible) == [5067, 1420, 1354]
+	after := decoder.reference or { return error('missing reference after modified P list') }
+	assert after.count == 3 && after.next_frame == 3 && !decoder.b_between_references
+	assert after.pocs[0].top == 10 && after.pocs[1] == anchors.pocs[0]
+		&& after.pocs[2] == anchors.pocs[1]
+	assert after.frames[1] == anchors.frames[0] && after.frames[2] == anchors.frames[1]
+
+	next_vcl := avc_sample_nal(samples[4], 4)!
+	assert next_vcl[0] == 0x41
+	mut next_header := avc_cabac_vcl_reader(next_vcl)!
+	first_mb := next_header.ue()!
+	next_type := next_header.ue()!
+	assert first_mb == 0 && next_type == 6
+	avc_au_test_decode_reject(mut decoder, samples[4], 'unsupported AVC P slice header')
 }
 
 fn test_cabac_b_native_explicit_list0_list1() ! {

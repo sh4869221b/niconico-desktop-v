@@ -198,11 +198,12 @@ fn avc_crop_plane(source []u8, stride int, left int, top int, width int, height 
 }
 
 struct AvcPSliceHeader {
-	qp          int
-	deblock     AvcDeblock
-	weights     AvcPredWeightTable
-	poc         AvcPoc0Syntax
-	active_refs int
+	qp            int
+	deblock       AvcDeblock
+	weights       AvcPredWeightTable
+	poc           AvcPoc0Syntax
+	active_refs   int
+	modifications AvcPReferenceModifications
 }
 
 // 7.3.3: frame_num and POC precede the reference-list syntax.
@@ -221,8 +222,13 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !AvcPSliceHeader {
 		return error('AVC P active reference count exceeds the sequence budget')
 	}
 	active_refs := int(active_minus1) + 1
-	if r.read(1)! != 0 {
-		return error('AVC reference list modifications are unsupported')
+	modifications := if r.read(1)! != 0 {
+		if !pps.cabac {
+			return error('AVC reference list modifications are unsupported')
+		}
+		avc_p_reference_modifications(mut r, active_refs, 1 << sps.frame_bits)!
+	} else {
+		AvcPReferenceModifications{}
 	}
 	weights := if pps.weighted_pred {
 		avc_pred_weight_table(mut r, active_refs)!
@@ -237,7 +243,7 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !AvcPSliceHeader {
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
-	return AvcPSliceHeader{qp, deblock, weights, poc, active_refs}
+	return AvcPSliceHeader{qp, deblock, weights, poc, active_refs, modifications}
 }
 
 struct AvcMotion {

@@ -143,6 +143,7 @@ struct AvcDeblockPicture {
 	luma_counts  []u8
 	motion_cells []AvcMotionCell // One per luma 4x4 block. Empty for all-intra.
 	motion_l1    []AvcMotionCell // Only for B with two fixed, distinct anchors.
+	p_ref_slots  []u8            // P list positions mapped to physical DPB slots.
 }
 
 // 8.7.2.1. Only luma coefficients set bS=2. In B, each used list
@@ -161,7 +162,12 @@ fn (picture AvcDeblockPicture) strength(mb_p int, mb_q int, block_p int, block_q
 		return int(avc_b_filter_motion_changed(p, q)
 			|| avc_b_filter_motion_changed(picture.motion_l1[block_p], picture.motion_l1[block_q]))
 	}
-	return int(p.ref_idx != q.ref_idx || avc_filter_mv_changed(p.vector, q.vector))
+	different_picture := if picture.p_ref_slots.len != 0 {
+		picture.p_ref_slots[p.ref_idx] != picture.p_ref_slots[q.ref_idx]
+	} else {
+		p.ref_idx != q.ref_idx
+	}
+	return int(different_picture || avc_filter_mv_changed(p.vector, q.vector))
 }
 
 fn avc_filter_mv_changed(p AvcMotion, q AvcMotion) bool {
