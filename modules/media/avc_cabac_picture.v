@@ -124,7 +124,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		return error('High AVC CABAC requires a reference P picture')
 	}
 	mut header := avc_cabac_vcl_reader(nal)!
-	slice_qp, deblock := avc_p_header(mut header, sps, pps, reference.next_frame)!
+	slice_qp, deblock, weights := avc_p_header(mut header, sps, pps, reference.next_frame)!
 	previous := reference.frame
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
@@ -189,6 +189,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 				}
 				avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
 					cb.pixels, mut cr.pixels)!
+				weights.apply(part, mut y, mut cb, mut cr)
 				motion_grid.store(part, motion)
 			}
 			y.add_cabac_p_luma(x, row, mb, qp)!

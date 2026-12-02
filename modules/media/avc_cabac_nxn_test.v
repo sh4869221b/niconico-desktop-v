@@ -374,7 +374,7 @@ fn cabac_nxn_p_skip_mask(decoder AvcDecoder, sample Sample, frame_num int) !int 
 	count := width * decoder.sps.mb_height
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(nal)!
-	qp, deblock := avc_p_header(mut header, decoder.sps, decoder.pps, u32(frame_num))!
+	qp, deblock, _ := avc_p_header(mut header, decoder.sps, decoder.pps, u32(frame_num))!
 	assert deblock == AvcDeblock{true, 6, 4}
 	mut bins := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, count)!)!
 	mut models := avc_cabac_p_models(qp)

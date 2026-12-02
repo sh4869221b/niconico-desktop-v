@@ -134,7 +134,7 @@ fn avc_crop_plane(source []u8, stride int, left int, top int, width int, height 
 }
 
 // 7.3.4, 7.3.4.1 and 7.3.4.3. POC type 2 has no extra POC fields.
-fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock) {
+fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock, AvcPredWeights) {
 	first_mb := r.ue()!
 	slice_type := r.ue()!
 	if first_mb != 0 || slice_type !in [u32(0), 5] || r.ue()! != pps.id {
@@ -149,6 +149,7 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock)
 	if r.read(1)! != 0 {
 		return error('AVC reference list modifications are unsupported')
 	}
+	weights := if pps.weighted_pred { avc_pred_weight_table(mut r)! } else { AvcPredWeights{} }
 	if r.read(1)! != 0 {
 		return error('AVC adaptive reference marking is unsupported')
 	}
@@ -157,7 +158,7 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock)
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
-	return qp, deblock
+	return qp, deblock, weights
 }
 
 struct AvcMotion {
@@ -343,7 +344,7 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 	mut r := Bits{
 		data: nal_rbsp(nal, 1)!
 	}
-	slice_qp, deblock := avc_p_header(mut r, sps, pps, reference.next_frame)!
+	slice_qp, deblock, _ := avc_p_header(mut r, sps, pps, reference.next_frame)!
 	mut qp := slice_qp
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16

@@ -227,7 +227,7 @@ fn cabac_grid_verify_syntax(decoder AvcDecoder, samples []Sample) ! {
 	for idx in 1 .. samples.len {
 		nal := avc_sample_nal(samples[idx], decoder.length_size)!
 		mut p_header := avc_cabac_vcl_reader(nal)!
-		qp, _ := avc_p_header(mut p_header, decoder.sps, decoder.pps, u32(idx))!
+		qp, _, _ := avc_p_header(mut p_header, decoder.sps, decoder.pps, u32(idx))!
 		mut bins := avc_cabac_start(p_header, avc_cabac_single_slice_budget(nal.len, 4)!)!
 		mut prob := avc_cabac_p_models(qp)
 		mut history := [4]AvcCabacPState{}

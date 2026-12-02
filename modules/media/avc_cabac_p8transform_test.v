@@ -24,7 +24,7 @@ fn avc_inter8_syntax(decoder AvcDecoder, sample Sample, frame_num u32) !AvcInter
 	count := width * height
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(nal)!
-	qp, filter := avc_p_header(mut header, decoder.sps, decoder.pps, frame_num)!
+	qp, filter, _ := avc_p_header(mut header, decoder.sps, decoder.pps, frame_num)!
 	mut entropy := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, count)!)!
 	mut models := avc_cabac_p_models(qp)
 	mut deltas := avc_motion_grid(width, height)

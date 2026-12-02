@@ -328,7 +328,7 @@ fn (f CabacSubFixture) verify_p(decoder AvcDecoder, sample Sample, frame int) ! 
 	count := width * height
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(nal)!
-	qp, filter := avc_p_header(mut header, decoder.sps, decoder.pps, u32(frame))!
+	qp, filter, _ := avc_p_header(mut header, decoder.sps, decoder.pps, u32(frame))!
 	assert qp == f.qp && filter == AvcDeblock{true, f.offset, f.offset}
 	assert decoder.pps.transform8x8
 	mut entropy := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, count)!)!

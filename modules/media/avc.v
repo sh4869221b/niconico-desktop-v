@@ -59,6 +59,7 @@ struct Pps {
 	chroma_qp_offset  int
 	deblocking_flag   bool
 	cabac             bool
+	weighted_pred     bool
 	transform8x8      bool
 	constrained_intra bool
 }
@@ -214,8 +215,14 @@ fn avc_pps(nal []u8, sps Sps, high bool) !Pps {
 		return error('unsupported AVC picture parameters or slice groups')
 	}
 	l0_default := r.ue()!
-	if l0_default > 31 || r.ue()! > 31 || r.read(3)! != 0 {
+	if l0_default > 31 || r.ue()! > 31 {
 		return error('unsupported AVC reference defaults')
+	}
+	weighted_pred := r.read(1)! == 1
+	weighted_bipred := r.read(2)!
+	// The bipred mode applies only to B slices, which the picture decoder rejects.
+	if weighted_bipred == 3 || (!high && (weighted_pred || weighted_bipred != 0)) {
+		return error('unsupported AVC weighted prediction flags')
 	}
 	qp := r.se()!
 	qs := r.se()!
@@ -249,6 +256,7 @@ fn avc_pps(nal []u8, sps Sps, high bool) !Pps {
 		chroma_qp_offset:  chroma_qp
 		deblocking_flag:   deblocking
 		cabac:             high
+		weighted_pred:     weighted_pred
 		transform8x8:      transform8x8
 		constrained_intra: constrained_intra
 	}
