@@ -56,7 +56,7 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 	if !is_reference && reference.latest_b && poc.first_field() <= reference.pocs[0].last_field() {
 		return error('High AVC dependent B must follow its reference B in picture order')
 	}
-	slots := avc_b_straddling_slots(reference, poc)!
+	slots, past_count := avc_b_straddling_slots(reference, poc)!
 	spatial_direct := r.read(1)! != 0
 	mut l0 := pps.l0_default
 	mut l1 := pps.l1_default
@@ -82,7 +82,11 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 		return error('High AVC reference B does not support nested reference B pictures')
 	}
 	if l0 == 1 {
-		if slots[2] < 0 || reference.count != 3 {
+		// For a two-command reference B, the extra older picture is outside
+		// the active lists and both removals still refer to the old DPB.
+		full_with_pair := is_reference && marking.remove_slots[1] >= 0 && reference.count == 4
+			&& past_count == 3
+		if slots[2] < 0 || (reference.count != 3 && !full_with_pair) {
 			return error('High AVC B with two L0 references requires two past pictures and one future picture')
 		}
 	} else if reference.count != 2 && !reference.latest_b {
@@ -106,13 +110,15 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 
 // 8.2.4.2.3: the first default L0/L1 entries are the nearest past/future
 // pictures. Requiring both sides makes the identical-list swap inapplicable.
-fn avc_b_straddling_slots(reference AvcReference, poc AvcPoc0) ![3]int {
+fn avc_b_straddling_slots(reference AvcReference, poc AvcPoc0) !([3]int, int) {
 	mut past := -1
 	mut second := -1
 	mut future := -1
+	mut past_count := 0
 	for slot in 0 .. reference.count {
 		candidate := reference.pocs[slot]
 		if candidate.last_field() < poc.first_field() {
+			past_count++
 			if past < 0 || candidate.first_field() > reference.pocs[past].first_field() {
 				second = past
 				past = slot
@@ -130,7 +136,7 @@ fn avc_b_straddling_slots(reference AvcReference, poc AvcPoc0) ![3]int {
 	if past < 0 || future < 0 {
 		return error('AVC B picture order does not lie strictly between its anchors')
 	}
-	return [past, future, second]!
+	return [past, future, second]!, past_count
 }
 
 fn avc_cabac_b_models(qp int) AvcCabacModels {

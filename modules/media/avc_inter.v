@@ -160,10 +160,10 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 fn (mut decoder AvcDecoder) store_avc_reference(picture AvcDecodedPicture, previous AvcReference,
 	is_b bool) !VideoFrame {
 	max_pic_num := 1 << decoder.sps.frame_bits
-	mut remove_slot := picture.marking.remove_slot
+	mut remove_slots := picture.marking.remove_slots
 	if !picture.marking.adaptive && previous.count == int(decoder.sps.max_refs) {
 		oldest := previous.short_term_slots(max_pic_num)
-		remove_slot = int(oldest[previous.count - 1])
+		remove_slots[0] = int(oldest[previous.count - 1])
 	}
 	mut kept := AvcReference{
 		count:      1
@@ -175,7 +175,7 @@ fn (mut decoder AvcDecoder) store_avc_reference(picture AvcDecodedPicture, previ
 		if is_b && (slot == 0 || prior_poc > kept.b_group_end) {
 			kept.b_group_end = prior_poc
 		}
-		if slot == remove_slot {
+		if slot == remove_slots[0] || slot == remove_slots[1] {
 			continue
 		}
 		// Adaptive marking can keep a reference across an entire frame_num

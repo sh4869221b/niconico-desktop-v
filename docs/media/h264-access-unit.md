@@ -17,6 +17,7 @@ FFmpeg 7.1.5とlibx264 r3108（`31e19f9`）で、合成 `testsrc2` 640×360・30
 | `reference_b` | 入力を48画像分進め、各Bリストの有効参照を1枠にした合成4画像。厳格モードで参照Bと、それを使う後続Bまで全画素が一致します。 |
 | `b_two_l0` | QP 18・2参照の合成4画像。厳格モードで両 L0 枠を実際に使う B を含め、表示1,382,400・符号化領域1,413,120サンプルがFFmpegと一致します。 [参照選択と画素対照](h264-cabac-b.md#l0-の2枠) |
 | `p_mmco1_normal`・`p_mmco1_strict` | B ピラミッド設定が異なる未編集の合成6画像。厳格モードで P の短期参照除去から後続 B まで全画素が FFmpeg と一致します。 [参照の使用と除去の対照](h264-cabac-fourref.md#p-の単一-mmco-1) |
+| `b_mmco1_pair` | 未編集の合成7画像。既定厳格モードで参照 B の2件の除去と後続 B まで全画素が FFmpeg と一致します。 [両方を使ってから除去する対照](h264-cabac-b.md#参照-b-の連続する2件の-mmco-1) |
 
 破損対照は不正長、過大な型・サイズ拡張、SEIのエスケープ、短いUUID、末尾不正、SEIの予算、AUD順序、複数VCL、未対応SEIを検証します。表示タイミングSEIで失敗したPの後は、同じデコーダーで元のPを復号して参照を照合します。
 
@@ -73,7 +74,7 @@ Astra が FFmpeg の算術終端に計測を追加し、未編集の NAL を使�
 ```sh
 au_dir="$(mktemp -d)"
 python3 -B modules/media/testdata/avc_access_unit/generate.py "$au_dir"
-for name in default_x264 default_x264_four default_x264_shifted reference_b b_two_l0 p_mmco1_normal p_mmco1_strict; do
+for name in default_x264 default_x264_four default_x264_shifted reference_b b_two_l0 p_mmco1_normal p_mmco1_strict b_mmco1_pair; do
   ffmpeg -nostdin -loglevel info -i "$au_dir/$name.mp4" \
     -c:v copy -bsf:v trace_headers -f null -
 done

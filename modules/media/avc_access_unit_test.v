@@ -233,17 +233,17 @@ fn test_avc_au_x264_corpus_final_alignment_compatibility() ! {
 		allow_x264_cabac_final_alignment_bit: true
 	}]
 	alignment := 'nonzero codec alignment padding'
-	chain := 'AVC reference B supports only one MMCO 1 before termination'
+	counts := 'High AVC B supports at most two L0 references and one L1 reference'
 	order := 'High AVC dependent B must follow its reference B in picture order'
 	budget := 'AVC CABAC bin budget exhausted'
 	cases := [
 		AvcX264CorpusCase{'default_x264_shifted', 8, [0, 4, 8]!, [alignment, alignment, '']!},
-		AvcX264CorpusCase{'corpus_testsrc2_default', 12, [2, 2, 5]!, [alignment, alignment, chain]!},
-		AvcX264CorpusCase{'corpus_testsrc2_bounded', 12, [0, 2, 5]!, [alignment, alignment, chain]!},
+		AvcX264CorpusCase{'corpus_testsrc2_default', 12, [2, 2, 5]!, [alignment, alignment, counts]!},
+		AvcX264CorpusCase{'corpus_testsrc2_bounded', 12, [0, 2, 12]!, [alignment, alignment, '']!},
 		AvcX264CorpusCase{'corpus_testsrc_default', 12, [0, 3, 3]!, [alignment, order, order]!},
-		AvcX264CorpusCase{'corpus_testsrc_bounded', 12, [0, 2, 5]!, [alignment, alignment, chain]!},
-		AvcX264CorpusCase{'corpus_scroll_default', 12, [0, 2, 6]!, [alignment, alignment, chain]!},
-		AvcX264CorpusCase{'corpus_scroll_bounded', 12, [0, 2, 5]!, [alignment, alignment, chain]!},
+		AvcX264CorpusCase{'corpus_testsrc_bounded', 12, [0, 2, 12]!, [alignment, alignment, '']!},
+		AvcX264CorpusCase{'corpus_scroll_default', 12, [0, 2, 6]!, [alignment, alignment, counts]!},
+		AvcX264CorpusCase{'corpus_scroll_bounded', 12, [0, 2, 12]!, [alignment, alignment, '']!},
 		AvcX264CorpusCase{'corpus_automaton_default', 12, [0, 0, 0]!, [budget, budget, budget]!},
 		AvcX264CorpusCase{'corpus_automaton_bounded', 12, [0, 0, 0]!, [budget, budget, budget]!},
 	]
@@ -649,6 +649,114 @@ fn test_avc_au_strict_native_reference_b_and_dependent_b() ! {
 	assert reset.col_zero[0].len == 0 && reset.col_zero[1].len == 0
 }
 
+fn test_avc_au_b_mmco1_pair_is_atomic_and_preserves_current_prediction() ! {
+	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'b_mmco1_pair', 7)!
+	visible := os.read_bytes(os.join_path(dir, 'b_mmco1_pair.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, 'b_mmco1_pair_coded.yuv'))!
+	size, full_size := 345600, 353280
+	assert visible.len == 7 * size && coded.len == 7 * full_size
+
+	mut decoder := new_avc_decoder(track)!
+	for index, display in [0, 3, 1, 2, 6] {
+		show := visible[display * size..(display + 1) * size]
+		full := coded[display * full_size..(display + 1) * full_size]
+		if index == 3 {
+			avc_au_test_b_picture(mut decoder, samples[index], show, full)!
+		} else {
+			avc_au_test_picture(mut decoder, samples[index], show, full)!
+		}
+	}
+	before := decoder.reference or { return error('missing pre-marking reference window') }
+	assert before.count == 4 && before.next_frame == 4
+	assert before.frame_nums == [u32(3), 2, 1, 0]!
+	b := samples[5]
+	nal := avc_sample_nal(b, 4)!
+	mut header := avc_cabac_vcl_reader(nal)!
+	slice := avc_cabac_b_header(mut header, decoder.sps, decoder.pps, before, true)!
+	assert slice.poc.top == 8 && slice.marking.remove_slots == [3, 1]!
+	assert slice.reference_slots == [2, 0]! && slice.second_l0 == 1
+
+	for name, reason in {
+		'duplicate': 'AVC reference B MMCO 1 repeats a short-term target'
+		'missing':   'AVC reference B MMCO 1 targets an unavailable short-term picture'
+		'third':     'AVC reference B supports at most two MMCO 1 commands before termination'
+		'other_op':  'AVC reference B marking operation is unsupported'
+	} {
+		bad := os.read_bytes(os.join_path(dir, 'b_mmco1_pair_' + name + '.nal'))!
+		avc_au_test_decode_reject(mut decoder, Sample{
+			...b
+			data: avc_au_test_pack([
+				bad,
+			], 4)
+		}, reason)
+	}
+	avc_au_test_decode_reject(mut decoder, Sample{
+		...b
+		data: avc_au_test_pack([
+			nal[..4],
+		], 4)
+	}, 'truncated or invalid codec bit field')
+	mut bad_tail := nal.clone()
+	bad_tail << u8(0x80)
+	avc_au_test_decode_reject(mut decoder, Sample{
+		...b
+		data: avc_au_test_pack([
+			bad_tail,
+		], 4)
+	}, 'invalid AVC CABAC trailing zero words')
+
+	// The four-picture exception is only for three past and one future picture.
+	mut other_geometry := before
+	other_geometry.pocs[3] = AvcPoc0{16, 0, 16, 16}
+	mut other := AvcDecoder{
+		...decoder
+		reference: other_geometry
+	}
+	avc_au_test_decode_reject(mut other, b, 'High AVC B with two L0 references requires two past pictures and one future picture')
+
+	current := visible[4 * size..5 * size]
+	full_current := coded[4 * full_size..5 * full_size]
+	next := visible[5 * size..6 * size]
+	full_next := coded[5 * full_size..6 * full_size]
+	mut alternate := decoder
+	avc_au_test_picture(mut decoder, b, current, full_current)!
+	after := decoder.reference or { return error('missing native post-marking references') }
+	assert after.count == 3 && after.next_frame == 5 && after.b_group_end == 12
+	assert after.frame_nums[..3] == [u32(4), 3, 1]
+	assert after.frames[1] == before.frames[0] && after.frames[2] == before.frames[2]
+	assert after.col_zero[1] == before.col_zero[0] && after.col_zero[2] == before.col_zero[2]
+	avc_au_test_b_picture(mut decoder, samples[6], next, full_next)!
+
+	// Now remove both pictures used by current L0, leaving the older IDR.
+	// The current B has identical entropy/reconstruction, while its dependent B changes.
+	alt := os.read_bytes(os.join_path(dir, 'b_mmco1_pair_alternate.nal'))!
+	mut alt_header := avc_cabac_vcl_reader(alt)!
+	alt_slice := avc_cabac_b_header(mut alt_header, alternate.sps, alternate.pps, before,
+		true)!
+	assert alt_slice.marking.remove_slots == [2, 1]!
+	assert alt_header.data[(alt_header.pos + 7) / 8..] == header.data[(header.pos + 7) / 8..]
+	avc_au_test_picture(mut alternate, Sample{ ...b, data: avc_au_test_pack([alt], 4) },
+		current, full_current)!
+	alternate_refs := alternate.reference or { return error('missing alternate references') }
+	assert alternate_refs.count == 3 && alternate_refs.frame_nums[..3] == [u32(4), 3, 0]
+	assert alternate_refs.frames[1] == before.frames[0]
+		&& alternate_refs.frames[2] == before.frames[3]
+	alt_visible := os.read_bytes(os.join_path(dir, 'b_mmco1_pair_alternate.yuv'))!
+	alt_coded := os.read_bytes(os.join_path(dir, 'b_mmco1_pair_alternate_coded.yuv'))!
+	avc_au_test_b_picture(mut alternate, samples[6], alt_visible, alt_coded)!
+	for pair in [[next, alt_visible], [full_next, alt_coded]] {
+		mut differences := 0
+		for index, value in pair[0] {
+			differences += int(value != pair[1][index])
+		}
+		assert differences == 9412
+	}
+}
+
 fn test_avc_au_native_p_mmco1_and_dependent_b() ! {
 	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
 	if dir == '' {
@@ -784,7 +892,7 @@ fn test_avc_au_mmco1_commits_after_b_and_preserves_surviving_picnums() ! {
 	for name, reason in {
 		'unavailable': 'AVC reference B MMCO 1 targets an unavailable short-term picture'
 		'long_term':   'AVC reference B marking operation is unsupported'
-		'repeated':    'AVC reference B supports only one MMCO 1 before termination'
+		'repeated':    'AVC reference B MMCO 1 repeats a short-term target'
 	} {
 		bad := avc_au_test_mmco_sample(dir, name, samples[2])!
 		avc_au_test_decode_reject(mut decoder, bad, reason)
@@ -794,7 +902,7 @@ fn test_avc_au_mmco1_commits_after_b_and_preserves_surviving_picnums() ! {
 	nal := avc_sample_nal(idr_mark, 4)!
 	mut header := avc_cabac_vcl_reader(nal)!
 	plan := avc_cabac_b_header(mut header, decoder.sps, decoder.pps, anchors, true)!
-	assert plan.marking.remove_slot == 1 && plan.reference_slots[0] == 1
+	assert plan.marking.remove_slots[0] == 1 && plan.reference_slots[0] == 1
 	native_nal := avc_sample_nal(samples[2], 4)!
 	mut native_header := avc_cabac_vcl_reader(native_nal)!
 	avc_cabac_b_header(mut native_header, decoder.sps, decoder.pps, anchors, true)!
