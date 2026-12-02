@@ -19,11 +19,11 @@ def ffmpeg(*args, raw=None, capture=False):
     ).stdout
 
 
-def encode(raw, file):
+def encode(raw, file, params):
     ffmpeg(
         "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{WIDTH}x{HEIGHT}",
         "-r", "5", "-i", "pipe:0", "-c:v", "libx264", "-profile:v", "baseline",
-        "-qp", "16", "-x264-params", PARAMS, "-f", "h264", file, raw=raw,
+        "-qp", "16", "-x264-params", params, "-f", "h264", file, raw=raw,
     )
 
 
@@ -57,22 +57,56 @@ def move(reference):
     return bytes(frame)
 
 
+def move_fractional(reference):
+    """Move the right half by -5 quarter-luma samples, using the decoded reference."""
+    frame = bytearray()
+    offset = 0
+    for divisor in (1, 2, 2):
+        width, height = WIDTH // divisor, HEIGHT // divisor
+        for y in range(height):
+            row = reference[offset + y * width:offset + (y + 1) * width]
+
+            def read(x):
+                return row[max(0, min(width - 1, x))]
+
+            for x in range(width):
+                if x < width // 2:
+                    frame.append(row[x])
+                    continue
+
+                # -5/4 = -2 + 3/4 luma samples; -5/8 = -1 + 3/8 chroma samples.
+                if divisor == 1:
+                    base = x - 2
+                    coefficients = (1, -5, 20, 20, -5, 1)
+                    total = sum(c * read(base + k - 2) for k, c in enumerate(coefficients))
+                    half = max(0, min(255, (total + 16) // 32))
+                    frame.append((half + read(base + 1) + 1) // 2)
+                else:
+                    frame.append((5 * read(x - 1) + 3 * read(x) + 4) // 8)
+        offset += width * height
+    return bytes(frame)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    target = parser.parse_args().directory
+    parser.add_argument("--fractional", action="store_true", help="generate the quarter-pel sequence")
+    args = parser.parse_args()
+    target = args.directory
+    params = PARAMS.replace("subme=0:me=dia", "subme=7:me=umh") if args.fractional else PARAMS
+    shift = move_fractional if args.fractional else move
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         initial = Path(tmp) / "initial.h264"
         entire = Path(tmp) / "entire.h264"
         first = seed()
-        encode(first, initial)
+        encode(first, initial, params)
 
         # Use the reconstructed reference to avoid requesting quantization
         # error as a residual in the two P pictures.
-        second = move(decode(initial))
-        third = move(second)
-        encode(first + second + third, entire)
+        second = shift(decode(initial))
+        third = shift(second)
+        encode(first + second + third, entire, params)
         video = target / "motion.mp4"
         ffmpeg(
             "-framerate", "5", "-f", "h264", "-i", entire, "-c:v", "copy",

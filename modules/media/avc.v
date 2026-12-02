@@ -15,12 +15,15 @@ pub:
 }
 
 struct Sps {
-	id         u32
-	frame_bits int
-	poc_bits   int
-	max_refs   u32
-	mb_width   int
-	mb_height  int
+	id            u32
+	level         u8
+	compatibility u8
+	motion        AvcMotionPolicy
+	frame_bits    int
+	poc_bits      int
+	max_refs      u32
+	mb_width      int
+	mb_height     int
 }
 
 struct Pps {
@@ -86,22 +89,23 @@ fn avc_sps(nal []u8, compatibility u8, level u8) !Sps {
 	if r.read(1)! != 0 {
 		return error('unsupported AVC cropping')
 	}
-	if r.read(1)! != 0 {
-		avc_vui(mut r)!
-	}
+	motion := if r.read(1)! != 0 { avc_vui(mut r)! } else { AvcMotionPolicy{} }
 	r.trailing_rbsp()!
 	return Sps{
-		id:         id
-		frame_bits: int(frame_bits_minus_four) + 4
-		poc_bits:   poc_bits
-		max_refs:   max_refs
-		mb_width:   int(width)
-		mb_height:  int(height)
+		id:            id
+		level:         level
+		compatibility: compatibility
+		motion:        motion
+		frame_bits:    int(frame_bits_minus_four) + 4
+		poc_bits:      poc_bits
+		max_refs:      max_refs
+		mb_width:      int(width)
+		mb_height:     int(height)
 	}
 }
 
-// Annex E.1.1 metadata does not change the reconstructed sample planes.
-fn avc_vui(mut r Bits) ! {
+// E.1.1 and E.2.1. Keep the bitstream restrictions relevant to P prediction.
+fn avc_vui(mut r Bits) !AvcMotionPolicy {
 	if r.read(1)! != 0 {
 		aspect := r.read(8)!
 		if aspect == 255 {
@@ -132,18 +136,27 @@ fn avc_vui(mut r Bits) ! {
 		return error('unsupported AVC VUI HRD parameters')
 	}
 	r.read(1)! // pic_struct_present_flag
-	if r.read(1)! != 0 {
-		r.read(1)! // motion vectors over picture boundaries
-		for _ in 0 .. 4 {
-			if r.ue()! > 16 {
-				return error('invalid AVC VUI restriction')
-			}
-		}
-		reorder := r.ue()!
-		buffer := r.ue()!
-		if buffer > 16 || reorder > buffer {
-			return error('invalid AVC VUI buffering restriction')
-		}
+	if r.read(1)! == 0 {
+		return AvcMotionPolicy{}
+	}
+	allow_edges := r.read(1)! != 0
+	if r.ue()! > 16 || r.ue()! > 16 {
+		return error('invalid AVC VUI restriction')
+	}
+	log_x := r.ue()!
+	log_y := r.ue()!
+	if log_x > 15 || log_y > 15 {
+		return error('invalid AVC VUI motion vector limit')
+	}
+	reorder := r.ue()!
+	buffer := r.ue()!
+	if buffer > 16 || reorder > buffer {
+		return error('invalid AVC VUI buffering restriction')
+	}
+	return AvcMotionPolicy{
+		allow_edges: allow_edges
+		max_x:       1 << log_x
+		max_y:       1 << log_y
 	}
 }
 

@@ -36,7 +36,10 @@ pub fn new_avc_decoder(track Track) !AvcDecoder {
 			codec:     .avc
 		}
 		length_size: length_size
-		sps:         sps
+		sps:         Sps{
+			...sps
+			motion: avc_inter_motion_policy(sps)!
+		}
 		pps:         pps
 	}
 }
@@ -173,25 +176,35 @@ fn avc_copy_block(mut dst []u8, src []u8, dst_x int, dst_y int, src_x int, src_y
 	}
 }
 
-// 8.4.1.4 and 8.4.2.2. A whole chroma sample in 4:2:0 spans eight
-// quarter-luma units. The supported path uses no interpolation or edge extension.
-fn avc_predict_block(reference VideoFrame, index int, motion AvcMotion, mut y []u8, mut cb []u8, mut cr []u8) ! {
-	if motion.x % 8 != 0 || motion.y % 8 != 0 {
-		return error('AVC subpixel luma or chroma motion is unsupported')
+fn avc_predict_block(reference VideoFrame, index int, motion AvcMotion, policy AvcMotionPolicy,
+	mut y []u8, mut cb []u8, mut cr []u8) ! {
+	if motion.x < -policy.max_x || motion.x >= policy.max_x || motion.y < -policy.max_y
+		|| motion.y >= policy.max_y {
+		return error('AVC motion vector exceeds level or VUI limits')
 	}
 	mb_width := reference.width / 16
 	dx := (index % mb_width) * 16
 	dy := (index / mb_width) * 16
-	sx := dx + motion.x / 4
-	sy := dy + motion.y / 4
-	if sx < 0 || sy < 0 || sx > reference.width - 16 || sy > reference.height - 16 {
-		return error('AVC reference motion would require picture edge extension')
+	width := reference.width / 2
+	height := reference.height / 2
+	luma := AvcReferencePlane{
+		samples: reference.y
+		width:   reference.width
+		height:  reference.height
 	}
-	avc_copy_block(mut y, reference.y, dx, dy, sx, sy, reference.width, 16)
-	avc_copy_block(mut cb, reference.cb, dx / 2, dy / 2, sx / 2, sy / 2, reference.width / 2,
-		8)
-	avc_copy_block(mut cr, reference.cr, dx / 2, dy / 2, sx / 2, sy / 2, reference.width / 2,
-		8)
+	blue := AvcReferencePlane{
+		samples: reference.cb
+		width:   width
+		height:  height
+	}
+	red := AvcReferencePlane{
+		samples: reference.cr
+		width:   width
+		height:  height
+	}
+	avc_predict_plane(luma, dx, dy, motion, 16, false, policy.allow_edges, mut y)!
+	avc_predict_plane(blue, dx / 2, dy / 2, motion, 8, true, policy.allow_edges, mut cb)!
+	avc_predict_plane(red, dx / 2, dy / 2, motion, 8, true, policy.allow_edges, mut cr)!
 }
 
 fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !VideoFrame {
@@ -220,7 +233,7 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		}
 		for _ in 0 .. int(skip) {
 			motion := avc_motion_predict(vectors, pos, sps.mb_width, true)
-			avc_predict_block(previous, pos, motion, mut y, mut cb, mut cr)!
+			avc_predict_block(previous, pos, motion, sps.motion, mut y, mut cb, mut cr)!
 			vectors[pos] = motion
 			pos++
 		}
@@ -232,7 +245,7 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		}
 		predictor := avc_motion_predict(vectors, pos, sps.mb_width, false)
 		motion := avc_motion_explicit(mut r, predictor)!
-		avc_predict_block(previous, pos, motion, mut y, mut cb, mut cr)!
+		avc_predict_block(previous, pos, motion, sps.motion, mut y, mut cb, mut cr)!
 		vectors[pos] = motion
 		pos++
 	}
