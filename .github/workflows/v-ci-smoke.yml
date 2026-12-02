@@ -2,7 +2,7 @@ name: Native player smoke
 
 on:
   push:
-    branches: [feat/v-integrated-smoke]
+    branches: [feat/v-integrated-aac]
 
 permissions:
   contents: read

@@ -9,6 +9,8 @@ const aac_long_window = 2 * aac_frame_samples
 const aac_short_samples = 128
 const aac_short_windows = 8
 const max_aac_access_unit = 4096
+// Reserve headroom for the longest IMDCT sum and its overlap-add.
+const aac_spectral_bin_limit = math.max_f64 / (4.0 * aac_frame_samples)
 
 pub struct AudioFrame {
 pub:
@@ -37,6 +39,7 @@ fn (mut r Bytes) descriptor(tag u8) ![]u8 {
 struct AacConfig {
 	rate     int
 	channels int
+	program  ?AacProgram
 }
 
 fn aac_config(esds []u8) !AacConfig {
@@ -75,11 +78,24 @@ fn aac_config(esds []u8) !AacConfig {
 		return error('only AAC-LC is supported')
 	}
 	frequency := r.read(4)!
-	channels := int(r.read(4)!)
-	if frequency >= u32(aac_sample_rates.len) || channels !in [1, 2] || r.read(3)! != 0 {
-		return error('unsupported AAC frequency, layout or GA configuration')
+	channel_config := int(r.read(4)!)
+	if frequency >= u32(aac_sample_rates.len) || channel_config > 2 {
+		return error('unsupported AAC frequency or channel configuration')
+	}
+	if r.read(1)! != 0 {
+		return error('unsupported AAC 960-sample frame configuration')
+	}
+	if r.read(2)! != 0 {
+		return error('unsupported AAC core coder dependency or GA extension')
 	}
 	rate := aac_sample_rates[frequency]
+	mut channels := channel_config
+	mut program := ?AacProgram(none)
+	if channel_config == 0 {
+		layout := aac_read_pce(mut r, rate)!
+		channels = layout.channels
+		program = layout
+	}
 	if channels == 2 && rate !in [44100, 48000] {
 		return error('unsupported AAC stereo sample rate')
 	}
@@ -96,6 +112,7 @@ fn aac_config(esds []u8) !AacConfig {
 	return AacConfig{
 		rate:     rate
 		channels: channels
+		program:  program
 	}
 }
 
@@ -111,6 +128,8 @@ pub struct AacDecoder {
 	config AacConfig
 mut:
 	channel_state [2]AacChannelState
+	pns_rng       AacPnsRng
+	audio_tag     ?u32
 }
 
 // new_aac_decoder starts a stream with zero overlap. Use one decoder per track
@@ -125,9 +144,11 @@ pub fn new_aac_decoder(track Track) !AacDecoder {
 	}
 }
 
-// reset clears overlap and window history at a seek or discontinuity.
+// reset clears the audio tag, overlap and window history and restarts the noise generator.
 pub fn (mut d AacDecoder) reset() {
 	d.channel_state = [2]AacChannelState{}
+	d.pns_rng = AacPnsRng{}
+	d.audio_tag = none
 }
 
 // decode_aac decodes one access unit with zero initial overlap. For a
@@ -141,7 +162,26 @@ pub fn decode_aac(track Track, sample Sample) !AudioFrame {
 // decoder state intact so the caller can retry or reset at a discontinuity.
 pub fn (mut d AacDecoder) decode(sample Sample) !AudioFrame {
 	check_sample(d.track, sample, .aac)!
-	unit := aac_access_unit(sample.data, d.config)!
+	mut unit := aac_access_unit(sample.data, d.config)!
+	if tag := d.audio_tag {
+		if tag != unit.audio_tag {
+			return error('AAC audio element tag changed between access units')
+		}
+	}
+	// M/S arithmetic has restored ordinary L/R bands. Fill the noise bands
+	// locally, then apply TNS before committing either overlap or RNG state.
+	mut rng := d.pns_rng
+	unit.apply_pns(mut rng)
+	for channel in 0 .. d.config.channels {
+		unit.spectra[channel].apply_tns()!
+	}
+	frame := d.synthesize(unit, sample)
+	d.pns_rng = rng
+	d.audio_tag = unit.audio_tag
+	return frame
+}
+
+fn (mut d AacDecoder) synthesize(unit AacAccessUnit, sample Sample) AudioFrame {
 	channels := d.config.channels
 	mut pcm := []i16{len: aac_frame_samples * channels}
 	for channel in 0 .. channels {
@@ -182,15 +222,19 @@ struct AacIcs {
 }
 
 struct AacSpectrum {
-	sequence AacWindowSequence
-	kbd      bool
+	sequence    AacWindowSequence
+	kbd         bool
+	tns_filters []AacTnsFilter
 mut:
 	bins [aac_frame_samples]f64
+	pns  AacPnsBands
 }
 
 struct AacAccessUnit {
+	ms_mask []bool
 mut:
-	spectra [2]AacSpectrum
+	spectra   [2]AacSpectrum
+	audio_tag u32
 }
 
 fn aac_next_element(mut r Bits) !u32 {
@@ -206,14 +250,17 @@ fn aac_next_element(mut r Bits) !u32 {
 		if bytes == 0 {
 			continue
 		}
-		if r.read(4)! != 0 { // EXT_FILL, including FFmpeg's encoder identification
-			return error('unsupported AAC fill extension')
-		}
-		remaining := bytes * 8 - 4
-		if remaining > r.data.len * 8 - r.pos {
+		payload_bits := bytes * 8
+		if payload_bits > r.data.len * 8 - r.pos {
 			return error('truncated AAC fill payload')
 		}
-		r.pos += remaining
+		extension := r.read(4)!
+		// EXT_FILL and reserved type 5 consume the rest of this FIL.
+		// Recognized audio extensions such as SBR require their own decoder.
+		if extension != 0 && extension != 5 {
+			return error('unsupported AAC fill extension type ${extension}')
+		}
+		r.pos += payload_bits - 4
 	}
 	return error('missing AAC element')
 }
@@ -268,7 +315,7 @@ fn aac_section_data(mut r Bits, info AacIcs) ![]int {
 	for group in 0 .. info.group_lengths.len {
 		for band := 0; band < info.max_sfb; {
 			book := int(r.read(4)!)
-			if book > 11 {
+			if book > 11 && book != aac_noise_codebook {
 				return error('unsupported AAC section codebook ${book}')
 			}
 			mut length := 0
@@ -310,8 +357,26 @@ fn aac_huffman_symbol(mut r Bits, book int) !int {
 fn aac_scalefactors(mut r Bits, codebooks []int, gain int, window_size int) ![]f64 {
 	mut scales := []f64{len: codebooks.len}
 	mut factor := gain
+	mut noise_energy := gain - 90
+	mut first_noise := true
 	for band, book in codebooks {
 		if book == 0 {
+			continue
+		}
+		if book == aac_noise_codebook {
+			if first_noise {
+				noise_energy += int(r.read(9)!) - 256
+				first_noise = false
+			} else {
+				noise_energy += aac_huffman_symbol(mut r, 0)! - 60
+			}
+			// The PNS exponent uses noise energy directly. As with IQ, fold
+			// the IMDCT's 1/N normalization into the amplitude.
+			amplitude := math.pow(2.0, f64(noise_energy) / 4.0) / window_size
+			if !math.is_finite(amplitude) || amplitude <= 0 || amplitude > aac_spectral_bin_limit {
+				return error('AAC PNS energy cannot be represented')
+			}
+			scales[band] = amplitude
 			continue
 		}
 		factor += aac_huffman_symbol(mut r, 0)! - 60
@@ -376,19 +441,55 @@ fn aac_access_unit(data []u8, config AacConfig) !AacAccessUnit {
 	mut r := Bits{
 		data: data
 	}
-	element := aac_next_element(mut r)!
-	if (config.channels == 1 && element != 0) || (config.channels == 2 && element != 1) {
-		return error('AAC audio element does not match the channel configuration')
-	}
-	r.read(4)! // element_instance_tag
+	mut seen_audio := false
 	mut unit := AacAccessUnit{}
-	if config.channels == 2 {
-		unit = aac_channel_pair(mut r, config.rate)!
-	} else {
-		unit.spectra[0] = aac_channel_spectrum(mut r, config.rate, none)!
+	for {
+		element := aac_next_element(mut r)!
+		match element {
+			0, 1 { // ID_SCE, ID_CPE
+				if seen_audio || int(element) + 1 != config.channels {
+					return error('AAC audio element does not match the channel configuration')
+				}
+				tag := r.read(4)!
+				if program := config.program {
+					if tag != program.audio_tag {
+						return error('AAC audio element tag does not match the program configuration')
+					}
+				}
+				if element == 1 {
+					unit = aac_channel_pair(mut r, config.rate)!
+				} else {
+					unit.spectra[0] = aac_channel_spectrum(mut r, config.rate, none)!
+				}
+				unit.audio_tag = tag
+				seen_audio = true
+			}
+			4 { // ID_DSE
+				program := config.program or { return error('undeclared AAC data stream element') }
+				aac_read_dse(mut r, program.data_tags)!
+			}
+			5 { // ID_PCE
+				if r.pos != 3 {
+					return error('AAC program configuration must be the first element')
+				}
+				program := config.program or {
+					return error('unexpected in-band AAC program configuration')
+				}
+
+				if aac_read_pce(mut r, config.rate)! != program {
+					return error('conflicting in-band AAC program configuration')
+				}
+			}
+			7 {
+				break
+			} // ID_END
+			else {
+				return error('unsupported AAC access unit element')
+			}
+		}
 	}
-	if aac_next_element(mut r)! != 7 {
-		return error('expected AAC end element')
+	if !seen_audio {
+		return error('missing AAC audio element')
 	}
 	r.zero_align()!
 	if r.pos != data.len * 8 {
@@ -414,7 +515,9 @@ fn aac_channel_pair(mut r Bits, rate int) !AacAccessUnit {
 			}
 		}
 	}
-	mut unit := AacAccessUnit{}
+	mut unit := AacAccessUnit{
+		ms_mask: ms_used
+	}
 	unit.spectra[0] = aac_channel_spectrum(mut r, rate, common_info)!
 	unit.spectra[1] = aac_channel_spectrum(mut r, rate, common_info)!
 	if info := common_info {
@@ -429,7 +532,9 @@ fn (mut unit AacAccessUnit) apply_mid_side(info AacIcs, mask []bool) {
 	mut group_base := 0
 	for group, length in info.group_lengths {
 		for band in 0 .. info.max_sfb {
-			if !mask[group * info.max_sfb + band] {
+			index := group * info.max_sfb + band
+			if !mask[index] || unit.spectra[0].pns.gain_at(index) > 0
+				|| unit.spectra[1].pns.gain_at(index) > 0 {
 				continue
 			}
 			start, end := info.band_offsets[band], info.band_offsets[band + 1]
@@ -451,37 +556,72 @@ fn aac_channel_spectrum(mut r Bits, rate int, common_info ?AacIcs) !AacSpectrum 
 	info := common_info or { aac_ics(mut r, rate)! }
 	codebooks := aac_section_data(mut r, info)!
 	scales := aac_scalefactors(mut r, codebooks, gain, info.window_size)!
-	if r.read(3)! != 0 { // pulse, TNS and gain control presence flags
-		return error('unsupported AAC coding tools')
+	mut pulses := if r.read(1)! != 0 {
+		aac_read_pulses(mut r, info, codebooks)!
+	} else {
+		AacPulses{}
+	}
+	tns_filters := if r.read(1)! != 0 { aac_read_tns(mut r, info, rate)! } else { []AacTnsFilter{} }
+	if r.read(1)! != 0 {
+		return error('unsupported AAC gain control')
 	}
 	mut spectrum := AacSpectrum{
-		sequence: info.sequence
-		kbd:      info.kbd
+		sequence:    info.sequence
+		kbd:         info.kbd
+		tns_filters: tns_filters
+	}
+	mut noise_gains := if aac_noise_codebook in codebooks {
+		[]f64{len: codebooks.len}
+	} else {
+		[]f64{}
 	}
 	mut group_base := 0
 	for group, length in info.group_lengths {
 		for band in 0 .. info.max_sfb {
 			index := group * info.max_sfb + band
 			book := codebooks[index]
+			start, end := info.band_offsets[band], info.band_offsets[band + 1]
 			if book == 0 {
+				for pulses.before(end) {
+					bin := pulses.entries[pulses.next].bin
+					coefficient := pulses.restore(bin, 0)!
+					spectrum.bins[bin] = aac_inverse_quantize(coefficient, aac_zero_band_gain / f64(info.window_size))
+				}
+				continue
+			}
+			if book == aac_noise_codebook {
+				noise_gains[index] = scales[index]
 				continue
 			}
 			count := if book <= 4 { 4 } else { 2 }
-			start, end := info.band_offsets[band], info.band_offsets[band + 1]
 			for window in group_base .. group_base + length {
 				base := window * info.window_size
 				for bin := start; bin < end; bin += count {
-					values := aac_spectral_tuple(mut r, book, count)!
+					mut values := aac_spectral_tuple(mut r, book, count)!
+					// Pulse positions are ordered and belong to one long window.
+					for pulses.before(bin + count) {
+						target := pulses.entries[pulses.next].bin
+						index_in_tuple := target - bin
+						values[index_in_tuple] = pulses.restore(target, values[index_in_tuple])!
+					}
 					for i in 0 .. count {
-						coefficient := values[i]
-						sign := if coefficient < 0 { -1.0 } else { 1.0 }
-						spectrum.bins[base + bin + i] = sign * math.pow(f64(math.abs(coefficient)),
-							4.0 / 3.0) * scales[index]
+						spectrum.bins[base + bin + i] = aac_inverse_quantize(values[i],
+							scales[index])
 					}
 				}
 			}
 		}
 		group_base += length
 	}
+	spectrum.pns = AacPnsBands{
+		info:  info
+		gains: noise_gains
+	}
 	return spectrum
+}
+
+@[inline]
+fn aac_inverse_quantize(coefficient int, scale f64) f64 {
+	sign := if coefficient < 0 { -1.0 } else { 1.0 }
+	return sign * math.pow(f64(math.abs(coefficient)), 4.0 / 3.0) * scale
 }

@@ -1,6 +1,6 @@
 # ネイティブプレイヤーの CI スモーク
 
-`feat/v-integrated-smoke` の push で、GitHub ホストの Ubuntu 24.04 と Windows Server 2022 を使って検証します。各ホストで checkout が実行対象の SHA と一致することを確認します。ワークフローのリポジトリ権限はコンテンツの読み取りです。Windows 実行ファイルはランナーの一時ディレクトリで確認します。
+`feat/v-integrated-aac` の push で、GitHub ホストの Ubuntu 24.04 と Windows Server 2022 を使って検証します。各ホストで checkout が実行対象の SHA と一致することを確認します。ワークフローのリポジトリ権限はコンテンツの読み取りです。Windows 実行ファイルはランナーの一時ディレクトリで確認します。
 
 ## ツールチェーン
 
