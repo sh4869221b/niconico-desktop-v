@@ -90,8 +90,6 @@ fn aac_tns_reflection(word int, coefficient_bits int, resolution int) f64 {
 }
 
 fn (mut spectrum AacSpectrum) apply_tns() ! {
-	// Reserve enough headroom for the IMDCT sum and subsequent overlap-add.
-	bin_limit := math.max_f64 / (4.0 * aac_frame_samples)
 	for filter in spectrum.tns_filters {
 		step := if filter.reverse { -1 } else { 1 }
 		start := if filter.reverse { filter.end - 1 } else { filter.first }
@@ -102,7 +100,7 @@ fn (mut spectrum AacSpectrum) apply_tns() ! {
 			for lag in 1 .. math.min(position, filter.order) + 1 {
 				value -= filter.lpc[lag - 1] * spectrum.bins[bin - lag * step]
 			}
-			if !math.is_finite(value) || math.abs(value) > bin_limit {
+			if !math.is_finite(value) || math.abs(value) > aac_spectral_bin_limit {
 				return error('AAC TNS spectrum overflow')
 			}
 			spectrum.bins[bin] = value

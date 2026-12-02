@@ -9,7 +9,7 @@
 | `parse_playlist` | UTF-8 のマスター／メディアプレイリスト、画質候補、代替音声の参照、`EXT-X-MAP`、メディアシーケンス、discontinuity の境界と番号。URI は受信時の文字列を保持する。 |
 | `parse_init`、`demux_fragment` | 自己完結した初期化セグメントと、`default-base-is-moof` を使うフラグメント。`avc1`、`mp4a`、`trex`／`tfhd`／`trun` の既定値と上書き、`tfdt`、複数のランとトラック。 |
 | `decode_avc` | H.264 Baseline、8 ビット 4:2:0、プログレッシブ、デブロッキング無効。SPS/PPS 各1個と、全マクロブロックが I_PCM の単一 IDR スライス。最大 1920×1088。 |
-| `decode_aac`、`new_aac_decoder`、`AacDecoder.decode` | AAC-LC モノラル（SCE）／ステレオ（CPE）、44.1 / 48 kHz、1 チャネルあたり 1024 サンプル。長窓・開始窓・短窓・停止窓、正弦・KBD 窓、スペクトル符号表 1〜11、TNS。ステレオは共通窓と独立窓、帯域別 M/S を扱う。 |
+| `decode_aac`、`new_aac_decoder`、`AacDecoder.decode` | AAC-LC モノラル（SCE）／ステレオ（CPE）、44.1 / 48 kHz、1 チャネルあたり 1024 サンプル。長窓・開始窓・短窓・停止窓、正弦・KBD 窓、スペクトル符号表 1〜11、PNS、TNS。ステレオは共通窓と独立窓、帯域別 M/S を扱う。 |
 
 DTS は `tfdt` から各サンプルの duration を積算し、PTS は DTS に composition offset を加算します。オフセットは `trun` v0 では符号なし、v1 では符号付きです。値はトラック固有の整数 tick と timescale で返します。呼び出し側は再生時計へ変換し、discontinuity で状態を切り替えます。サンプルのデータは入力フラグメントを参照するため、利用中の入力とサンプルを読み取り専用として扱います。
 
@@ -19,7 +19,9 @@ DTS は `tfdt` から各サンプルの duration を積算し、PTS は DTS に 
 
 TNS は L/R スペクトルに復元した後、IMDCT の前に各チャネルへ適用します。長窓・開始窓・停止窓は最大 12 次、短窓は最大 7 次です。帯域上限は 44.1 kHz の長窓系で 42、48 kHz で 40、短窓では両周波数とも 14 で、さらに符号化された `max_sfb` に制限します。走査方向、3 / 4 ビット係数と圧縮を扱い、フィルタ履歴は実窓・フィルタ単位です。上限を超える次数や途中で切れた係数列は、左右の重畳状態を更新する前にエラーを返します。
 
-強度ステレオ、PNS、pulse、gain control、SBR、`EXT_FILL` 以外のフィル拡張、PCE によるチャネル構成、複数音声要素を持つアクセスユニットは対象外です。Niconico の実 AAC の再生と AAC-LC 規格全体への適合性は未検証です。
+PNS は符号表 13 を音声チャネルごとに処理します。最初のエネルギーは 9 ビット値から、後続は専用の差分累算から得ます。各実窓・帯域のノイズベクトルを正規化し、指定の帯域エネルギーに合わせてから TNS に渡します。通常の M/S 演算は PNS を含む帯域で省きます。両側が PNS で M/S を指定した帯域は同じベクトルを各側の利得でスケールし、それ以外は別々に生成します。乱数は規格で列が指定されていないため固定シード `0x9e3779b9` の xorshift32 を使用します。シードはトラックごとに保持し、`reset()` で初期化します。両チャネルの処理に成功した AU だけが重畳と乱数の状態を更新します。
+
+強度ステレオ、pulse、gain control、SBR、`EXT_FILL` 以外のフィル拡張、PCE によるチャネル構成、960 サンプル構成、複数音声要素を持つアクセスユニットは対象外です。Niconico の実 AAC の再生と AAC-LC 規格全体への適合性は未検証です。
 
 取得側が URI の解決、スキーム・オリジンの確認、認可済みのリクエスト、帯域選択、再試行を担当します。このモジュールはファイルやネットワークを開きません。HLS の `METHOD=NONE` 以外のキー指定とセッションキー、対応範囲外の MP4 保護情報や外部データ参照を拒否します。バイト範囲、LL-HLS のパーツ・差分、MP4 の edit list、TS、汎用 MP4、汎用の AVC/AAC ビットストリームは今回の対象外です。
 
@@ -35,6 +37,7 @@ UI は [公式 vlang/ui](https://github.com/vlang/ui) とその標準描画境�
 - ボックス、サンプル記述、AVC 設定レコード。 [ISO/IEC 14496-12](https://www.iso.org/standard/83102.html)・[ISO/IEC 14496-15](https://www.iso.org/standard/89118.html)
 - AVC の SPS/PPS、スライス、I_PCM と AAC の AudioSpecificConfig、AAC-LC の要素構造。 [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264)・[ISO/IEC 14496-3](https://www.iso.org/standard/76383.html)
 - AAC の構文、逆量子化、フィルタバンク、符号表番号は ISO/IEC 14496-3 Subpart 4 と ISO/IEC 13818-7 の共通の AAC 部分を参照しました。CPE と ICS は 13818-7 の 8.3、M/S は 12.1、TNS の手順と上限は 14.3 と 7.1.6 に記載されています。TNS の係数はサイン式から計算します。 [ISO/IEC 14496-3:2019](https://www.iso.org/standard/76383.html)・[ISO/IEC 13818-7:2006](https://www.iso.org/standard/43345.html)
+- PNS のエネルギー、相関、他のツールとの順序は MPEG-4 Audio の PNS の節を参照しました。 [ISO/IEC 14496-3:2019](https://www.iso.org/standard/76383.html)・[GOST R 53556.4-2013 §6.13](https://meganorm.ru/mega_doc/norm/gost-r_gosudarstvennyj-standart/17/gost_r_53556_4-2013_natsionalnyy_standart_rossiyskoy.html)
 - 符号表と帯域境界の数値の出典は Apache-2.0 の Ittiam libxaac 固定版 `2fbadd57bca46693b7a077bcf1513131106d960c` です。C の符号長・符号語を復号木に、帯域幅を累積オフセットに変換しました。生成 V ファイルに著作権、貢献者、変更を記載し、上流の [LICENSE](licenses/libxaac/LICENSE) と [NOTICE](licenses/libxaac/NOTICE) を同梱しています。Astra が上流の両ファイルと再配布条件を独立に確認しました。 [符号表の固定ソース](https://github.com/ittiam-systems/libxaac/blob/2fbadd57bca46693b7a077bcf1513131106d960c/encoder/ixheaace_rom.c#L807)・[帯域幅の固定ソース](https://github.com/ittiam-systems/libxaac/blob/2fbadd57bca46693b7a077bcf1513131106d960c/decoder/ixheaacd_aac_rom.c#L51)・[Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)
 
 表を再生成する場合は、固定リビジョンをチェックアウトした libxaac ディレクトリを指定します。変換スクリプトは Python 3 の標準ライブラリで、出力の全符号語について接頭語の衝突と復号木の完全性を検証します。
@@ -68,7 +71,7 @@ v -stats -d media_reference test modules/media
 
 ### エンコーダー出力の検証
 
-基準版 `8c7858d` では、FFmpeg 7.1.5 で 0.185 秒の合成 PCM を AAC-LC に圧縮した 44.1 / 48 kHz の小さな標本を調べました。ステレオは 128 kbps で、左を 440 / 990 Hz、右を 554 / 1260 Hz とし、AudioSpecificConfig のチャネル設定で拒否されました。モノラルを 64 kbps で PNS・TNS 無効にすると、全 19 アクセスユニットが 152〜284 バイトで、基準版の 64 バイト上限で拒否されました。先頭に `FIL` があり、開始・短・停止窓と KBD 長窓、最大 44 帯域、複数のスペクトル符号表を観測しました。PNS を有効にした別のモノラル標本では、現版でもコードブック 13 のフレームを拒否します。
+基準版 `8c7858d` では、FFmpeg 7.1.5 で 0.185 秒の合成 PCM を AAC-LC に圧縮した 44.1 / 48 kHz の小さな標本を調べました。ステレオは 128 kbps で、左を 440 / 990 Hz、右を 554 / 1260 Hz とし、AudioSpecificConfig のチャネル設定で拒否されました。モノラルを 64 kbps で PNS・TNS 無効にすると、全 19 アクセスユニットが 152〜284 バイトで、基準版の 64 バイト上限で拒否されました。先頭に `FIL` があり、開始・短・停止窓と KBD 長窓、最大 44 帯域、複数のスペクトル符号表を観測しました。
 
 参照テストは 440 / 990 Hz の合成 PCM を FFmpeg のネイティブ AAC-LC エンコーダーで 64 kbps の fMP4 に圧縮します。PNS と TNS は生成時に無効にします。純 V は `parse_init`、`demux_fragment`、`AacDecoder.decode` を使い、FFmpeg 側は同じアクセスユニットを ADTS にコピーして参照 PCM を得ます。両方とも初回の priming・末尾の padding を含む全サンプルを照合し、時間位置と利得は補正しません。Astra がこの比較条件と機能範囲を独立レビューしました。
 
@@ -104,6 +107,31 @@ FFmpeg と純 V では同じ AU を位置・利得の補正なしで全数比較
 
 Astra が規格、係数の符号と圧縮、走査、上下の帯域境界、長短窓、重畳状態の更新位置を独立に確認しました。別のエンコーダー標本でも、左右各 9216 サンプルで純 V の最大誤差は 1 LSB 以内でした。
 
+### エンコーダー既定の PNS
+
+固定シードの合成白色雑音を各チャネル 16384 サンプル生成し、FFmpeg 7.1.5 の AAC-LC エンコーダーで圧縮します。モノラルは 64 kbps、ステレオは 96 kbps です。PNS と TNS は既定設定を使い、ステレオでは強度ステレオだけを無効にします。各標本は 17 AU、priming を含む 17408 サンプル／チャネルです。
+
+測定前に、チャネル別の全体 RMS の許容差を ±3 dB、256 サンプルごとの DFT から求めた帯域 RMS の許容差を ±6 dB に設定しました。帯域は 0–4、4–8、8–12、12–16、16–20、20 kHz–Nyquist です。参照 RMS が 32 LSB 未満の帯域は純 V の RMS が 64 LSB 以下であることを確認します。位置・利得の調整は行いません。PNS を使わない既存の参照試験は最大 1 LSB の点比較を使用します。
+
+| 標本 | PNS グループ・帯域数 L / R | 全体 RMS 純 V / FFmpeg（LSB） | 帯域 RMS の最大差 |
+| --- | ---: | --- | ---: |
+| 44.1 kHz モノラル | 195 | 3942.70 / 3943.22 | 1.6310 dB |
+| 44.1 kHz ステレオ | 227 / 238 | L 3732.43 / 3732.94、R 3702.08 / 3705.56 | 1.3760 dB |
+| 48 kHz ステレオ | 202 / 216 | L 3595.88 / 3595.95、R 3563.14 / 3564.18 | 2.0494 dB |
+
+左右同利得で共通ベクトルを要求する長窓の独立ベクトルでは、純 V の左右 PCM が一致しました。同じベクトルを FFmpeg 7.1.5 で復号すると左右のエネルギーは一致し、波形には差がありました。相関の判定は規格に基づく帯域単位の純 V テストで行います。帯域エネルギー、片側 PNS、PNS と TNS の順序、係数処理後に失敗した AU の乱数・重畳状態の保持も検査します。Astra が規格と比較条件を独立にレビューしました。
+
+### FFmpeg FATE の外部候補
+
+FFmpeg の公式手順が案内するローカル回帰試験の用途で、公開 HTTPS コーパスの下記 4 ファイルを作業環境内だけで確認しました。個別素材の再配布条件は確認できておらず、リポジトリに素材は含めていません。 [FATE の利用手順](https://ffmpeg.org/fate.html)・[AAC コーパス](https://fate-suite.ffmpeg.org/aac/)・[対応 PCM を指定する FATE 定義](https://github.com/FFmpeg/FFmpeg/blob/n7.1.5/tests/fate/aac.mak#L1-L7)
+
+| 入力と参照 | 入力の SHA-256 | 参照 PCM の SHA-256 | 診断 |
+| --- | --- | --- | --- |
+| `al04_44.mp4` / `al04_44.s16` | `e98388671459a44e499e3ddbfb93ffb9bc027bb4a434dbba9ee9a918600dfebf` | `1c4a9035d5863e0be61aea7fdb3171d2820274e21aac37225cb5dfc5555f3758` | AAC-LC、44.1 kHz モノラル、355 AU、1024 サンプル構成。AAC 設定で `channelConfiguration=0` の PCE を拒否。 |
+| `al04sf_48.mp4` / `al04sf_48.s16` | `7dc63a8bbf3818af6e771ff359220ab9e0fe63fb0fad8550f55ccadb2df1a40b` | `0c52376b0ae7b9078dc6fb21fdffef9ef703ce098ded4e26dd7bef0a53f8db65` | AAC-LC、48 kHz モノラル、386 AU、960 サンプル構成。AAC 設定で PCE と `frameLengthFlag=1` が対応範囲外。 |
+
+両 MP4 は非断片化コンテナなので、直接入力では初期化時に `mdat` で拒否されます。コーデック診断では FFmpeg のストリームコピーで fMP4 に詰め替え、全 AU の SHA-256 が元と同じことを確認しました。純 V は AU を取り出し、上表の AAC 設定で停止しました。参照 PCM は取得できましたが、純 V の PCM 比較は両標本とも未実施です。
+
 Linux 上で `x86_64-w64-mingw32-gcc` が PATH にある状態なら、Windows x64 向け標準テストをクロスビルドできます。Windows 上での実行と音声出力は未検証です。
 
 ```sh
@@ -113,5 +141,5 @@ v -skip-running -os windows -arch amd64 -gc none -o /tmp/media-test.exe modules/
 ## 一般動画の再生に残る作業
 
 - H.264 は CAVLC／CABAC の残差、画面内・画面間予測、逆変換とデブロッキング、参照画像、複数スライス、B フレームの表示順を実装し、一般的なエンコーダが出す動きのある連続フレームを独立した復号結果と照合する。
-- AAC は強度ステレオと PNS へ対応を広げ、既定設定のエンコーダー出力や実素材を検証する。
+- AAC は強度ステレオ、PCE、960 サンプル構成への対応と実素材での検証を進める。
 - 許諾済みの素材から、必要なコンテナ機能とタイムラインの条件を確定する。別プレイリスト音声との同期、シーク、停止と再開、Windows での映像・音声出力を統合して実機で確かめる。

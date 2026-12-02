@@ -535,7 +535,7 @@ fn test_aac_rejects_invalid_units_without_changing_overlap() ! {
 	sbr_fill := aac_test_bits('110' + '0001' + '1101' + '000000000000000000000')
 	for data in [extra, padding, predicted, truncated_fill, sbr_fill, []u8{len:
 		max_aac_access_unit + 1},
-	// Invalid section lengths, reserved codebook, intensity and noise.
+	// Invalid section lengths, reserved/intensity codebooks and truncated PNS.
 		aac_test_bits(header + '011100000'), aac_test_bits(header + '011100010'),
 		aac_test_bits(header + '011111111'), aac_test_bits(header + '110000001'),
 		aac_test_bits(header + '110100001'), aac_test_bits(header + '111100001'),
@@ -719,15 +719,19 @@ fn aac_encoder_reference(dir string, name string, signal string, rate int, chann
 }
 
 fn aac_reference_encode(dir string, name string, input string, channels int, tns bool) !AacEncoderReference {
+	bitrate := channels * 64
+	intensity := if channels == 2 { '-aac_is 0' } else { '' }
+	tns_option := if tns { 1 } else { 0 }
+	return aac_reference_encode_options(dir, name, input, '-b:a ${bitrate}k -aac_pns 0 -aac_tns ${tns_option} ${intensity}')
+}
+
+fn aac_reference_encode_options(dir string, name string, input string, options string) !AacEncoderReference {
 	ffmpeg := 'ffmpeg -nostdin -hide_banner -loglevel error'
 	mp4_path := os.join_path(dir, 'encoded-${name}.mp4')
 	pcm_path := os.join_path(dir, 'reference-${name}.s16le')
 	adts := os.quoted_path(os.join_path(dir, 'same-packets-${name}.aac'))
 	mp4 := os.quoted_path(mp4_path)
-	bitrate := channels * 64
-	intensity := if channels == 2 { '-aac_is 0' } else { '' }
-	tns_option := if tns { 1 } else { 0 }
-	reference_command('${ffmpeg} ${input} -c:a aac -profile:a aac_low -b:a ${bitrate}k -aac_pns 0 -aac_tns ${tns_option} ${intensity} -movflags +empty_moov+default_base_moof -use_editlist 0 ${mp4}')!
+	reference_command('${ffmpeg} ${input} -c:a aac -profile:a aac_low ${options} -movflags +empty_moov+default_base_moof -use_editlist 0 ${mp4}')!
 	// Copy the same access units to ADTS so the reference includes
 	// encoder priming and padding regardless of MP4 timestamps.
 	reference_command('${ffmpeg} -i ${mp4} -map 0:a:0 -c:a copy -f adts ${adts}')!
@@ -1063,7 +1067,8 @@ fn aac_compare_tns(track Track, samples []Sample, reference []u8) !AacTnsCompari
 	for index, sample in samples {
 		// The control has the same decoded coefficients and channels.
 		// Only the TNS step is omitted, with separate overlap history.
-		unit := aac_access_unit(sample.data, bypass.config)!
+		mut unit := aac_access_unit(sample.data, bypass.config)!
+		unit.apply_pns(mut bypass.pns_rng)
 		for spectrum in unit.spectra {
 			if spectrum.sequence == .eight_short {
 				short_count += spectrum.tns_filters.len
@@ -1154,5 +1159,291 @@ fn test_aac_tns_long_window_vector_matches_ffmpeg() ! {
 		assert result.max_error[0] <= 1 && result.max_error[1] <= 1
 		assert result.bypass_error[0] > 32 && result.bypass_error[1] > 32
 		println('48 kHz long TNS vector, 3072 samples/channel, max error L/R ${result.max_error}, bypass ${result.bypass_error} LSB')
+	}
+}
+
+fn test_aac_pns_energy_deltas_are_independent_of_spectral_scalefactors() ! {
+	// Noise PCM delta 0, spectral delta +4, noise delta -1, spectral delta 0.
+	mut reader := Bits{
+		data: aac_test_bits('100000000' + '111001' + '100' + '0')
+	}
+	scales := aac_scalefactors(mut reader, [13, 7, 13, 0, 7], 170, 1024)!
+	assert reader.pos == 19
+	assert scales[0] == 1024
+	assert scales[1] == math.pow(2.0, 74.0 / 4.0) / 1024
+	assert scales[2] == math.pow(2.0, 79.0 / 4.0) / 1024
+	assert scales[3] == 0
+	assert scales[4] == scales[1]
+}
+
+fn test_aac_pns_normalizes_each_short_window_and_correlates_only_masked_bands() ! {
+	track := aac_test_track(3, 2)
+	config := aac_config(track.config)!
+	// One group of eight short windows and two bands. Only band 0 is
+	// M/S-marked. The right noise gains are twice the left gains.
+	header := '0010000' + '1' + '0100' + '0010' + '1111111' + '0110'
+	body := '1101010' + '100000000' + '1010' + '000'
+	data := aac_test_bits(header + '10101010' + body + '10101110' + body + '111')
+	mut rng := AacPnsRng{}
+	mut dot_product := 0.0
+	mut independent_left := 0.0
+	mut independent_right := 0.0
+	for _ in 0 .. 32 {
+		mut unit := aac_access_unit(data, config)!
+		unit.apply_pns(mut rng)
+		left, right := unit.spectra[0].bins, unit.spectra[1].bins
+		assert left[0] != left[128]
+		for window in 0 .. 8 {
+			base := window * 128
+			for band in 0 .. 2 {
+				mut energy_left := 0.0
+				mut energy_right := 0.0
+				for bin in base + 4 * band .. base + 4 * (band + 1) {
+					energy_left += left[bin] * left[bin]
+					energy_right += right[bin] * right[bin]
+					if band == 0 {
+						assert right[bin] == 2.0 * left[bin]
+					} else {
+						dot_product += left[bin] * right[bin]
+					}
+				}
+				// Energy is 2^(nrg/2) in AAC units and divided by N² here.
+				expected := math.pow(2.0, f64(80 + band) / 2.0) / (128 * 128)
+				assert math.abs(energy_left / expected - 1.0) < 1e-12
+				assert math.abs(energy_right / (4.0 * expected) - 1.0) < 1e-12
+				if band == 1 {
+					independent_left += energy_left
+					independent_right += energy_right
+				}
+			}
+			assert left[base + 8] == 0 && right[base + 8] == 0
+		}
+	}
+	assert math.abs(dot_product / math.sqrt(independent_left * independent_right)) < 0.20
+}
+
+fn aac_test_pns_long_cpe(left_tools string, right_tools string) []u8 {
+	// Common long window, one SFB, all-band M/S and identical noise energies.
+	header := '0010000' + '1' + '0000' + '000001' + '0' + '10'
+	noise := '10101010' + '110100001' + '100000000'
+	return aac_test_bits(header + noise + left_tools + noise + right_tools + '111')
+}
+
+fn test_aac_pns_ignores_mid_side_when_only_one_channel_uses_noise() ! {
+	track := aac_test_track(3, 2)
+	config := aac_config(track.config)!
+	header := '0010000' + '1' + '0000' + '000001' + '0' + '10'
+	noise := '10101010' + '110100001' + '100000000' + '000'
+	hcb7 := '10110100' + '011100001' + '0' + '000' + '10000'
+	for channel in 0 .. 2 {
+		bodies := if channel == 0 { noise + hcb7 } else { hcb7 + noise }
+		mut unit := aac_access_unit(aac_test_bits(header + bodies + '111'), config)!
+		mut rng := AacPnsRng{}
+		unit.apply_pns(mut rng)
+		assert unit.spectra[1 - channel].bins[0] == 1024
+		assert unit.spectra[1 - channel].bins[1] == 0
+		assert unit.spectra[channel].pns.gain_at(0) == 1024
+	}
+}
+
+fn test_aac_pns_runs_before_tns_and_rejected_access_unit_preserves_state() ! {
+	track := aac_test_track(3, 2)
+	// Left TNS: one forward 3-bit filter with coefficient +1, 49 bands.
+	tns := '0' + '1' + '01' + '0' + '110001' + '00001' + '00' + '001' + '0'
+	data := aac_test_pns_long_cpe(tns, '000')
+	plain := aac_test_pns_long_cpe('000', '000')
+	first := aac_test_sample(track, data, 0)
+	mut tested := new_aac_decoder(track)!
+	mut control := new_aac_decoder(track)!
+	shaped := tested.decode(first)!
+	assert control.decode(first)!.pcm == shaped.pcm
+	unshaped := decode_aac(track, aac_test_sample(track, plain, 0))!
+	assert unshaped.pcm.any(it != 0)
+	mut left_differs := false
+	for n in 0 .. aac_frame_samples {
+		left_differs = left_differs || shaped.pcm[2 * n] != unshaped.pcm[2 * n]
+		assert shaped.pcm[2 * n + 1] == unshaped.pcm[2 * n + 1]
+		assert unshaped.pcm[2 * n] == unshaped.pcm[2 * n + 1]
+	}
+	assert left_differs
+
+	// All truncations (including right noise bits) and a full access
+	// unit with excess bytes after END must preserve both channels and RNG.
+	mut trailing := data.clone()
+	trailing << u8(0)
+	mut invalid := [trailing]
+	for end in 4 .. data.len {
+		invalid << data[..end]
+	}
+	for bytes in invalid {
+		if _ := tested.decode(aac_test_sample(track, bytes, 1)) {
+			assert false, 'accepted invalid PNS access unit'
+		}
+	}
+	// This access unit gets through parsing and consumes local noise before
+	// TNS on the right exceeds the numeric headroom needed for synthesis.
+	overflow := aac_test_sample(track, aac_test_pns_tns_overflow(), 1)
+	if _ := tested.decode(overflow) {
+		assert false, 'accepted unrepresentable TNS output'
+	} else {
+		assert err.msg() == 'AAC TNS spectrum overflow'
+	}
+	assert tested.pns_rng.state == control.pns_rng.state
+	next := aac_test_sample(track, plain, 1)
+	following := tested.decode(next)!
+	assert following.pcm == control.decode(next)!.pcm
+	assert following.pcm != unshaped.pcm
+	tested.reset()
+	assert tested.decode(first)!.pcm == shaped.pcm
+}
+
+fn aac_test_pns_tns_overflow() []u8 {
+	// Eight separate short windows and fourteen bands each.
+	header := '0010000' + '1' + '0100' + '1110' + '0000000' + '00'
+	all_bands := '111111000' // Section length 7 + 7 + 0.
+	left := '00000000' + ('0000' + all_bands).repeat(8) + '000'
+	// Noise nrg ramps from 420 to 4075 before the last two windows.
+	deltas := '111111111' + '1111111111111110011'.repeat(60) + '1111111111111100100' +
+		'0'.repeat(50)
+	// Nearly unit feedback across each of the last two windows.
+	filter := '1' + '1' + '1110' + '001' + '00' + '1000'
+	right := '11111111' + ('1101' + all_bands).repeat(8) + deltas + '01' + '000000' + filter +
+		filter + '0'
+	return aac_test_bits(header + left + right + '111')
+}
+
+const pns_reference_band_count = 6
+const pns_reference_dft_size = 256
+
+struct AacPnsLevels {
+	total f64
+	bands [pns_reference_band_count]f64
+}
+
+fn aac_test_pns_levels(pcm []i16, rate int) AacPnsLevels {
+	size := pns_reference_dft_size
+	assert pcm.len % size == 0
+	mut total := 0.0
+	for value in pcm {
+		total += f64(value) * value
+	}
+	mut powers := [pns_reference_band_count]f64{}
+	for bin in 0 .. size / 2 + 1 {
+		hz := bin * rate / size
+		band := math.min(hz / 4000, pns_reference_band_count - 1)
+		angle := 2.0 * math.pi * f64(bin) / size
+		step_cos := math.cos(angle)
+		step_sin := math.sin(angle)
+		weight := if bin == 0 || bin == size / 2 { 1.0 } else { 2.0 }
+		for start := 0; start < pcm.len; start += size {
+			mut oscillator_cos := 1.0
+			mut oscillator_sin := 0.0
+			mut real := 0.0
+			mut imaginary := 0.0
+			for value in pcm[start..start + size] {
+				real += f64(value) * oscillator_cos
+				imaginary += f64(value) * oscillator_sin
+				next_cos := oscillator_cos * step_cos - oscillator_sin * step_sin
+				oscillator_sin = oscillator_sin * step_cos + oscillator_cos * step_sin
+				oscillator_cos = next_cos
+			}
+			powers[band] += weight * (real * real + imaginary * imaginary)
+		}
+	}
+	mut band_rms := [pns_reference_band_count]f64{}
+	for band, power in powers {
+		band_rms[band] = math.sqrt(power / (size * pcm.len))
+	}
+	return AacPnsLevels{
+		total: math.sqrt(total / pcm.len)
+		bands: band_rms
+	}
+}
+
+fn aac_test_pns_compare_level(actual []i16, reference []i16, rate int, channel int) {
+	levels := aac_test_pns_levels(actual, rate)
+	oracle := aac_test_pns_levels(reference, rate)
+	assert oracle.total > 32 && levels.total > 0
+	total_delta := math.abs(20.0 * math.log10(levels.total / oracle.total))
+	assert total_delta <= 3
+	mut largest_band_delta := 0.0
+	mut active_bands := 0
+	for band, expected in oracle.bands {
+		got := levels.bands[band]
+		if expected < 32 {
+			assert got <= 64
+		} else {
+			assert got > 0
+			delta := math.abs(20.0 * math.log10(got / expected))
+			assert delta <= 6
+			largest_band_delta = math.max(largest_band_delta, delta)
+			active_bands++
+		}
+	}
+	assert active_bands > 0
+	println('${rate} Hz PNS ch${channel}, ${actual.len} samples, RMS ${levels.total:.2f} / ${oracle.total:.2f} LSB, max band RMS delta ${largest_band_delta:.4f} dB')
+}
+
+fn aac_test_pns_input(channels int) []u8 {
+	// Independent broad-band PCM with a seed separate from the PNS decoder.
+	mut random := u32(916)
+	mut pcm := []u8{cap: 16384 * channels * 2}
+	for _ in 0 .. 16384 * channels {
+		random = random * u32(1664525) + u32(1013904223)
+		value := u16(i16(int(random >> 18) - 8192))
+		pcm << u8(value & 255)
+		pcm << u8(value >> 8)
+	}
+	return pcm
+}
+
+fn aac_test_pns_encoder_fixture(dir string, rate int, channels int) ! {
+	name := 'pns-${rate}-${channels}'
+	pcm_path := os.join_path(dir, name + '.s16le')
+	os.write_file_array(pcm_path, aac_test_pns_input(channels))!
+	input := '-f s16le -ar ${rate} -ac ${channels} -i ${os.quoted_path(pcm_path)}'
+	// Leave the encoder's PNS and TNS defaults enabled. Avoid its separate
+	// intensity tool for the stereo case, which the decoder rejects.
+	options := if channels == 2 { '-b:a 96k -aac_is 0' } else { '-b:a 64k' }
+	fixture := aac_reference_encode_options(dir, name, input, options)!
+	assert fixture.samples.len == 17
+	count := fixture.samples.len * aac_frame_samples
+	assert fixture.pcm.len == count * channels * 2
+	mut decoder := new_aac_decoder(fixture.track)!
+	mut decoded := [][]i16{len: channels, init: []i16{cap: count}}
+	mut reference := [][]i16{len: channels, init: []i16{cap: count}}
+	mut pns_count := [2]int{}
+	for index, sample in fixture.samples {
+		unit := aac_access_unit(sample.data, decoder.config)!
+		for channel in 0 .. channels {
+			pns_count[channel] += unit.spectra[channel].pns.gains.filter(it > 0).len
+		}
+		frame := decoder.decode(sample)!
+		assert frame.sample_rate == rate && frame.channels == channels
+		assert frame.pts == i64(index * aac_frame_samples)
+		assert frame.pcm.len == aac_frame_samples * channels
+		for n, value in frame.pcm {
+			pos := (index * aac_frame_samples * channels + n) * 2
+			decoded[n % channels] << value
+			reference[n % channels] << i16(binary.little_endian_u16(fixture.pcm[pos..pos + 2]))
+		}
+	}
+	for channel in 0 .. channels {
+		assert pns_count[channel] > 0
+		aac_test_pns_compare_level(decoded[channel], reference[channel], rate, channel)
+	}
+	println('${rate} Hz / ${channels} channels: group-band PNS counts ${pns_count}')
+}
+
+fn test_aac_default_encoder_pns_matches_reference_levels() ! {
+	$if media_reference ? {
+		dir := os.join_path(os.temp_dir(), 'nico-pns-' + rand.uuid_v4())
+		os.mkdir(dir)!
+		defer {
+			os.rmdir_all(dir) or { panic(err) }
+		}
+		aac_test_pns_encoder_fixture(dir, 44100, 1)!
+		aac_test_pns_encoder_fixture(dir, 44100, 2)!
+		aac_test_pns_encoder_fixture(dir, 48000, 2)!
 	}
 }
