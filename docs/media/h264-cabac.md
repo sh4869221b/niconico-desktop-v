@@ -44,6 +44,7 @@ NICO_AVC_CABAC_I8_TESTDATA="$cabac_i8_dir" v -prod -cc gcc -d media_reference te
 ```
 
 Windows x64 の同じ試験は、下記のMinGW-w64手順で入力を `avc_cabac_i8_test.v` に替えてクロスリンクできます。
+Linux の最適化試験では、新しい試験ヘルパーが元MP4のスライスを返すと NAL ヘッダーの誤りを再現しました。ヘルパーが所有する試験データを渡すように修正しました。デコーダーとdemuxのGC設定は既定のままです。 [既知のGC再現](baseline-gc.md)
 
 ### 640×360の表示と640×368の復号参照
 

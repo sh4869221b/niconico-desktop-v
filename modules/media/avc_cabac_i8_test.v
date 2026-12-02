@@ -137,9 +137,10 @@ fn avc_i8_360p_sample_pair(dir string, name string) !(Track, []Sample) {
 	moofs := boxes(data, 0, data.len)!.filter(it.kind == 'moof')
 	assert moofs.len == 2
 	init := parse_init(data[..moofs[0].start])!
-	samples := demux_fragment(init, data[moofs[0].start..])!
-	assert samples.len == 2
-	return init.tracks[0], samples
+	views := demux_fragment(init, data[moofs[0].start..])!
+	assert views.len == 2
+	// The fixture returns samples beyond the lifetime of the local MP4 buffer.
+	return init.tracks[0], views.map(Sample{ ...it, data: it.data.clone() })
 }
 
 fn avc_i8_check_picture(frame VideoFrame, reference []u8, index int, height int) {
