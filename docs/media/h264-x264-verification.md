@@ -39,6 +39,8 @@ FFmpeg 7.1.5 と libx264 r3108（`31e19f9`）で、合成4種を各12画像ず�
 
 最終整列オプションを使ったときの残り5系列を最初の停止点で数えると、参照 B の L0 3枠と IDR の CABAC ビン上限が各2系列で同率、依存 B が参照 B より前の POC が1系列です。L0 3枠の2系列は FFmpeg のヘッダートレースで、さらに次の B が L1 を2枠指定することも確認しました。この L1 指定は最初の停止件数には含めません。 [連続する2件の MMCO 1 の根拠と厳格モード対照](h264-cabac-b.md#参照-b-の連続する2件の-mmco-1)
 
+上の表は規格式のビン上限を使った結果です。別の明示オプション `allow_dense_cabac_idr` を有効にすると、同じ104画像で従来の整列オプションは17→23画像、最終整列オプションは58→68画像です。厳格整列は2画像です。 [IDR の独立計測と追加枠](h264-cabac-bin-budget.md)
+
 ```sh
 au_dir="$(mktemp -d)"
 python3 -B modules/media/testdata/avc_access_unit/generate.py "$au_dir"

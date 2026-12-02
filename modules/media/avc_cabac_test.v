@@ -132,6 +132,21 @@ fn test_cabac_alignment_offset_and_input_budget() ! {
 	}
 }
 
+fn test_cabac_dense_idr_budget_is_bounded_by_input_geometry_and_engine_limit() ! {
+	assert avc_cabac_idr_budget(143227, 920, false)! == 1616074
+	assert avc_cabac_idr_budget(143227, 920, true)! == 2761890
+	assert avc_cabac_idr_budget(247987, 920, true)! == 4617674
+	assert avc_cabac_idr_budget(283601, 920, true)! == 4997557
+	assert avc_cabac_idr_budget(383, 1, true)! == avc_cabac_single_slice_budget(383, 1)!
+	assert avc_cabac_idr_budget(max_avc_sample, max_macroblocks, true)! == avc_cabac_max_bins
+	if _ := avc_cabac_idr_budget(max_avc_sample + 1, 920, true) {
+		assert false, 'accepted input over the NAL byte limit'
+	}
+	if _ := avc_cabac_idr_budget(16, max_macroblocks + 1, true) {
+		assert false, 'accepted dimensions over the engine limit'
+	}
+}
+
 fn test_cabac_regular_lps_equality_and_bypass() ! {
 	// offset=270 equals the MPS split at 510-240. Bit 9 is 1.
 	mut a := avc_cabac_start(Bits{ data: [u8(0x87), 0x40] }, 3)!

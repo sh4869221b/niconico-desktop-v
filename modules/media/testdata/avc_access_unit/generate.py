@@ -276,6 +276,10 @@ def write_b_mmco1_pair(dest, test_pattern):
         (dest / ("b_mmco1_pair_alternate" + suffix)).write_bytes(changed[5 * size:6 * size])
 
 
+CORPUS_BOUNDED = ("threads=1:ref=2:bframes=2:b-adapt=0:b-pyramid=normal:"
+                  "weightp=0:weightb=1:keyint=90:scenecut=0:partitions=none:direct=spatial")
+
+
 def write_x264_corpus(dest):
     sources = (
         ("testsrc2", "testsrc2=s=640x360:r=30"),
@@ -283,12 +287,10 @@ def write_x264_corpus(dest):
         ("scroll", "smptehdbars=s=640x360:r=30,scroll=h=0.013:v=0.007"),
         ("automaton", "cellauto=s=640x360:r=30:random_seed=7"),
     )
-    bounded = ("threads=1:ref=2:bframes=2:b-adapt=0:b-pyramid=normal:"
-               "weightp=0:weightb=1:keyint=90:scenecut=0:partitions=none:direct=spatial")
     for source_name, source in sources:
         for name, settings in (
             ("default", ()),
-            ("bounded", ("-preset", "veryfast", "-qp", "18", "-x264-params", bounded)),
+            ("bounded", ("-preset", "veryfast", "-qp", "18", "-x264-params", CORPUS_BOUNDED)),
         ):
             video = dest / f"corpus_{source_name}_{name}.mp4"
             # Encode directly into the test container. Do not pick stop-bit
@@ -302,6 +304,44 @@ def write_x264_corpus(dest):
                                 "yuv420p", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
                 assert len(pixels) == 12 * size
                 video.with_name(video.stem + suffix).write_bytes(pixels)
+
+
+def write_dense_idr_control(video, expected_bytes, bins):
+    units, slices = annex_b_units(video)
+    index = slices[0]
+    native = units[index]
+    assert native[0] & 31 == 5 and len(native) == expected_bytes and native[-1] & 1
+    # Independent FFmpeg instrumentation located a nonzero alignment bit
+    # after the verified stop. Correct it only in a separately authored
+    # normative control and add the minimum number of escaped zero words.
+    minimum_bytes = (3 * (bins - 96 * 920) + 31) // 32
+    words = (minimum_bytes - len(native) + 2) // 3
+    assert words > 0
+    padded = native[:-1] + bytes([native[-1] & 0xfe]) + b"\x00\x00\x03" * words
+    start_code = b"\x00\x00\x00\x01"
+    prefix = b"".join(start_code + unit for unit in units[:index]) + start_code
+    for suffix, size, opts in ((".yuv", 345600, ()),
+                               ("_coded.yuv", 353280, ("-apply_cropping", "0"))):
+        def pixels(nal):
+            return ffmpeg("-xerror", "-threads", "1", *opts, "-f", "h264", "-i", "pipe:0",
+                          "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1", data=prefix + nal)
+        reference = pixels(native)
+        assert len(reference) == size and pixels(padded) == reference
+        if video.stem == "dense_idr_over_limit":
+            video.with_name(video.stem + suffix).write_bytes(reference)
+    video.with_name(video.stem + "_zero_words.nal").write_bytes(padded)
+
+
+def write_dense_idr_limit_cases(dest):
+    for name, length, bins in (("default", 143227, 1830321), ("bounded", 247987, 4353878)):
+        write_dense_idr_control(dest / f"corpus_automaton_{name}.mp4", length, bins)
+    # This additional native IDR exceeds even the opt-in work limit.
+    over_limit = dest / "dense_idr_over_limit.mp4"
+    ffmpeg("-f", "lavfi", "-i", "cellauto=s=640x360:r=30:random_seed=7", "-frames:v", "1",
+           "-pix_fmt", "yuv420p", "-c:v", "libx264", "-profile:v", "high", "-preset",
+           "veryfast", "-qp", "14", "-x264-params", CORPUS_BOUNDED,
+           "-movflags", "empty_moov+default_base_moof+frag_every_frame", over_limit)
+    write_dense_idr_control(over_limit, 283601, 5002861)
 
 
 def generate(dest):
@@ -336,6 +376,7 @@ def generate(dest):
         write_p_mmco1(dest, test_pattern, pyramid)
     write_b_mmco1_pair(dest, test_pattern)
     write_x264_corpus(dest)
+    write_dense_idr_limit_cases(dest)
 
 
 if __name__ == "__main__":

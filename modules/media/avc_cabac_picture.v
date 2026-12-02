@@ -43,7 +43,8 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 	}
 	poc := slice.poc.derive(sps.poc_bits, AvcPoc0{}, true)!
 	blocks := sps.mb_width * sps.mb_height
-	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
+	budget := avc_cabac_idr_budget(nal.len, blocks, options.allow_dense_cabac_idr)!
+	mut a := avc_cabac_start(header, budget)!
 	a.padding_policy = options.cabac_padding_policy(false)
 	mut models := avc_cabac_i_models(slice.qp)
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)

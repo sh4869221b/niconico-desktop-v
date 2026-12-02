@@ -28,6 +28,9 @@ pub:
 	// Allow the low bit of the final RBSP byte when it belongs to alignment
 	// in a supported compressed I, P or B slice. Strict is the default.
 	allow_x264_cabac_final_alignment_bit bool
+	// Grant a bounded extra bin allowance to compressed multi-MB IDRs.
+	// The ordinary budget and all alignment policies remain the default.
+	allow_dense_cabac_idr bool
 }
 
 fn (options AvcDecoderOptions) cabac_padding_policy(is_b bool) AvcCabacPaddingPolicy {

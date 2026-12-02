@@ -248,10 +248,77 @@ fn test_avc_au_x264_corpus_final_alignment_compatibility() ! {
 		AvcX264CorpusCase{'corpus_automaton_bounded', 12, [0, 0, 0]!, [budget, budget, budget]!},
 	]
 	for item in cases {
-		for policy, option in options {
-			n, stopped := avc_au_test_corpus_prefix(dir, item.name, item.count, option)!
-			assert n == item.passed[policy], '${item.name} policy ${policy}: ${stopped}'
-			assert stopped == item.stopped[policy], '${item.name} policy ${policy}'
+		for dense in [false, true] {
+			mut passed, mut failures := item.passed, item.stopped
+			if dense && item.name == 'corpus_automaton_default' {
+				passed = [0, 5, 9]!
+				failures = [alignment, alignment,
+					'AVC reference P supports only one MMCO 1 before termination']!
+			} else if dense && item.name == 'corpus_automaton_bounded' {
+				passed = [0, 1, 1]!
+				failures = [alignment, budget, budget]!
+			}
+			for policy, option in options {
+				config := AvcDecoderOptions{
+					...option
+					allow_dense_cabac_idr: dense
+				}
+				n, stopped := avc_au_test_corpus_prefix(dir, item.name, item.count, config)!
+				assert n == passed[policy], '${item.name}, policy ${policy}, dense ${dense}: ${stopped}'
+				assert stopped == failures[policy], '${item.name}, policy ${policy}, dense ${dense}'
+			}
+		}
+	}
+}
+
+fn test_avc_au_dense_idr_bin_budget_and_strict_zero_words() ! {
+	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
+	if dir == '' {
+		return
+	}
+	for name in ['corpus_automaton_default', 'corpus_automaton_bounded', 'dense_idr_over_limit'] {
+		over_limit := name == 'dense_idr_over_limit'
+		track, samples := avc_au_test_load(dir, name, if over_limit { 1 } else { 12 })!
+		native := samples[0]
+		nal := avc_sample_nal(native, 4)!
+		padded := os.read_bytes(os.join_path(dir, name + '_zero_words.nal'))!
+		assert padded.len > nal.len && padded[..nal.len - 1] == nal[..nal.len - 1]
+		assert padded[nal.len - 1] == nal.last() & 0xfe
+		corrected := Sample{
+			...native
+			data: avc_au_test_pack([padded], 4)
+		}
+		visible := os.read_bytes(os.join_path(dir, name + '.yuv'))![..345600]
+		coded := os.read_bytes(os.join_path(dir, name + '_coded.yuv'))![..353280]
+
+		mut strict := new_avc_decoder(track)!
+		// The separately authored conforming variant primes a real window.
+		avc_au_test_picture(mut strict, corrected, visible, coded)!
+		avc_au_test_decode_reject(mut strict, Sample{
+			...native
+			data: avc_au_test_pack([padded[..padded.len - 3]], 4)
+		}, 'AVC CABAC bin budget exhausted')
+		avc_au_test_decode_reject(mut strict, native, 'AVC CABAC bin budget exhausted')
+
+		mut dense := AvcDecoder{
+			...strict
+			options: AvcDecoderOptions{
+				allow_dense_cabac_idr:                true
+				allow_x264_cabac_final_alignment_bit: true
+			}
+		}
+		if over_limit {
+			// Native QP14 input stays beyond the new work limit, even with both options.
+			avc_au_test_decode_reject(mut dense, native, 'AVC CABAC bin budget exhausted')
+			avc_au_test_picture(mut dense, corrected, visible, coded)!
+		} else {
+			mut extra := nal.clone()
+			extra << u8(0x80)
+			avc_au_test_decode_reject(mut dense, Sample{
+				...native
+				data: avc_au_test_pack([extra], 4)
+			}, 'nonzero codec alignment padding')
+			avc_au_test_picture(mut dense, native, visible, coded)!
 		}
 	}
 }

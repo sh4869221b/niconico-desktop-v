@@ -65,6 +65,19 @@ fn avc_cabac_single_slice_budget(nal_bytes int, picture_mbs int) !int {
 	return (32 * nal_bytes) / 3 + 96 * picture_mbs
 }
 
+// Dense IDRs may exceed the conformance formula when the encoder omits
+// zero words. This opt-in work limit grants at most one extra decision per
+// physical NAL bit and per raw 8-bit luma sample bit in the picture.
+fn avc_cabac_idr_budget(nal_bytes int, picture_mbs int, allow_dense bool) !int {
+	conforming := avc_cabac_single_slice_budget(nal_bytes, picture_mbs)!
+	// A single-MB IDR can enter the I_PCM restart path.
+	if !allow_dense || picture_mbs == 1 {
+		return conforming
+	}
+	extra := avc_clip(8 * nal_bytes, 2048 * picture_mbs)
+	return avc_clip(conforming + extra, avc_cabac_max_bins)
+}
+
 // 7.3.4 and 9.3.1.2. Start after the slice header, not at the start of a NAL.
 // The input cursor is copied so a failed initialization cannot advance it.
 fn avc_cabac_start(header Bits, bin_limit int) !AvcCabac {
