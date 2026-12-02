@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import sys
 import tempfile
 
@@ -22,10 +23,14 @@ def zone_settings(qps):
     return SETTINGS + ":pbratio=8:zones=" + zones
 
 
-def encode(source, path, settings):
+def encode(source, path, settings, force_idr_at=None):
+    force_idr = () if force_idr_at is None else (
+        "-force_key_frames", f"expr:eq(n,{force_idr_at})", "-forced-idr", "1"
+    )
     ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "640x360", "-r", "30",
            "-i", "pipe:0", "-c:v", "libx264", "-preset", "veryfast", "-profile:v",
-           "high", "-qp", "18", "-x264-params", settings, "-f", "h264", path, data=source)
+           "high", "-qp", "18", "-x264-params", settings, *force_idr, "-f", "h264", path,
+           data=source)
 
 
 def wrap(path, video):
@@ -36,6 +41,39 @@ def wrap(path, video):
         roundtrip = Path(tmp) / "roundtrip.264"
         ffmpeg("-i", video, "-c:v", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "h264", roundtrip)
         assert vcl(roundtrip) == vcl(path)
+
+
+def coded_picture_bytes(video):
+    return ffmpeg("-threads", "1", "-apply_cropping", "0", "-i", video, "-pix_fmt",
+                  "yuv420p", "-f", "rawvideo", "pipe:1")
+
+
+def tail_control(dest, path, source, fixed):
+    fixed_video = dest / "fixed_qp18.mp4"
+    fixed_visible, fixed_coded = decode(fixed_video), coded_picture_bytes(fixed_video)
+
+    # Move the same three source pictures from x264 indices 0–2 to 7–9.
+    # Keep only the complete GOP at the forced IDR, with its native SPS/PPS.
+    index = 7
+    encode(source[:FRAME_BYTES] * index + source, path, SETTINGS, force_idr_at=index)
+    units = [nal for nal in re.split(b"\x00\x00(?:\x00)?\x01", path.read_bytes())[1:] if nal]
+    start = max(i for i, nal in enumerate(units) if nal[0] & 31 == 7)
+    gop = units[start:]
+    assert [nal[0] & 31 for nal in gop if nal[0] & 31 != 6] == [7, 8, 5, 1, 1]
+    path.write_bytes(b"".join(b"\x00\x00\x00\x01" + nal for nal in gop))
+    shifted = vcl(path)
+    assert shifted[1] == fixed[1]
+    assert len(shifted[2]) == len(fixed[2]) == 7450
+    assert shifted[2][:-1] == fixed[2][:-1]
+    assert (fixed[2][-1], shifted[2][-1]) == (0xe1, 0xe0)
+
+    video = dest / "fixed_qp18_shifted.mp4"
+    wrap(path, video)
+    assert decode(video) == fixed_visible
+    assert coded_picture_bytes(video) == fixed_coded
+    assert len(fixed_visible) == 3 * FRAME_BYTES and len(fixed_coded) == 3 * WIDTH * 368 * 3 // 2
+    (dest / "fixed_qp18.yuv").write_bytes(fixed_visible)
+    (dest / "fixed_qp18_coded.yuv").write_bytes(fixed_coded)
 
 
 def generate(dest):
@@ -50,6 +88,7 @@ def generate(dest):
         encode(source[:3 * FRAME_BYTES], path, SETTINGS)
         fixed = vcl(path)
         wrap(path, dest / "fixed_qp18.mp4")
+        tail_control(dest, path, source[:3 * FRAME_BYTES], fixed)
 
         # A native constrained PPS is a separate unsupported P-intra option.
         encode(source[:2 * FRAME_BYTES], path, SETTINGS + ":constrained-intra=1")
@@ -73,8 +112,7 @@ def generate(dest):
         visible = decode(video)
         assert visible == decode(path) == moving_yuv + last
         (dest / "ordinary_p_intra_360p.yuv").write_bytes(visible)
-        coded = ffmpeg("-threads", "1", "-apply_cropping", "0", "-i", video, "-pix_fmt",
-                       "yuv420p", "-f", "rawvideo", "pipe:1")
+        coded = coded_picture_bytes(video)
         assert len(coded) == (count + 1) * WIDTH * 368 * 3 // 2
         (dest / "ordinary_p_intra_360p_coded.yuv").write_bytes(coded)
         unfiltered = decode(video, "nokey")

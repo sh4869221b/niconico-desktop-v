@@ -1,6 +1,7 @@
 module media
 
 import crypto.sha256
+import encoding.binary
 import os
 
 fn test_avc_motion_prediction_preserves_available_intra_neighbors() {
@@ -144,4 +145,87 @@ fn test_cabac_p_constrained_intra_rejects_without_reference_commit() ! {
 	}
 	after := decoder.reference or { return error('lost IDR reference') }
 	assert before == after
+}
+
+fn avc_expect_tail_rejection(mut decoder AvcDecoder, sample Sample, expected string) ! {
+	before := decoder.reference or { return error('missing reference before tail rejection') }
+	if _ := decoder.decode(sample) {
+		assert false, 'accepted an invalid CABAC tail'
+	} else {
+		assert err.msg() == expected
+	}
+	after := decoder.reference or { return error('lost reference after tail rejection') }
+	assert before == after
+}
+
+fn avc_expect_tail_picture(mut decoder AvcDecoder, sample Sample, visible []u8, coded []u8) ! {
+	out := decoder.decode(sample)!
+	assert out.pts == sample.pts && out.timescale == sample.timescale
+	avc_p_intra_compare(out, visible, 360)
+	reference := decoder.reference or { return error('missing CABAC reference') }
+	avc_p_intra_compare(reference.frame, coded, 368)
+}
+
+fn test_cabac_tail_native_frame_index_pair_and_corruption() ! {
+	dir := os.getenv('NICO_AVC_CABAC_P_INTRA_TESTDATA')
+	if dir == '' {
+		return
+	}
+	fixed_track, fixed := avc_p_intra_load(dir, 'fixed_qp18', 3)!
+	shifted_track, shifted := avc_p_intra_load(dir, 'fixed_qp18_shifted', 3)!
+	assert fixed_track.config == shifted_track.config
+	assert fixed[1].data == shifted[1].data
+	mut fixed_decoder := new_avc_decoder(fixed_track)!
+	mut shifted_decoder := new_avc_decoder(shifted_track)!
+
+	original := avc_sample_nal(fixed[2], fixed_decoder.length_size)!
+	canonical := avc_sample_nal(shifted[2], shifted_decoder.length_size)!
+	assert original.len == 7450 && canonical.len == original.len
+	assert original[..7449] == canonical[..7449]
+	assert original.last() == 0xe1 && canonical.last() == 0xe0
+
+	// FFmpeg trace_headers includes the NAL header in offsets. V's RBSP
+	// cursor excludes it, so syntax ends at 19 and the CABAC data starts at 24.
+	assert fixed_decoder.sps.frame_bits == 4 && fixed_decoder.sps.poc_bits == 0
+	assert fixed_decoder.sps.max_refs == 1 && fixed_decoder.pps.l0_default == 0
+	assert fixed_decoder.pps.initial_qp == 18 && fixed_decoder.pps.cabac
+	mut header := avc_cabac_vcl_reader(original)!
+	assert header.data.len == 7448
+	qp, filter := avc_p_header(mut header, fixed_decoder.sps, fixed_decoder.pps, 2)!
+	assert header.pos == 19 && qp == 18 && filter == AvcDeblock{true, 0, 0}
+	bins := avc_cabac_start(header, avc_cabac_single_slice_budget(original.len, 920)!)!
+	assert bins.bits.pos == 33 && bins.range == 510 && bins.offset == 230
+
+	visible := os.read_bytes(os.join_path(dir, 'fixed_qp18.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, 'fixed_qp18_coded.yuv'))!
+	size, coded_size := 345600, 353280
+	assert visible.len == 3 * size && coded.len == 3 * coded_size
+	assert sha256.sum(visible).hex() == 'd9a20c379cdf9f5e20ca63d41f3de39aa170098aac2cd6bfbf7a31b4cbc5d0aa'
+	assert sha256.sum(coded).hex() == 'a1a144e88f29d4edb55bc162c6cbf1cac85579b07200f3fc2aa1167fdb8ac58a'
+	for index in 0 .. 2 {
+		current_visible := visible[index * size..(index + 1) * size]
+		current_coded := coded[index * coded_size..(index + 1) * coded_size]
+		avc_expect_tail_picture(mut fixed_decoder, fixed[index], current_visible, current_coded)!
+		avc_expect_tail_picture(mut shifted_decoder, shifted[index], current_visible,
+			current_coded)!
+	}
+	avc_expect_tail_rejection(mut fixed_decoder, fixed[2], 'nonzero codec alignment padding')!
+
+	// Separate synthetic corruption cases. These change a padding bit
+	// other than x264's low bit, the stop bit, or a trailing zero word.
+	for mask, reason in {
+		u8(0x04): 'nonzero codec alignment padding'
+		u8(0x20): 'High AVC CABAC slice end does not match picture geometry'
+	} {
+		mut bad := shifted[2].data.clone()
+		bad[bad.len - 1] ^= mask
+		avc_expect_tail_rejection(mut shifted_decoder, Sample{ ...shifted[2], data: bad },
+			reason)!
+	}
+	mut bad_word := shifted[2].data.clone()
+	bad_word << [u8(0x00), 0x01]
+	binary.big_endian_put_u32(mut bad_word, u32(bad_word.len - 4))
+	avc_expect_tail_rejection(mut shifted_decoder, Sample{ ...shifted[2], data: bad_word },
+		'invalid AVC CABAC trailing zero words')!
+	avc_expect_tail_picture(mut shifted_decoder, shifted[2], visible[2 * size..], coded[2 * coded_size..])!
 }
