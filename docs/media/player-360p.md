@@ -63,3 +63,23 @@ v -cc gcc -d demo_audio -d demo_multiref -path "$PWD/modules|@vlib|@vmodules" \
   -o "$reference/niconico-v" cmd/niconico-desktop-v
 "$reference/niconico-v" --fixture
 ```
+
+## 短期参照4枚とネイティブAUDの3.2秒素材
+
+`-d demo_fourref` の検証ビルドでは、`--fixture` の両A/Vデモが640×360・30 fpsの96画像を再生します。単一の stock x264 r3108 の符号化で、同じ合成画素の構成を32画像ずつ3回入力し、各区間の先頭にIDRを生成します。先行7画像はIDR境界で切り、採用した96画像は連続した30 fpsのままです。ジェネレーターは多重化前後のAUD・VCLと、各GOPの最初の17枚のPが短期参照4枚を独立検証した素材と同一であることを照合します。各GOPのP4が4枚すべてを使用し、P5は元のIDRを退役させた後に保持中の最古のP1を参照します。各GOPでは6種類の画素が現れ、末尾26枚は同じ復元画素を入力した区間です。 [参照の独立照合](h264-cabac-fourref.md)
+
+映像とAACはともにPTS 0から始まります。音声は44.1 kHzで142,144、48 kHzで154,624サンプルを各チャネルに持ちます。復号済みRGBAを保持する合成プレイヤーでは、シークで表示画像を選び直して音声を指定時刻から再開します。テストは別途、各IDRでデコーダーが参照を初期化することと、各GOP内で参照が4枚に達して古い順に退役することを検証します。
+
+```sh
+reference=$(mktemp -d)
+python3 -B cmd/niconico-desktop-v/fixtures/generate_fourref.py "$reference/mux" \
+  --references "$reference/reference"
+v -cc gcc modules/media/avc_cabac_preview_test.v
+v -cc gcc -d demo_audio -d demo_fourref -path "$PWD/modules|@vlib|@vmodules" \
+  cmd/niconico-desktop-v/player_test.v
+v -cc gcc -d demo_audio -d demo_fourref -path "$PWD/modules|@vlib|@vmodules" \
+  -o "$reference/niconico-v" cmd/niconico-desktop-v
+"$reference/niconico-v" --fixture
+```
+
+アプリは既定の厳格なCABAC検査を使います。x264末尾ビットの互換オプションは合成デコーダー診断で明示する場合に限り、該当ビットの値が同じ破損と生成結果は区別できません。3.2秒の素材には全アクセスユニットにネイティブAUDがあり、SEI type 5は別のネイティブ合成素材で検証します。Bスライスと表示順の並べ替え、配信ストリームの取得と再生は未対応です。Windowsホストでの検証は非対話テストとx64ビルドを対象にし、Windows実機の画面・音声は未検証です。 [アクセスユニットの範囲](h264-access-unit.md)・[公開サービスの範囲](../public-service-contract.md)

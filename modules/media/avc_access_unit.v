@@ -1,0 +1,128 @@
+module media
+
+const max_avc_access_unit_nals = 32
+const max_avc_sei_bytes = 64 * 1024
+const max_avc_sei_messages = 64
+const max_avc_sei_type = 65535
+
+// 7.4.1.2.3. The supported access unit is AUD?, SEI*, and one I/P slice.
+// Return the original VCL byte range only after checking the complete sample.
+fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
+	if sample.data.len > max_avc_sample {
+		return error('AVC sample exceeds size limit')
+	}
+	if length_size !in [1, 2, 4] {
+		return error('invalid AVC NAL length field width')
+	}
+	mut r := Bytes{
+		data: sample.data
+	}
+	mut aud_type := -1
+	mut sei_bytes_left := max_avc_sei_bytes
+	mut sei_messages_left := max_avc_sei_messages
+	for index in 0 .. max_avc_access_unit_nals {
+		if r.pos == r.data.len {
+			break
+		}
+		prefix := r.take(length_size) or { return error('truncated AVC NAL length') }
+		mut length := u32(0)
+		for byte in prefix {
+			length = (length << 8) | u32(byte)
+		}
+		if length < 2 || length > u32(r.data.len - r.pos) {
+			return error('invalid or truncated AVC NAL length')
+		}
+		nal := r.take(int(length))!
+		if nal[0] & 0x80 != 0 {
+			return error('invalid AVC forbidden_zero_bit')
+		}
+		nal_type := nal[0] & 31
+		match nal_type {
+			1, 5 {
+				if r.pos != r.data.len {
+					return error('AVC access unit must end with its single slice NAL')
+				}
+				// Table 7-5. The delimiter declares the allowed slice types.
+				if (nal_type == 5 && aud_type in [3, 4])
+					|| (nal_type == 1 && aud_type in [0, 3, 4, 5]) {
+					return error('AVC access unit delimiter excludes the picture type')
+				}
+				return nal
+			}
+			6 {
+				if nal[0] != 0x06 {
+					return error('invalid AVC SEI NAL header')
+				}
+				if nal.len - 1 > sei_bytes_left {
+					return error('AVC access unit exceeds the SEI byte budget')
+				}
+				sei_bytes_left -= nal.len - 1
+				sei_messages_left -= avc_sei_check(nal[1..], sei_messages_left)!
+			}
+			9 {
+				if index != 0 {
+					return error('AVC access unit delimiter must be first')
+				}
+				// primary_pic_type (3 bits), rbsp_stop_one_bit and four zeroes.
+				if nal[0] != 0x09 || nal.len != 2 || nal[1] & 31 != 0x10 {
+					return error('invalid AVC access unit delimiter')
+				}
+				aud_type = int(nal[1] >> 5)
+			}
+			else {
+				return error('unsupported AVC access unit NAL type')
+			}
+		}
+	}
+	if r.pos != r.data.len {
+		return error('AVC access unit exceeds the NAL count limit')
+	}
+	return error('AVC access unit is missing its slice NAL')
+}
+
+// 7.3.2.3 and D.1.7. Unregistered user data is opaque after the UUID.
+// Keep rbsp_trailing_bits outside the byte reader for the messages.
+fn avc_sei_check(ebsp []u8, messages_left int) !int {
+	rbsp := avc_unescape_rbsp(ebsp, false)!
+	if rbsp.len < 2 || rbsp.last() != 0x80 {
+		return error('invalid AVC SEI RBSP trailing bits or empty SEI')
+	}
+	mut messages := 0
+	mut r := Bytes{
+		data: rbsp[..rbsp.len - 1]
+	}
+	for r.pos < r.data.len {
+		if messages == messages_left {
+			return error('AVC access unit exceeds the SEI message budget')
+		}
+		payload_type := avc_sei_extended(mut r, max_avc_sei_type)!
+		payload_size := avc_sei_extended(mut r, max_avc_sei_bytes)!
+		if payload_size > r.data.len - r.pos {
+			return error('truncated AVC SEI payload')
+		}
+		if payload_type != 5 {
+			return error('unsupported AVC SEI payload type ${payload_type}')
+		}
+		if payload_size < 16 {
+			return error('truncated AVC SEI unregistered user-data UUID')
+		}
+		r.pos += payload_size
+		messages++
+	}
+	return messages
+}
+
+fn avc_sei_extended(mut r Bytes, limit int) !int {
+	mut value := 0
+	for {
+		byte := int(r.read_u8() or { return error('truncated AVC SEI type or size') })
+		if byte > limit - value {
+			return error('AVC SEI type or size exceeds the supported limit')
+		}
+		value += byte
+		if byte != 255 {
+			return value
+		}
+	}
+	return value
+}

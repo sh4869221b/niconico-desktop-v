@@ -2,7 +2,7 @@ module main
 
 import danmaku
 
-$if demo_360p ? || demo_native_preview ? || demo_multiref ? {
+$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? {
 	import crypto.sha256
 }
 
@@ -54,7 +54,9 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 	for rate in [DemoRate.hz44100, .hz48000] {
 		clip := decode_demo_clip(rate)!
 		expected_rate := if rate == .hz44100 { 44100 } else { 48000 }
-		picture_count := $if demo_multiref ? {
+		picture_count := $if demo_fourref ? {
+			96
+		} $else $if demo_multiref ? {
 			if rate == .hz44100 { 4 } else { 18 }
 		} $else $if demo_native_preview ? {
 			60
@@ -63,7 +65,11 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		} $else {
 			36
 		}
-		fps := $if demo_360p ? || demo_native_preview ? || demo_multiref ? { 30 } $else { 12 }
+		fps := $if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? {
+			30
+		} $else {
+			12
+		}
 		source_ns := presentation_ns(picture_count, u32(fps))
 		source_frames := picture_count * expected_rate / fps
 		assert clip.sample_rate == expected_rate
@@ -83,7 +89,13 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		assert clip.audio_ns == 0
 		assert clip.pictures.len == picture_count
 		assert clip.pictures[0].pts_ns == 0
-		assert clip.pictures[0].rgba != clip.pictures[picture_count / 3].rgba
+		$if demo_fourref ? {
+			assert clip.pictures[0].rgba != clip.pictures[4].rgba
+			assert clip.pictures[4].rgba == clip.pictures[36].rgba
+			assert clip.pictures[4].rgba == clip.pictures[68].rgba
+		} $else {
+			assert clip.pictures[0].rgba != clip.pictures[picture_count / 3].rgba
+		}
 		assert clip.duration_ns >= source_ns
 		assert clip.duration_ns < source_ns + 24_000_000
 		for i in 1 .. clip.pictures.len {
@@ -92,25 +104,27 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		audio_end := clip.audio_ns +
 			presentation_ns(clip.pcm.len / clip.channels, u32(expected_rate))
 		end_offset := clip.pictures.last().end_ns - audio_end
-		$if demo_360p ? || demo_native_preview ? || demo_multiref ? {
+		$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? {
 			assert clip.pictures.last().end_ns == source_ns
 			assert end_offset == -presentation_ns(1024, u32(expected_rate))
 			for i, picture in clip.pictures {
 				assert picture.pts_ns == presentation_ns(i, 30)
 			}
 			// Reference CABAC planes converted to the player's BT.601 RGBA layout.
-			$if demo_multiref ? || demo_native_preview ? {
+			$if demo_multiref ? || demo_native_preview ? || demo_fourref ? {
 				mut rgba := sha256.new()
 				for i, picture in clip.pictures {
 					assert picture.rgba.len == 640 * 360 * 4
-					$if !demo_multiref ? {
+					$if demo_native_preview ? && !demo_multiref ? && !demo_fourref ? {
 						if i > 0 {
 							assert picture.rgba != clip.pictures[i - 1].rgba
 						}
 					}
 					rgba.write(picture.rgba)!
 				}
-				expected := $if demo_multiref ? {
+				expected := $if demo_fourref ? {
+					'85c09ed4a336aba5db88ca843f1d817753910b445bc93013f73fc2493e24d169'
+				} $else $if demo_multiref ? {
 					if rate == .hz44100 {
 						'45e7dd03b294a50794eed9423f59640c909aef154d495a8d2460753846f2e3e2'
 					} else {

@@ -393,15 +393,16 @@ fn (mut models AvcCabacModels) p_partitions(mut a AvcCabac, pos int, width int, 
 	return geometry, count, all_8x8
 }
 
-// Table 9-34, 9.3.3.1.1.6. Even for only two slots, index 1 ends with a zero bin.
-fn (mut models AvcCabacModels) ref_index(mut a AvcCabac, left u8, above u8) !u8 {
-	if models.bin(mut a, 54 + int(left > 0) + 2 * int(above > 0))! == 0 {
-		return 0
+// Table 9-34, 9.3.3.1.1.6. Every valid index consumes its unary terminator.
+fn (mut models AvcCabacModels) ref_index(mut a AvcCabac, left u8, above u8, active_refs int) !u8 {
+	mut context := 54 + int(left > 0) + 2 * int(above > 0)
+	for index in 0 .. active_refs {
+		if models.bin(mut a, context)! == 0 {
+			return u8(index)
+		}
+		context = if index == 0 { 58 } else { 59 }
 	}
-	if models.bin(mut a, 58)! != 0 {
-		return error('High AVC CABAC reference index exceeds the two active references')
-	}
-	return 1
+	return error('High AVC CABAC reference index exceeds the active reference list')
 }
 
 fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x8 bool,
@@ -439,7 +440,7 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 	mb_type := if split { u32(2 - last_bin) } else { u32(3 * last_bin) }
 	// Four regions with at most four partitions each cap the geometry at 16.
 	geometry, count, transform_allowed := models.p_partitions(mut a, pos, width, mb_type)!
-	if active_refs == 2 {
+	if active_refs > 1 {
 		// All parent reference indices precede every MVD. Each 8x8 parent
 		// supplies the same index to all of its subpartitions.
 		ref_groups := if mb_type == 3 { 4 } else { count }
@@ -451,7 +452,7 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 			}
 			x, y := parent.x / 4, parent.y / 4
 			ref_idx := models.ref_index(mut a, deltas.at(x - 1, y).ref_idx, deltas.at(x,
-				y - 1).ref_idx)!
+				y - 1).ref_idx, active_refs)!
 			deltas.store_cell(parent, AvcMotionCell{ ref_idx: ref_idx })
 		}
 	}

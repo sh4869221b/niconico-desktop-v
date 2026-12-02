@@ -135,7 +135,7 @@ fn avc_sps(nal []u8, profile u8, compatibility u8, level u8) !Sps {
 		}
 		crop = avc_read_crop(mut r, width * 8, height * 8)!
 	}
-	motion := if r.read(1)! != 0 { avc_vui(mut r)! } else { AvcMotionPolicy{} }
+	motion := if r.read(1)! != 0 { avc_vui(mut r, max_refs)! } else { AvcMotionPolicy{} }
 	r.trailing_rbsp()!
 	return Sps{
 		id:            id
@@ -152,7 +152,7 @@ fn avc_sps(nal []u8, profile u8, compatibility u8, level u8) !Sps {
 }
 
 // E.1.1 and E.2.1. Keep the bitstream restrictions relevant to P prediction.
-fn avc_vui(mut r Bits) !AvcMotionPolicy {
+fn avc_vui(mut r Bits, max_refs u32) !AvcMotionPolicy {
 	if r.read(1)! != 0 {
 		aspect := r.read(8)!
 		if aspect == 255 {
@@ -197,7 +197,7 @@ fn avc_vui(mut r Bits) !AvcMotionPolicy {
 	}
 	reorder := r.ue()!
 	buffer := r.ue()!
-	if buffer > 16 || reorder > buffer {
+	if buffer > 16 || reorder > buffer || buffer < max_refs {
 		return error('invalid AVC VUI buffering restriction')
 	}
 	return AvcMotionPolicy{
@@ -354,23 +354,6 @@ fn check_sample(track Track, sample Sample, codec Codec) ! {
 		|| track.timescale != sample.timescale {
 		return error('media sample and track do not match')
 	}
-}
-
-fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
-	if sample.data.len > max_avc_sample {
-		return error('AVC sample exceeds size limit')
-	}
-	mut length := u32(0)
-	if sample.data.len < length_size {
-		return error('truncated AVC NAL length')
-	}
-	for byte in sample.data[..length_size] {
-		length = (length << 8) | u32(byte)
-	}
-	if length < 2 || length != u32(sample.data.len - length_size) {
-		return error('expected one complete AVC slice NAL')
-	}
-	return sample.data[length_size..]
 }
 
 // decode_avc decodes one progressive Baseline, 8-bit 4:2:0 IDR access unit

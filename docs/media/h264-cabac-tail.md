@@ -38,4 +38,6 @@ NICO_AVC_CABAC_P_INTRA_TESTDATA="$cabac_dir" \
   v -prod -cc gcc test modules/media/avc_cabac_p_intra_test.v
 ```
 
-現行のHigh CABAC経路で扱うのはPOC type 0または2、短期参照は最大2枚、単一スライスのI/Pです。B、3枚以上の参照、P内の制約付きイントラとI_PCMは対象外です。 [単一参照Pの重み付き予測](h264-cabac-weighted-p.md)・[2枚参照の照合](h264-cabac-multiref.md)
+現行のHigh CABAC経路で扱うのはPOC type 0または2、短期参照は最大4枚、単一スライスのI/Pです。B、5枚以上の参照、P内の制約付きイントラとI_PCMは対象外です。 [単一参照Pの重み付き予測](h264-cabac-weighted-p.md)・[4枚参照の照合](h264-cabac-fourref.md)
+
+明示したx264末尾互換モードでも、停止位置とパディングを検証して `fixed_qp18` の3画像を照合しました。 [アクセスユニットと末尾互換の範囲](h264-access-unit.md)

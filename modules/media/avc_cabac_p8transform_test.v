@@ -146,7 +146,7 @@ fn test_cabac_inter8_native_360p_after_truncated_p() ! {
 		assert out.pts == sample.pts && out.timescale == sample.timescale
 		avc_inter8_compare(out, visible, index, 640, 360)
 		reference := decoder.reference or { return error('missing inter 8x8 reference') }
-		avc_inter8_compare(reference.frame, coded, index, 640, 368)
+		avc_inter8_compare(reference.frames[0], coded, index, 640, 368)
 	}
 }
 

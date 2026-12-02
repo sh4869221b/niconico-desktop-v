@@ -15,7 +15,7 @@ def video_hashes(path):
     ]).splitlines()
 
 
-def mux(video, output, rate, left, right, frames=12):
+def mux(video, output, rate, left, right, frames=12, segment_time=1):
     output.mkdir(parents=True, exist_ok=True)
     duration = frames / 30
     # Keep video starting at tick zero while AAC retains its priming frame.
@@ -27,7 +27,7 @@ def mux(video, output, rate, left, right, frames=12):
         "-af", "asetpts=PTS+1024/SR/TB",
         "-profile:a", "aac_low", "-b:a", "128k", "-aac_pns", "0", "-aac_tns", "0",
         "-aac_is", "0", "-f", "hls", "-hls_segment_type", "fmp4",
-        "-hls_segment_options", "use_editlist=0:video_track_timescale=30", "-hls_time", "1",
+        "-hls_segment_options", "use_editlist=0:video_track_timescale=30", "-hls_time", str(segment_time),
         "-hls_list_size", "0", "-hls_playlist_type", "vod",
         "-hls_segment_filename", "seg%d.m4s", "clip.m3u8",
     ], cwd=output, check=True)
