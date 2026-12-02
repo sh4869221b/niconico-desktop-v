@@ -1,0 +1,129 @@
+name: Native player smoke
+
+on:
+  push:
+    branches: [feat/v-ci-smoke]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: github.repository == 'sh4869221b/niconico-desktop-v'
+    name: ${{ matrix.runner }} native smoke
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            v_archive: v_linux.zip
+            v_sha256: 86caf9e70c3342d48ef19eb4f6c47b709f18c90ae86255520d5c29df6b482e23
+          - runner: windows-2022
+            v_archive: v_windows.zip
+            v_sha256: 5f1d619b6b04a2b54b4ad21826a25bdcba2acf75a941c8f72fc95672b6b064ca
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      V_VERSION: '0.5.2'
+      V_REVISION: 7647ce1c6fad63b5578bc07883139906de74b2f8
+      UI_REVISION: 2f6fd14e67cf3da8cae1dff162493b762ffc8289
+      GIT_TERMINAL_PROMPT: '0'
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build headers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libegl-dev libgl-dev
+
+      - name: Set up Windows x64 GCC
+        if: runner.os == 'Windows'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $gcc = Get-Command gcc -CommandType Application -ErrorAction Stop
+          $target = & $gcc.Source -dumpmachine
+          if ($target -ne 'x86_64-w64-mingw32') {
+            throw "Expected the hosted runner's x64 MinGW GCC, got $target"
+          }
+          & $gcc.Source --version
+
+      - name: Verify V distribution and check out official UI
+        env:
+          V_ARCHIVE: ${{ matrix.v_archive }}
+          V_SHA256: ${{ matrix.v_sha256 }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = Join-Path $env:RUNNER_TEMP $env:V_ARCHIVE
+          $distribution = Join-Path $env:RUNNER_TEMP 'v-distribution'
+          $modules = Join-Path $env:RUNNER_TEMP 'v-modules'
+          $ui = Join-Path $modules 'ui'
+          $env:VMODULES = $modules
+          New-Item -ItemType Directory -Path $ui | Out-Null
+
+          $url = "https://github.com/vlang/v/releases/download/$env:V_VERSION/$env:V_ARCHIVE"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $env:V_SHA256) {
+            throw 'V distribution SHA-256 mismatch'
+          }
+          if ($IsLinux) {
+            unzip -q $archive -d $distribution
+          } else {
+            Expand-Archive -LiteralPath $archive -DestinationPath $distribution
+          }
+          $compiler = Join-Path $distribution 'v'
+          $binary = Join-Path $compiler $(if ($IsWindows) { 'v.exe' } else { 'v' })
+          $version = & $binary version
+          if ($version -notmatch $env:V_REVISION.Substring(0, 7)) {
+            throw "Unexpected V revision in $version"
+          }
+          Write-Host $version
+
+          git init --quiet $ui
+          git -C $ui fetch --no-tags --depth=1 https://github.com/vlang/ui.git $env:UI_REVISION
+          git -C $ui checkout --quiet --detach FETCH_HEAD
+          $revision = git -C $ui rev-parse HEAD
+          if ($revision -cne $env:UI_REVISION) { throw 'Unexpected official UI revision' }
+
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $compiler
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "VMODULES=$modules"
+
+      - name: Run service and media unit tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          v -cc gcc test modules/app modules/niconico modules/media
+
+      - name: Run synthetic player tests on the host
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
+          v -cc gcc -path "$modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
+
+      - name: Build and inspect Windows x64 player
+        if: runner.os == 'Windows'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
+          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+          v -arch amd64 -cc gcc -cflags '-static' -d demo_audio -path "$modules|@vlib|@vmodules" -o $exe cmd/niconico-desktop-v
+
+          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+          try {
+            if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }
+            $reader.BaseStream.Position = 0x3c
+            $header = $reader.ReadUInt32()
+            $reader.BaseStream.Position = $header
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+              throw 'Expected an x64 PE header'
+            }
+            Write-Host 'Windows x64 PE executable verified'
+          } finally {
+            $reader.Dispose()
+          }
