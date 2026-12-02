@@ -8,14 +8,15 @@ const lookup_timeout = u64(9 * time.second)
 
 enum LookupKind {
 	search
+	resource
 	detail
 }
 
 struct LookupRequest {
 	kind       LookupKind
 	generation u64
-	query      string
-	mode       app.SearchMode
+	query      niconico.SearchQuery
+	target     niconico.Resource
 	id         string
 }
 
@@ -94,15 +95,44 @@ fn run_lookup(client niconico.Client, req LookupRequest, replies chan LookupRepl
 fn load(client niconico.Client, req LookupRequest) !LookupReply {
 	match req.kind {
 		.search {
-			page := client.search(niconico.SearchQuery{
-				text: req.query
-				mode: if req.mode == .tag { .exact_tag } else { .keyword }
-			})!
+			page := client.search(req.query)!
 			return LookupReply{
 				request:  req
 				status:   if page.videos.len == 0 { .empty } else { .ready }
 				videos:   page.videos.map(display_video(it))
 				total:    page.total
+				finished: time.sys_mono_now()
+			}
+		}
+		.resource {
+			if req.target.kind == .video {
+				video := client.video_detail(req.target.id)!
+				return LookupReply{
+					request:  req
+					status:   .ready
+					videos:   [display_video(video)]
+					total:    1
+					finished: time.sys_mono_now()
+				}
+			}
+			page := match req.target.kind {
+				.mylist { client.mylist(req.target.id, niconico.PageRequest{})!.videos }
+				.publisher { client.publisher_videos(req.target.id, niconico.PageRequest{})!.videos }
+				.series { client.series(req.target.id, niconico.PageRequest{})!.videos }
+				else { return error('unsupported resource') }
+			}
+
+			mut videos := []app.Video{}
+			for slot in page.items {
+				if video := slot.video {
+					videos << display_video(video)
+				}
+			}
+			return LookupReply{
+				request:  req
+				status:   if videos.len == 0 { .empty } else { .ready }
+				videos:   videos
+				total:    page.total or { i64(-1) }
 				finished: time.sys_mono_now()
 			}
 		}

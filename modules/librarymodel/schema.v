@@ -1,6 +1,6 @@
 module librarymodel
 
-import json2
+import x.json2
 
 fn require_object(value json2.Any) !map[string]json2.Any {
 	if value is map[string]json2.Any {
@@ -23,13 +23,17 @@ fn check_keys(object map[string]json2.Any, required []string, optional []string)
 	return object.len
 }
 
-// Syntax has already been checked. Count object members before duplicate keys
-// can be lost, and require plain nonnegative integer tokens in this format.
-fn json_member_count(data string) !int {
+const max_document_depth = 16
+
+// Bound the recursive decoder before parsing. Count object members before
+// duplicate keys can be lost and note whether numbers are plain integers.
+fn json_document_shape(data string) !(int, bool) {
 	mut count := 0
+	mut depth := 0
 	mut quoted := false
 	mut escaped := false
 	mut digits := false
+	mut integers := true
 	for b in data {
 		if escaped {
 			escaped = false
@@ -41,21 +45,33 @@ fn json_member_count(data string) !int {
 			if b == `:` {
 				count++
 			}
+			if b in [`{`, `[`] {
+				depth++
+				if depth > max_document_depth {
+					return LibraryError{ kind: .corrupt }
+				}
+			} else if b in [`}`, `]`] {
+				depth--
+				if depth < 0 {
+					return LibraryError{ kind: .corrupt }
+				}
+			}
 			if b >= `0` && b <= `9` {
 				digits = true
 			} else {
 				if b == `-` || (digits && b in [`.`, `e`, `E`]) {
-					return LibraryError{ kind: .corrupt }
+					integers = false
 				}
 				digits = false
 			}
 		}
 	}
-	return count
+	return count, integers
 }
 
 fn check_document_schema(data string) ! {
-	raw := json2.decode_standard[json2.Any](data, strict: true) or {
+	member_count, integers := json_document_shape(data)!
+	raw := json2.decode[json2.Any](data, strict: true) or {
 		return LibraryError{ kind: .corrupt }
 	}
 	root := require_object(raw)!
@@ -73,16 +89,17 @@ fn check_document_schema(data string) ! {
 		'bookmarks': bookmark_limit
 		'history':   watch_history_limit
 	} {
-		rows := root[field] or { json2.null }
-		if rows !is []json2.Any {
+		value := root[field] or { return LibraryError{ kind: .corrupt } }
+		if value is []json2.Any {
+			if value.len > limit {
+				return LibraryError{ kind: .limit_exceeded }
+			}
+			keys += check_rows(field, value)!
+		} else {
 			return LibraryError{ kind: .corrupt }
 		}
-		if rows.len > limit {
-			return LibraryError{ kind: .limit_exceeded }
-		}
-		keys += check_rows(field, rows)!
 	}
-	if json_member_count(data)! != keys {
+	if member_count != keys || !integers {
 		return LibraryError{ kind: .corrupt }
 	}
 }

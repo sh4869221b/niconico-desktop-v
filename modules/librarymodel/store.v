@@ -2,7 +2,7 @@ module librarymodel
 
 import crypto.rand
 import encoding.utf8
-import json2
+import x.json2
 import os
 import time
 
@@ -138,7 +138,7 @@ fn decode_document(data string) !Document {
 		return LibraryError{ kind: .corrupt }
 	}
 	check_document_schema(data)!
-	mut doc := json2.decode_standard[Document](data, strict: true) or {
+	mut doc := json2.decode[Document](data, strict: true) or {
 		return LibraryError{ kind: .corrupt }
 	}
 	if doc.version != current_version {

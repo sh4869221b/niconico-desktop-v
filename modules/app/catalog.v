@@ -19,7 +19,7 @@ fn demo_catalog() []Video {
 		Video{
 			id:          'demo-001'
 			title:       '夜明けのピアノ'
-			description: 'I_PCM 静止画と AAC 無音の合成テスト。'
+			description: 'I_PCM 静止画と AAC 無音の合成テスト。\nhttps://www.nicovideo.jp/watch/sm987650005 https://www.nicovideo.jp/mylist/987650001 https://example.invalid/watch/sm987650006'
 			tags:        ['音楽', 'ピアノ']
 		},
 		Video{

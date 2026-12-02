@@ -107,6 +107,22 @@ fn test_corrupt_unsupported_or_ambiguous_documents_keep_original_bytes() {
 	}
 }
 
+fn test_document_nesting_is_bounded_before_decode() {
+	dir := fixture_directory()
+	defer { os.rmdir_all(os.dir(dir)) or {} }
+	store := open_store(dir)!
+	path := os.join_path(dir, file_name)
+	deep := '['.repeat(max_document_depth + 1) + '0' + ']'.repeat(max_document_depth + 1)
+	body := '{"version":1,"searches":[],"bookmarks":[],"history":${deep}}'
+	os.write_file(path, body)!
+	if _ := store.load() {
+		assert false, 'overly nested fixture document was accepted'
+	} else {
+		assert err is LibraryError && err.kind == .corrupt
+	}
+	assert os.read_file(path)! == body
+}
+
 fn test_oversized_library_is_left_in_place() {
 	dir := fixture_directory()
 	defer { os.rmdir_all(os.dir(dir)) or {} }

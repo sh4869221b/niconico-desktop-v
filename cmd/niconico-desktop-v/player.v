@@ -9,20 +9,22 @@ import ui
 
 struct PlayerController {
 mut:
-	child &os.Process = unsafe { nil }
+	child       &os.Process = unsafe { nil }
+	watch_reply string
 }
 
 struct PlayerSelection {
-	id      string
-	title   string
-	fixture bool
+	id           string
+	title        string
+	fixture      bool
+	watch_ticket u64
 }
 
 fn (mut controller PlayerController) is_open() bool {
 	return controller.child != unsafe { nil } && controller.child.is_alive()
 }
 
-fn (mut controller PlayerController) open(id string, title string, fixture bool) ! {
+fn (mut controller PlayerController) open(id string, title string, fixture bool, watch_ticket u64) ! {
 	if id == '' { return error('再生する動画を選んでください。') }
 	if !controller.is_open() {
 		controller.close()
@@ -39,9 +41,10 @@ fn (mut controller PlayerController) open(id string, title string, fixture bool)
 		}
 	}
 	controller.child.stdin_write(json.encode(PlayerSelection{
-		id:      id
-		title:   title.limit(256)
-		fixture: fixture
+		id:           id
+		title:        title.limit(256)
+		fixture:      fixture
+		watch_ticket: watch_ticket
 	}) + '\n')
 }
 
@@ -66,6 +69,7 @@ fn (mut controller PlayerController) close() {
 	}
 	controller.child.close()
 	controller.child = unsafe { nil }
+	controller.watch_reply = ''
 }
 
 struct DecodeReady {
@@ -95,6 +99,7 @@ mut:
 	audio         DemoAudio
 	audio_status  string
 	comments      PlayerComments
+	watch_ticket  u64
 }
 
 fn read_selections(updates chan PlayerSelection) {
@@ -175,6 +180,7 @@ fn (mut view PlayerView) draw(window &ui.Window) {
 				if clip := result.clip {
 					view.clip = clip
 					view.move_playback(clip, 0, true)
+					announce_watch_start(view.watch_ticket)
 				} else {
 					mut status := window.get_or_panic[ui.Label]('player-status')
 					status.set_text('合成 HLS の復号に失敗しました。')
@@ -200,6 +206,7 @@ fn (mut view PlayerView) draw(window &ui.Window) {
 fn (mut view PlayerView) select_video(window &ui.Window, item PlayerSelection) {
 	view.audio.stop()
 	view.generation++
+	view.watch_ticket = item.watch_ticket
 	view.clip = none
 	view.pending = none
 	view.picture = -1
@@ -224,6 +231,7 @@ fn (mut view PlayerView) select_video(window &ui.Window, item PlayerSelection) {
 				return
 			}
 			view.frame = video
+			announce_watch_start(view.watch_ticket)
 			status.set_text('静止画テスト • 16×16 / 無音 ${audio.pcm.len} サンプル')
 		}
 		'demo-005', 'demo-006' {

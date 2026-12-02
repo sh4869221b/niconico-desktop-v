@@ -3,6 +3,7 @@ module app
 pub enum Collection {
 	search
 	mylist
+	resource
 }
 
 pub struct Session {
@@ -46,9 +47,16 @@ pub fn (mut s Session) show(collection Collection) {
 	s.results = match collection {
 		.search { s.search_results }
 		.mylist { s.catalog.filter(it.id in s.mylist) }
+		.resource { []Video{} }
 	}
 
 	s.selected_id = if s.results.len > 0 { s.results[0].id } else { '' }
+}
+
+pub fn (mut s Session) set_resource_results(videos []Video) {
+	s.collection = .resource
+	s.results = videos
+	s.selected_id = if videos.len > 0 { videos[0].id } else { '' }
 }
 
 pub fn (s &Session) visible_videos() []Video {
