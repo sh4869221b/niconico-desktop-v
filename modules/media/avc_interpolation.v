@@ -148,35 +148,41 @@ fn avc_motion_phase(component int, scale int) (int, int) {
 }
 
 // Bounds of all taps with nonzero contribution along one axis.
-fn avc_taps_in_picture(origin int, phase int, edge int, length int, chroma bool) bool {
+fn avc_taps_in_picture(origin int, phase int, size int, length int, chroma bool) bool {
 	if phase == 0 {
-		return origin >= 0 && origin + edge <= length
+		return origin >= 0 && origin + size <= length
 	}
 	if chroma {
-		return origin >= 0 && origin + edge < length
+		return origin >= 0 && origin + size < length
 	}
-	return origin >= 2 && origin + edge + 3 <= length
+	return origin >= 2 && origin + size + 3 <= length
 }
 
-fn avc_predict_plane(plane AvcReferencePlane, dst_x int, dst_y int, motion AvcMotion, edge int,
+fn avc_predict_plane(plane AvcReferencePlane, part AvcPartition, motion AvcMotion,
 	chroma bool, allow_edges bool, mut output []u8) ! {
 	scale := if chroma { 8 } else { 4 }
 	offset_x, frac_x := avc_motion_phase(motion.x, scale)
 	offset_y, frac_y := avc_motion_phase(motion.y, scale)
-	x := dst_x + offset_x
-	y := dst_y + offset_y
-	in_picture := avc_taps_in_picture(x, frac_x, edge, plane.width, chroma)
-		&& avc_taps_in_picture(y, frac_y, edge, plane.height, chroma)
+	x := part.x + offset_x
+	y := part.y + offset_y
+	in_picture := avc_taps_in_picture(x, frac_x, part.width, plane.width, chroma)
+		&& avc_taps_in_picture(y, frac_y, part.height, plane.height, chroma)
 	if !allow_edges && !in_picture {
 		return error('AVC reference taps exceed picture boundaries forbidden by the VUI')
 	}
 	if frac_x == 0 && frac_y == 0 && in_picture {
-		avc_copy_block(mut output, plane.samples, dst_x, dst_y, x, y, plane.width, edge)
+		for row in 0 .. part.height {
+			dst := (part.y + row) * plane.width + part.x
+			src := (y + row) * plane.width + x
+			for col in 0 .. part.width {
+				output[dst + col] = plane.samples[src + col]
+			}
+		}
 		return
 	}
-	for row in 0 .. edge {
-		dst := (dst_y + row) * plane.width + dst_x
-		for col in 0 .. edge {
+	for row in 0 .. part.height {
+		dst := (part.y + row) * plane.width + part.x
+		for col in 0 .. part.width {
 			pixel := if chroma {
 				plane.chroma(x + col, y + row, frac_x, frac_y)
 			} else {

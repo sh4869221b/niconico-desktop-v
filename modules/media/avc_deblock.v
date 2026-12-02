@@ -135,24 +135,24 @@ fn (filter AvcDeblock) edge(mut pixels []u8, start int, across int, along int, l
 }
 
 struct AvcDeblockPicture {
-	width       int // Macroblocks.
-	height      int
-	qps         []u8
-	luma_counts []u8
-	vectors     []AvcMotion // Empty for an all-intra picture.
+	width        int // Macroblocks.
+	height       int
+	qps          []u8
+	luma_counts  []u8
+	motion_cells []AvcMotionCell // One per luma 4x4 block. Empty for all-intra.
 }
 
-// 8.7.2.1. P_Skip and P_L0_16x16 use one derived vector for the entire MB
-// and the same reference picture everywhere. Only luma coefficients set bS=2.
+// 8.7.2.1. All inter partitions use the same reference picture. Only luma
+// coefficients set bS=2. Compare the vectors at the two adjacent 4x4 blocks.
 fn (picture AvcDeblockPicture) strength(mb_p int, mb_q int, block_p int, block_q int) int {
-	if picture.vectors.len == 0 {
+	if picture.motion_cells.len == 0 {
 		return if mb_p == mb_q { 3 } else { 4 }
 	}
 	if picture.luma_counts[block_p] != 0 || picture.luma_counts[block_q] != 0 {
 		return 2
 	}
-	p := picture.vectors[mb_p]
-	q := picture.vectors[mb_q]
+	p := picture.motion_cells[block_p].vector
+	q := picture.motion_cells[block_q].vector
 	return if avc_abs_diff(p.x, q.x) >= 4 || avc_abs_diff(p.y, q.y) >= 4 { 1 } else { 0 }
 }
 

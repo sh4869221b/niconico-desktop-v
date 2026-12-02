@@ -172,7 +172,10 @@ fn test_avc_inter_rejects_formats_outside_the_subset() ! {
 	template := samples[1]
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '0001110'),
 		'AVC P skip run exceeds picture') // 13 skips in a 12-MB picture.
-	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '1010'), 'only AVC P_Skip and P_L0_16x16 macroblocks are supported')
+	for mb_type in ['00100', '00101', '00110'] { // P_8x8, P_8x8ref0, I_NxN.
+		expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '1' + mb_type),
+			'unsupported AVC P macroblock type')
+	}
 	// Exp-Golomb codeNum 48 is beyond the Inter coded-pattern table.
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '1111' + '00000110001'),
 		'invalid AVC P coded block pattern')
@@ -182,6 +185,12 @@ fn test_avc_inter_rejects_formats_outside_the_subset() ! {
 	dy := '0'.repeat(9) + '1' + '0'.repeat(9) // +256 quarter-luma units at Level 1.
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '111' + dy + '1'),
 		'AVC motion vector exceeds level or VUI limits')
+	// A valid first half must not hide failure while reading the second half.
+	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '1010' + '111' + dy),
+		'AVC motion vector exceeds level or VUI limits')
+	if _ := decoder.decode(inter_sample(template, 0x41, header + '1010' + '11' + '0'.repeat(8))) {
+		assert false, 'accepted a truncated second partition'
+	}
 	dx := '0'.repeat(16) + '1' + '0'.repeat(16) // +32768, outside MVD syntax range.
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '11' + dx + '11'),
 		'AVC motion vector difference is outside the supported range')
@@ -260,27 +269,100 @@ fn test_avc_inter_motion_predicts_from_available_neighbors() {
 		},
 		AvcMotion{},
 	]
+	mut grid := avc_motion_grid(3, 2)
+	for mb in 0 .. 5 {
+		grid.store(avc_p_partition(mb, 3, 0, 0), vectors[mb])
+	}
+	right := avc_p_partition(5, 3, 0, 0)
+	left := avc_p_partition(3, 3, 0, 0)
+	top := avc_p_partition(1, 3, 0, 0)
 	// In the rightmost column, C falls back to upper-left. Both components
 	// of the result are medians, with no dependence on the current vector.
-	assert avc_motion_predict(vectors, 5, 3, false) == AvcMotion{
+	assert grid.predict(right, false) == AvcMotion{
 		x: 8
 		y: 56
 	}
-	assert avc_motion_predict(vectors, 5, 3, true) == AvcMotion{
+	assert grid.predict(right, true) == AvcMotion{
 		x: 8
 		y: 56
 	}
-	assert avc_motion_predict(vectors, 3, 3, false) == AvcMotion{
+	assert grid.predict(left, false) == AvcMotion{
 		x: 8
 		y: 16
 	}
-	assert avc_motion_predict(vectors, 3, 3, true) == AvcMotion{} // no left
-	assert avc_motion_predict(vectors, 1, 3, false) == vectors[0] // only A
-	assert avc_motion_predict(vectors, 1, 3, true) == AvcMotion{} // no top
-	assert avc_motion_predict(vectors, 1, 1, false) == vectors[0] // only B
-	mut with_zero_neighbor := vectors.clone()
-	with_zero_neighbor[4] = AvcMotion{}
-	assert avc_motion_predict(with_zero_neighbor, 5, 3, true) == AvcMotion{}
+	assert grid.predict(left, true) == AvcMotion{} // no left
+	// For a top-row macroblock, the only candidate is A.
+	mut top_grid := avc_motion_grid(3, 1)
+	top_grid.store(avc_p_partition(0, 3, 0, 0), vectors[0])
+	assert top_grid.predict(top, false) == vectors[0]
+	assert top_grid.predict(top, true) == AvcMotion{}
+	mut one_column := avc_motion_grid(1, 2)
+	one_column.store(avc_p_partition(0, 1, 0, 0), vectors[0])
+	assert one_column.predict(avc_p_partition(1, 1, 0, 0), false) == vectors[0] // only B
+	grid.store(avc_p_partition(4, 3, 0, 0), AvcMotion{})
+	assert grid.predict(right, true) == AvcMotion{}
+}
+
+fn test_avc_inter_partition_motion_prefers_the_directional_neighbor() {
+	a := AvcMotion{
+		x: 4
+		y: 24
+	}
+	b := AvcMotion{
+		x: 20
+		y: 4
+	}
+	c := AvcMotion{
+		x: 28
+		y: 32
+	}
+	mut grid := avc_motion_grid(3, 2)
+	grid.store(avc_p_partition(0, 3, 0, 0), c)
+	grid.store(avc_p_partition(1, 3, 0, 0), b)
+	grid.store(avc_p_partition(2, 3, 0, 0), c)
+	grid.store(avc_p_partition(3, 3, 1, 0), AvcMotion{ x: 1 })
+	grid.store(avc_p_partition(3, 3, 1, 1), a)
+	top := avc_p_partition(4, 3, 1, 0)
+	assert grid.predict(top, false) == b
+	grid.store(top, b)
+	assert grid.predict(avc_p_partition(4, 3, 1, 1), false) == a
+	assert grid.predict(avc_p_partition(4, 3, 2, 0), false) == AvcMotion{
+		x: 1
+	}
+	assert grid.predict(avc_p_partition(4, 3, 2, 1), false) == c
+
+	// Right edge: C is outside the picture. D uses the upper MB's left half.
+	mut edge := avc_motion_grid(2, 2)
+	edge.store(avc_p_partition(1, 2, 2, 0), c)
+	edge.store(avc_p_partition(1, 2, 2, 1), b)
+	edge.store(avc_p_partition(3, 2, 2, 0), a)
+	assert edge.predict(avc_p_partition(3, 2, 2, 1), false) == c
+
+	// At the left edge B belongs to the earlier partition of this same MB.
+	// C points into the next MB, so it remains unavailable until decoded.
+	mut first := avc_motion_grid(2, 1)
+	first.store(avc_p_partition(0, 2, 1, 0), AvcMotion{ x: -7, y: 3 })
+	assert first.predict(avc_p_partition(0, 2, 1, 1), false) == AvcMotion{
+		x: -7
+		y: 3
+	}
+}
+
+fn test_avc_inter_skip_uses_the_adjacent_parts_of_split_neighbors() {
+	mut grid := avc_motion_grid(3, 2)
+	grid.store(avc_p_partition(1, 3, 1, 0), AvcMotion{})
+	grid.store(avc_p_partition(1, 3, 1, 1), AvcMotion{ x: 20, y: 4 })
+	grid.store(avc_p_partition(2, 3, 0, 0), AvcMotion{ x: 28, y: 32 })
+	grid.store(avc_p_partition(3, 3, 2, 0), AvcMotion{})
+	left := avc_p_partition(3, 3, 2, 1)
+	grid.store(left, AvcMotion{ x: 4, y: 24 })
+	current := avc_p_partition(4, 3, 0, 0)
+	assert grid.predict(current, true) == AvcMotion{
+		x: 20
+		y: 24
+	}
+	grid.store(left, AvcMotion{})
+	assert grid.predict(current, true) == AvcMotion{}
 }
 
 fn test_avc_inter_fractional_phases_match_reference() ! {
@@ -581,22 +663,41 @@ fn test_avc_inter_deblock_uses_the_same_edges_for_idc_two_or_inferred_zero() ! {
 
 fn test_avc_inter_boundary_strength_uses_luma_coefficients_and_motion_components() {
 	picture := AvcDeblockPicture{
-		luma_counts: [u8(0), 0, 1, 0]
-		vectors:     [AvcMotion{}, AvcMotion{
-			x: 3
-			y: -3
-		}, AvcMotion{
-			x: -4
-		}, AvcMotion{
-			y: -4
-		}]
+		luma_counts:  [u8(0), 0, 0, 0, 1]
+		motion_cells: [
+			AvcMotionCell{
+				ready: true
+			},
+			AvcMotionCell{
+				ready:  true
+				vector: AvcMotion{
+					x: 3
+					y: -3
+				}
+			},
+			AvcMotionCell{
+				ready:  true
+				vector: AvcMotion{
+					x: -4
+				}
+			},
+			AvcMotionCell{
+				ready:  true
+				vector: AvcMotion{
+					y: -4
+				}
+			},
+			AvcMotionCell{
+				ready: true
+			},
+		]
 	}
 	assert picture.strength(0, 0, 0, 1) == 0
 	assert picture.strength(0, 1, 0, 1) == 0
-	assert picture.strength(0, 2, 0, 1) == 1
-	assert picture.strength(0, 3, 0, 1) == 1
-	assert picture.strength(0, 3, 2, 1) == 2
-	assert picture.strength(0, 0, 1, 2) == 2
+	assert picture.strength(0, 0, 0, 2) == 1 // Internal edge between partitions.
+	assert picture.strength(0, 1, 0, 3) == 1
+	assert picture.strength(0, 1, 4, 3) == 2
+	assert picture.strength(0, 0, 1, 4) == 2
 }
 
 fn test_avc_inter_weak_filter_uses_strength_specific_limits() {
@@ -626,11 +727,13 @@ fn test_avc_inter_chroma_filter_uses_luma_segments_and_per_side_qps() {
 	mut luma_counts := []u8{len: 16}
 	luma_counts[1] = 1 // Adjacent to luma x=8 and rows 0–3.
 	filter.plane(mut chroma, AvcDeblockPicture{
-		width:       1
-		height:      1
-		qps:         [u8(51)]
-		luma_counts: luma_counts
-		vectors:     [AvcMotion{}]
+		width:        1
+		height:       1
+		qps:          [u8(51)]
+		luma_counts:  luma_counts
+		motion_cells: []AvcMotionCell{len: 16, init: AvcMotionCell{
+			ready: true
+		}}
 	}, 0)
 	for y in 0 .. 8 {
 		assert chroma.pixels[y * 8 + 3] == if y < 2 {
@@ -650,14 +753,88 @@ fn test_avc_inter_chroma_filter_uses_luma_segments_and_per_side_qps() {
 	mut unequal := avc_plane(2, 1, 8)
 	source := []u8{len: 128, init: if index % 16 < 8 { 100 } else { 110 }}
 	unequal.pixels = source.clone()
+	mut grid := avc_motion_grid(2, 1)
+	grid.store(avc_p_partition(0, 2, 0, 0), AvcMotion{})
+	grid.store(avc_p_partition(1, 2, 0, 0), AvcMotion{ x: 4 })
 	filter.plane(mut unequal, AvcDeblockPicture{
-		width:       2
-		height:      1
-		qps:         [u8(0), 51]
-		luma_counts: []u8{len: 32}
-		vectors:     [AvcMotion{}, AvcMotion{
-			x: 4
-		}]
+		width:        2
+		height:       1
+		qps:          [u8(0), 51]
+		luma_counts:  []u8{len: 32}
+		motion_cells: grid.cells
 	}, 0)
 	assert unequal.pixels == source
+}
+
+fn inter_partitions_fixture_dir() string {
+	configured := os.getenv('NICO_AVC_INTER_PARTITIONS_TESTDATA')
+	return if configured == '' {
+		os.join_path(os.dir(@FILE), 'testdata', 'avc_inter_partitions')
+	} else {
+		configured
+	}
+}
+
+fn test_avc_inter_partitions_filter_internal_edges_and_keep_the_filtered_reference() ! {
+	dir := inter_partitions_fixture_dir()
+	track, samples := inter_fixture_samples(os.join_path(dir, 'partitions.mp4'), 3, 1)!
+	off_track, off_samples := inter_fixture_samples(os.join_path(dir, 'control.mp4'),
+		3, 1)!
+	oracle := os.read_bytes(os.join_path(dir, 'partitions.yuv'))!
+	off_oracle := os.read_bytes(os.join_path(dir, 'control.yuv'))!
+	assert track.config == off_track.config
+	assert samples[0].data == off_samples[0].data
+	assert samples[2].data == off_samples[2].data
+	mut decoder := new_avc_decoder(track)!
+	mut off_decoder := new_avc_decoder(off_track)!
+	size := 32 * 16 * 3 / 2
+	assert oracle.len == 3 * size
+	assert off_oracle.len == 3 * size
+	for i, sample in samples {
+		if i == 1 {
+			// Preserve the declared length so the truncated slice reaches partition parsing.
+			for length in 5 .. sample.data.len {
+				mut short := sample.data[..length].clone()
+				binary.big_endian_put_u32(mut short, u32(length - 4))
+				if _ := decoder.decode(Sample{ ...sample, data: short }) {
+					assert false, 'accepted a truncated split picture'
+				}
+			}
+		}
+		actual := decoder.decode(sample)!
+		unfiltered := off_decoder.decode(off_samples[i])!
+		assert inter_pixels(actual) == oracle[i * size..(i + 1) * size]
+		assert inter_pixels(unfiltered) == off_oracle[i * size..(i + 1) * size]
+		if i > 0 {
+			assert count_inter_changes(actual.y, unfiltered.y) == 124
+			assert count_inter_changes(actual.cb, unfiltered.cb) == 23
+			assert count_inter_changes(actual.cr, unfiltered.cr) == 23
+			// Interior p0 samples at the horizontal and vertical partition boundaries.
+			assert unfiltered.y[7 * 32 + 5] == 47
+			assert actual.y[7 * 32 + 5] == 48
+			assert unfiltered.y[3 * 32 + 23] == 63
+			assert actual.y[3 * 32 + 23] == 62
+		}
+	}
+	assert oracle[size..2 * size] == oracle[2 * size..]
+	assert off_oracle[size..2 * size] == off_oracle[2 * size..]
+}
+
+fn test_avc_inter_matches_both_partition_modes_from_libx264() ! {
+	dir := inter_partitions_fixture_dir()
+	track, samples := inter_fixture_samples(os.join_path(dir, 'encoder.mp4'), 3, 1)!
+	oracle := os.read_bytes(os.join_path(dir, 'encoder.yuv'))!
+	mut decoder := new_avc_decoder(track)!
+	size := 64 * 32 * 3 / 2
+	assert oracle.len == 3 * size
+	first := decoder.decode(samples[0])!
+	second := decoder.decode(samples[1])!
+	third := decoder.decode(samples[2])!
+	assert inter_pixels(first) == oracle[..size]
+	assert inter_pixels(second) == oracle[size..2 * size]
+	assert inter_pixels(third) == oracle[2 * size..]
+	assert count_inter_changes(first.y, second.y) == 491
+	assert count_inter_changes(first.cb, second.cb) == 124
+	assert count_inter_changes(first.cr, second.cr) == 124
+	assert inter_pixels(third) == inter_pixels(second)
 }

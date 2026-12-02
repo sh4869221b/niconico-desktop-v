@@ -108,6 +108,61 @@ struct AvcMotion {
 	y int
 }
 
+struct AvcPartition {
+	x      int
+	y      int
+	width  int
+	height int
+}
+
+// Table 7-13 and 6.4.2.1: 16x8 is top then bottom; 8x16 is left then right.
+fn avc_p_partition(mb int, mb_width int, mb_type u32, part_index int) AvcPartition {
+	width := if mb_type == 2 { 8 } else { 16 }
+	height := if mb_type == 1 { 8 } else { 16 }
+	return AvcPartition{
+		x:      (mb % mb_width) * 16 + if width == 8 { part_index * width } else { 0 }
+		y:      (mb / mb_width) * 16 + if height == 8 { part_index * height } else { 0 }
+		width:  width
+		height: height
+	}
+}
+
+struct AvcMotionCell {
+	vector AvcMotion
+	ready  bool
+}
+
+struct AvcMotionGrid {
+	stride int // Luma 4x4 blocks.
+mut:
+	cells []AvcMotionCell
+}
+
+fn avc_motion_grid(mb_width int, mb_height int) AvcMotionGrid {
+	return AvcMotionGrid{
+		stride: mb_width * 4
+		cells:  []AvcMotionCell{len: mb_width * mb_height * 16}
+	}
+}
+
+fn (grid AvcMotionGrid) at(x int, y int) AvcMotionCell {
+	if x < 0 || x >= grid.stride || y < 0 || y >= grid.cells.len / grid.stride {
+		return AvcMotionCell{}
+	}
+	return grid.cells[y * grid.stride + x]
+}
+
+fn (mut grid AvcMotionGrid) store(part AvcPartition, vector AvcMotion) {
+	for y in part.y / 4 .. (part.y + part.height) / 4 {
+		for x in part.x / 4 .. (part.x + part.width) / 4 {
+			grid.cells[y * grid.stride + x] = AvcMotionCell{
+				vector: vector
+				ready:  true
+			}
+		}
+	}
+}
+
 fn avc_median(a int, b int, c int) int {
 	lo := if a < b { a } else { b }
 	hi := if a > b { a } else { b }
@@ -120,29 +175,43 @@ fn avc_median(a int, b int, c int) int {
 	}
 }
 
-// 8.4.1.1 and 8.4.1.3. All available neighbors have the same refIdx=0.
-// A is left, B is above and C is upper right, falling back to upper left.
-fn avc_motion_predict(vectors []AvcMotion, index int, width int, skipped bool) AvcMotion {
-	x := index % width
-	has_a := x > 0
-	has_b := index >= width
-	a := if has_a { vectors[index - 1] } else { AvcMotion{} }
-	b := if has_b { vectors[index - width] } else { AvcMotion{} }
-	if skipped && (!has_a || !has_b || a == AvcMotion{} || b == AvcMotion{}) {
+// 6.4.11.7, 8.4.1.1 and 8.4.1.3. Only available cells have refIdx=0.
+fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool) AvcMotion {
+	x := part.x / 4
+	y := part.y / 4
+	a := grid.at(x - 1, y)
+	b := grid.at(x, y - 1)
+	if skipped && (!a.ready || !b.ready || a.vector == AvcMotion{} || b.vector == AvcMotion{}) {
 		return AvcMotion{}
 	}
-	if !has_b {
-		// If A is alone its vector is used. If none exist it is zero.
-		return a
+	mut c := grid.at(x + part.width / 4, y - 1)
+	if !c.ready {
+		c = grid.at(x - 1, y - 1)
 	}
-	has_c := x + 1 < width || has_a
-	if !has_a && !has_c {
-		return b
+
+	preferred := if part.height == 8 { // 16x8: B for the top, A for the bottom.
+		if part.y % 16 == 0 { b } else { a }
+	} else if part.width == 8 { // 8x16: A for the left, C (or D) for the right.
+		if part.x % 16 == 0 { a } else { c }
+	} else {
+		AvcMotionCell{}
 	}
-	c := if x + 1 < width { vectors[index - width + 1] } else { vectors[index - width - 1] }
+	if preferred.ready {
+		return preferred.vector
+	}
+	if int(a.ready) + int(b.ready) + int(c.ready) == 1 {
+		if a.ready {
+			return a.vector
+		}
+		if b.ready {
+			return b.vector
+		}
+		return c.vector
+	}
+	// An unavailable candidate contributes a zero vector to the median.
 	return AvcMotion{
-		x: avc_median(a.x, b.x, c.x)
-		y: avc_median(a.y, b.y, c.y)
+		x: avc_median(a.vector.x, b.vector.x, c.vector.x)
+		y: avc_median(a.vector.y, b.vector.y, c.vector.y)
 	}
 }
 
@@ -159,26 +228,12 @@ fn avc_motion_explicit(mut r Bits, predictor AvcMotion) !AvcMotion {
 	}
 }
 
-fn avc_copy_block(mut dst []u8, src []u8, dst_x int, dst_y int, src_x int, src_y int,
-	stride int, edge int) {
-	for row in 0 .. edge {
-		d := (dst_y + row) * stride + dst_x
-		s := (src_y + row) * stride + src_x
-		for col in 0 .. edge {
-			dst[d + col] = src[s + col]
-		}
-	}
-}
-
-fn avc_predict_block(reference VideoFrame, index int, motion AvcMotion, policy AvcMotionPolicy,
+fn avc_predict_partition(reference VideoFrame, part AvcPartition, motion AvcMotion, policy AvcMotionPolicy,
 	mut y []u8, mut cb []u8, mut cr []u8) ! {
 	if motion.x < -policy.max_x || motion.x >= policy.max_x || motion.y < -policy.max_y
 		|| motion.y >= policy.max_y {
 		return error('AVC motion vector exceeds level or VUI limits')
 	}
-	mb_width := reference.width / 16
-	dx := (index % mb_width) * 16
-	dy := (index / mb_width) * 16
 	width := reference.width / 2
 	height := reference.height / 2
 	luma := AvcReferencePlane{
@@ -196,9 +251,15 @@ fn avc_predict_block(reference VideoFrame, index int, motion AvcMotion, policy A
 		width:   width
 		height:  height
 	}
-	avc_predict_plane(luma, dx, dy, motion, 16, false, policy.allow_edges, mut y)!
-	avc_predict_plane(blue, dx / 2, dy / 2, motion, 8, true, policy.allow_edges, mut cb)!
-	avc_predict_plane(red, dx / 2, dy / 2, motion, 8, true, policy.allow_edges, mut cr)!
+	chroma := AvcPartition{
+		x:      part.x / 2
+		y:      part.y / 2
+		width:  part.width / 2
+		height: part.height / 2
+	}
+	avc_predict_plane(luma, part, motion, false, policy.allow_edges, mut y)!
+	avc_predict_plane(blue, chroma, motion, true, policy.allow_edges, mut cb)!
+	avc_predict_plane(red, chroma, motion, true, policy.allow_edges, mut cr)!
 }
 
 fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !VideoFrame {
@@ -219,7 +280,7 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
 	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
 	blocks := sps.mb_width * sps.mb_height
-	mut vectors := []AvcMotion{len: blocks}
+	mut motion_grid := avc_motion_grid(sps.mb_width, sps.mb_height)
 	mut filter_qps := []u8{len: if deblock.enabled { blocks } else { 0 }}
 	mut pos := 0
 	for pos < blocks {
@@ -228,10 +289,11 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 			return error('AVC P skip run exceeds picture')
 		}
 		for _ in 0 .. int(skip) {
-			motion := avc_motion_predict(vectors, pos, sps.mb_width, true)
-			avc_predict_block(previous, pos, motion, sps.motion, mut y.pixels, mut cb.pixels, mut
-				cr.pixels)!
-			vectors[pos] = motion
+			part := avc_p_partition(pos, sps.mb_width, 0, 0)
+			motion := motion_grid.predict(part, true)
+			avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
+				cb.pixels, mut cr.pixels)!
+			motion_grid.store(part, motion)
 			if deblock.enabled {
 				filter_qps[pos] = u8(qp)
 			}
@@ -240,16 +302,21 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		if pos == blocks {
 			break
 		}
-		if r.ue()! != 0 {
-			return error('only AVC P_Skip and P_L0_16x16 macroblocks are supported')
+		mb_type := r.ue()!
+		if mb_type > 2 {
+			return error('unsupported AVC P macroblock type')
 		}
-		predictor := avc_motion_predict(vectors, pos, sps.mb_width, false)
-		motion := avc_motion_explicit(mut r, predictor)!
-		avc_predict_block(previous, pos, motion, sps.motion, mut y.pixels, mut cb.pixels, mut
-			cr.pixels)!
+		partitions := if mb_type == 0 { 1 } else { 2 }
+		for index in 0 .. partitions {
+			part := avc_p_partition(pos, sps.mb_width, mb_type, index)
+			predictor := motion_grid.predict(part, false)
+			motion := avc_motion_explicit(mut r, predictor)!
+			avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
+				cb.pixels, mut cr.pixels)!
+			motion_grid.store(part, motion)
+		}
 		qp = avc_inter_residual(mut r, pos % sps.mb_width, pos / sps.mb_width, qp, pps.chroma_qp_offset, mut
 			y, mut cb, mut cr)!
-		vectors[pos] = motion
 		if deblock.enabled {
 			filter_qps[pos] = u8(qp)
 		}
@@ -259,11 +326,11 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 	// Return the filtered reconstruction for both output and the next reference.
 	if deblock.enabled {
 		picture := AvcDeblockPicture{
-			width:       sps.mb_width
-			height:      sps.mb_height
-			qps:         filter_qps
-			luma_counts: y.counts
-			vectors:     vectors
+			width:        sps.mb_width
+			height:       sps.mb_height
+			qps:          filter_qps
+			luma_counts:  y.counts
+			motion_cells: motion_grid.cells
 		}
 		deblock.plane(mut y, picture, 0)
 		deblock.plane(mut cb, picture, pps.chroma_qp_offset)
