@@ -31,6 +31,8 @@ Codex Cloud の Debian 13 Linux x86-64、GCC `14.2.0`（Debian `14.2.0-19`）で
 
 `-d media_reference` のメディア試験は V 0.5.1 で7ファイルすべて成功しました。V 0.5.2 は6ファイル成功し、`avc_intra_test.v` は GCC の `request for member 'ret_arr' in something not a structure or union` でコンパイルに失敗しました。修正前の基点でも同じ C 生成エラーを確認しました。
 
+後続の検証では固定長配列のテスト記述を調整し、両バージョンで全7ファイルが成功しました。[固定長配列の修正とサンプルコピーのメモリ計測](validation-0.5.2.md)
+
 ## 再現コマンド
 
 単独の再現は、ファイルを1つ保存すれば実行できます。終了コード `1` はバイトの不一致、`2` は GC が無効な場合です。
