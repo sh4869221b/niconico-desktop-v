@@ -181,7 +181,7 @@ fn test_cabac_intra8_360p_pan_matches_ffmpeg_after_truncated_p() ! {
 		assert out.pts == sample.pts && out.timescale == sample.timescale
 		avc_i8_check_picture(out, visible, index, 360)
 		ref := decoder.reference or { return error('missing coded Intra_8x8 reference') }
-		avc_i8_check_picture(ref.frame, coded, index, 368)
+		avc_i8_check_picture(ref.frames[0], coded, index, 368)
 	}
 	assert visible[..345600] != visible[345600..]
 }

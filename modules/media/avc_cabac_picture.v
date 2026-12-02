@@ -128,14 +128,13 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	slice := avc_p_header(mut header, sps, pps, reference.next_frame)!
 	poc := slice.poc.derive(sps.poc_bits, reference.poc, false)!
 	deblock := slice.deblock
-	mut refs := [reference.frame, VideoFrame{}]!
-	if slice.active_refs == 2 {
-		refs[1] = reference.older or { return error('AVC P active reference list is incomplete') }
+	if slice.active_refs > reference.count {
+		return error('AVC P active reference list is incomplete')
 	}
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
 	for index in 0 .. slice.active_refs {
-		previous := refs[index]
+		previous := reference.frames[index]
 		if previous.width != width || previous.height != height || previous.y.len != width * height
 			|| previous.cb.len != width * height / 4 || previous.cr.len != width * height / 4 {
 			return error('invalid stored AVC reference plane geometry')
@@ -197,8 +196,8 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 					x: predictor.x + mvd.x
 					y: predictor.y + mvd.y
 				}
-				avc_predict_partition(refs[ref_idx], part, motion, sps.motion, mut y.pixels, mut
-					cb.pixels, mut cr.pixels)!
+				avc_predict_partition(reference.frames[ref_idx], part, motion, sps.motion, mut
+					y.pixels, mut cb.pixels, mut cr.pixels)!
 				slice.weights.entries[ref_idx].apply(part, mut y, mut cb, mut cr)
 				motion_grid.store_cell(part, AvcMotionCell{
 					vector:  motion

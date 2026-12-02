@@ -14,8 +14,7 @@ struct AvcPredWeights {
 
 struct AvcPredWeightTable {
 mut:
-	entries [max_avc_cabac_references]AvcPredWeights = [AvcPredWeights{},
-	AvcPredWeights{}]!
+	entries [max_avc_cabac_references]AvcPredWeights = [max_avc_cabac_references]AvcPredWeights{init: AvcPredWeights{}}
 }
 
 // H.264 7.3.3.2 and 7.4.3.2: 4:2:0, one weight entry per active list-0 slot.

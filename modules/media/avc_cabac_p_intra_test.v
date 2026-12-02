@@ -109,7 +109,7 @@ fn test_cabac_p_intra_ordinary_360p_matches_ffmpeg() ! {
 		current := visible[index * size..(index + 1) * size]
 		avc_p_intra_compare(out, current, 360)
 		reference := decoder.reference or { return error('missing mixed P reference') }
-		avc_p_intra_compare(reference.frame, coded[index * coded_size..(index + 1) * coded_size],
+		avc_p_intra_compare(reference.frames[0], coded[index * coded_size..(index + 1) * coded_size],
 			368)
 		if index != 0 {
 			assert avc_p_intra_pixel_changes(current, visible[(index - 1) * size..index * size]) == changes[index - 1]
@@ -165,7 +165,7 @@ fn avc_expect_tail_picture(mut decoder AvcDecoder, sample Sample, visible []u8, 
 	assert out.pts == sample.pts && out.timescale == sample.timescale
 	avc_p_intra_compare(out, visible, 360)
 	reference := decoder.reference or { return error('missing CABAC reference') }
-	avc_p_intra_compare(reference.frame, coded, 368)
+	avc_p_intra_compare(reference.frames[0], coded, 368)
 }
 
 fn test_cabac_tail_native_frame_index_pair_and_corruption() ! {

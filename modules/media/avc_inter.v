@@ -1,5 +1,11 @@
 module media
 
+const max_avc_cabac_mb_width = 40
+const max_avc_cabac_mb_height = 23
+const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_height
+// Four full 4:2:0 references at the High picture limit retain at most 1,413,120 samples.
+const max_avc_cabac_references = 4
+
 // AvcDecoder decodes a single AVC track in decode order. Each successful access
 // unit advances its short-term reference window. Return frames have independent planes.
 pub struct AvcDecoder {
@@ -12,8 +18,8 @@ mut:
 }
 
 struct AvcReference {
-	frame      VideoFrame
-	older      ?VideoFrame
+	frames     [max_avc_cabac_references]VideoFrame // The first count entries are valid, newest first.
+	count      int
 	next_frame u32
 	poc        AvcPoc0
 }
@@ -23,13 +29,8 @@ struct AvcDecodedPicture {
 	poc   AvcPoc0
 }
 
-const max_avc_cabac_mb_width = 40
-const max_avc_cabac_mb_height = 23
-const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_height
-const max_avc_cabac_references = 2
-
 // new_avc_decoder opens the bounded Baseline I/P or up-to-40x23-macroblock High
-// CABAC I4/I8/I16/I_PCM/P subset. High admits two short-term references; Baseline
+// CABAC I4/I8/I16/I_PCM/P subset. High admits four short-term references; Baseline
 // admits one. Both use POC type 0 or 2.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	if track.codec != .avc || track.id == 0 || track.timescale == 0 {
@@ -69,7 +70,8 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	check_sample(decoder.track, sample, .avc)!
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut number := u32(0)
-	mut older := ?VideoFrame(none)
+	mut retained := [max_avc_cabac_references]VideoFrame{}
+	mut count := 1
 	picture := match nal[0] & 0x1f {
 		5 {
 			if decoder.pps.cabac {
@@ -84,10 +86,14 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 			}
 
 			number = reference.next_frame
-			if decoder.sps.max_refs == 2 {
-				// Consecutive short-term frame_nums preserve descending PicNum
-				// order across wrap; the former newest remains the second entry.
-				older = reference.frame
+			// Consecutive short-term frame_nums preserve descending PicNum even
+			// across wrap. Retain only as many older pictures as fit after insertion.
+			count = reference.count + 1
+			if count > int(decoder.sps.max_refs) {
+				count = int(decoder.sps.max_refs)
+			}
+			for slot in 1 .. count {
+				retained[slot] = reference.frames[slot - 1]
 			}
 			if decoder.pps.cabac {
 				avc_cabac_p_picture(nal, sample, decoder.sps, decoder.pps, reference)!
@@ -114,9 +120,10 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 		frame.cropped(decoder.sps.crop)
 	}
 	// Commit the pixels, frame number and POC together after validating the full slice.
+	retained[0] = reference_frame
 	decoder.reference = AvcReference{
-		frame:      reference_frame
-		older:      older
+		frames:     retained
+		count:      count
 		next_frame: (number + 1) % (u32(1) << decoder.sps.frame_bits)
 		poc:        picture.poc
 	}
@@ -388,7 +395,7 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 	mut qp := slice.qp
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
-	previous := reference.frame
+	previous := reference.frames[0]
 	if previous.width != width || previous.height != height || previous.y.len != width * height
 		|| previous.cb.len != width * height / 4 || previous.cr.len != width * height / 4 {
 		return error('invalid stored AVC reference plane geometry')

@@ -8,10 +8,10 @@ fn test_avc_multiref_reference_context_and_second_entry_defaults() ! {
 	// Offset 509 at QP 40 follows the upper sub-interval for both bins,
 	// giving unary 11. Slot 2 would require more than the supported two entries.
 	mut a := avc_cabac_start(Bits{ data: [u8(0xfe), 0xff, 0xff] }, 8)!
-	if _ := models.ref_index(mut a, 0, 0) {
+	if _ := models.ref_index(mut a, 0, 0, 2) {
 		assert false, 'accepted an out-of-range CABAC reference index'
 	} else {
-		assert err.msg() == 'High AVC CABAC reference index exceeds the two active references'
+		assert err.msg() == 'High AVC CABAC reference index exceeds the active reference list'
 	}
 	// Luma denominator 1, chroma denominator 0, defaults for slot 0,
 	// explicit luma weight 3 / offset -7 only for slot 1.
@@ -23,6 +23,45 @@ fn test_avc_multiref_reference_context_and_second_entry_defaults() ! {
 	assert table.entries[1].y == AvcPredWeight{1, 3, -7}
 	assert table.entries[0].cb == table.entries[1].cr
 	assert r.pos == 20
+}
+
+fn test_avc_fourref_rejects_unterminated_index_at_the_fourth_bin() ! {
+	mut models := avc_cabac_p_models(40)
+	mut a := avc_cabac_start(Bits{ data: [u8(0xfe), 0xff, 0xff] }, 8)!
+	if _ := models.ref_index(mut a, 0, 0, 4) {
+		assert false, 'accepted a fifth CABAC reference index'
+	} else {
+		assert err.msg() == 'High AVC CABAC reference index exceeds the active reference list'
+	}
+	assert a.bins_left == 4
+}
+
+fn test_avc_fourref_reads_four_weight_entries_and_checks_vui_budget() ! {
+	// Shared denominators 1/0, identity for slots 0–2, luma weight 3/offset -7 for slot 3.
+	mut weight_bits := Bits{
+		data: [u8(0x50), 0x26, 0x1e]
+	}
+	weights := avc_pred_weight_table(mut weight_bits, 4)!
+	for slot in 0 .. 3 {
+		assert weights.entries[slot].y == AvcPredWeight{1, 2, 0}
+	}
+	assert weights.entries[3].y == AvcPredWeight{1, 3, -7}
+	assert weight_bits.pos == 24
+
+	// VUI with bitstream restriction and max_dec_frame_buffering equal to 3 or 4.
+	mut undersized := Bits{
+		data: [u8(0x00), 0xfe, 0x40]
+	}
+	if _ := avc_vui(mut undersized, 4) {
+		assert false, 'accepted VUI buffering smaller than the SPS reference count'
+	} else {
+		assert err.msg() == 'invalid AVC VUI buffering restriction'
+	}
+	mut sufficient := Bits{
+		data: [u8(0x00), 0xfe, 0x50]
+	}
+	avc_vui(mut sufficient, 4)!
+	assert sufficient.pos == 20
 }
 
 fn test_avc_multiref_predicts_matching_partition_and_skip() {
@@ -79,7 +118,7 @@ fn test_avc_multiref_filter_with_equal_vectors_uses_picture_identity() {
 
 struct AvcMultirefSyntax {
 	skips   int
-	parents [2]int
+	parents [max_avc_cabac_references]int
 	shapes  [4]int
 	mixed   int
 }
@@ -94,7 +133,7 @@ fn avc_multiref_syntax(decoder AvcDecoder, sample Sample, frame_num u32) !AvcMul
 	mut states := []AvcCabacPState{len: 920}
 	mut previous_delta := 0
 	mut skips := 0
-	mut parents := [2]int{}
+	mut parents := [max_avc_cabac_references]int{}
 	mut shapes := [4]int{}
 	mut mixed := 0
 	for pos in 0 .. 920 {
@@ -108,11 +147,11 @@ fn avc_multiref_syntax(decoder AvcDecoder, sample Sample, frame_num u32) !AvcMul
 			skips++
 		} else {
 			shapes[mb.mb_type]++
-			mut selected := [false, false]!
+			mut selected := u32(0)
 			mut region_refs := [4]u8{}
 			for part in mb.parts[..mb.part_count] {
 				geometry := part.geometry
-				selected[part.ref_idx] = true
+				selected |= u32(1) << part.ref_idx
 				if mb.mb_type != 3 {
 					parents[part.ref_idx]++
 				} else {
@@ -124,7 +163,7 @@ fn avc_multiref_syntax(decoder AvcDecoder, sample Sample, frame_num u32) !AvcMul
 					assert region_refs[region] == part.ref_idx
 				}
 			}
-			mixed += int(selected[0] && selected[1])
+			mixed += int(selected & (selected - 1) != 0)
 		}
 		states[pos] = mb.state()
 		previous_delta = mb.qp_delta
@@ -233,9 +272,9 @@ fn test_avc_cabac_multiref_native_360p() ! {
 			if i == 2 && !weighted {
 				syntax := avc_multiref_syntax(decoder, sample, 2)!
 				if name == 'wrap' {
-					assert syntax.skips == 786 && syntax.parents == [0, 134]!
+					assert syntax.skips == 786 && syntax.parents == [0, 134, 0, 0]!
 				} else {
-					assert syntax.skips == 642 && syntax.parents == [433, 433]!
+					assert syntax.skips == 642 && syntax.parents == [433, 433, 0, 0]!
 					assert syntax.shapes == [6, 85, 29, 158]! && syntax.mixed == 271
 				}
 			}
@@ -247,9 +286,11 @@ fn test_avc_cabac_multiref_native_360p() ! {
 				// Prove slot 1 supplies pixels, including after the IDR was evicted.
 				prior := decoder.reference or { return error('missing test reference') }
 				mut control := decoder
+				mut altered := prior.frames
+				altered[1] = prior.frames[0]
 				control.reference = AvcReference{
 					...prior
-					older: prior.frame
+					frames: altered
 				}
 				wrong := control.decode(sample)!
 				assert wrong.y != visible[i * size..i * size + 230400]
@@ -258,13 +299,14 @@ fn test_avc_cabac_multiref_native_360p() ! {
 			assert out.pts == sample.pts && out.timescale == sample.timescale
 			avc_multiref_compare(out, visible[i * size..(i + 1) * size], 360)
 			ref := decoder.reference or { return error('missing reconstructed reference') }
-			avc_multiref_compare(ref.frame, coded[i * full_size..(i + 1) * full_size],
+			avc_multiref_compare(ref.frames[0], coded[i * full_size..(i + 1) * full_size],
 				368)
 			assert ref.next_frame == u32((i + 1) % 16)
 			if i == 0 {
-				assert ref.older == none
+				assert ref.count == 1
 			} else {
-				older := ref.older or { return error('missing older reconstructed reference') }
+				assert ref.count == 2
+				older := ref.frames[1]
 				assert older.pts == samples[i - 1].pts
 				avc_multiref_compare(older, coded[(i - 1) * full_size..i * full_size],
 					368)
@@ -276,7 +318,110 @@ fn test_avc_cabac_multiref_native_360p() ! {
 		avc_multiref_reject(mut decoder, Sample{ ...samples[0], data: bad_idr }, 'invalid AVC CABAC trailing zero words')!
 		decoder.decode(samples[0])!
 		ref := decoder.reference or { return error('missing reference after IDR seek') }
-		assert ref.older == none && ref.next_frame == 1
+		assert ref.count == 1 && ref.next_frame == 1
 		avc_multiref_compare(decoder.decode(samples[1])!, visible[size..2 * size], 360)
 	}
+}
+
+fn test_avc_cabac_fourref_native_wrap_and_budget() ! {
+	dir := os.getenv('NICO_AVC_CABAC_FOURREF_TESTDATA')
+	if dir == '' {
+		return
+	}
+	budget_track, _ := avc_multiref_load(dir, 'five_slots', 1)!
+	_, sps, _ := avc_config(budget_track.config, true)!
+	assert sps.max_refs == 5
+	if _ := new_avc_decoder(budget_track) {
+		assert false, 'accepted a fifth DPB slot'
+	} else {
+		assert err.msg() == 'AVC sequence exceeds the supported short-term reference budget'
+	}
+
+	track, samples := avc_multiref_load(dir, 'fourref_wrap', 18)!
+	mut decoder := new_avc_decoder(track)!
+	assert decoder.sps.max_refs == 4 && decoder.sps.frame_bits == 4 && decoder.sps.poc_bits == 0
+	assert decoder.pps.l0_default == 3 && !decoder.pps.weighted_pred
+	visible := os.read_bytes(os.join_path(dir, 'fourref_wrap.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, 'fourref_wrap_coded.yuv'))!
+	size, full_size := 345600, 353280
+	assert visible.len == 18 * size && coded.len == 18 * full_size
+	for i, sample in samples {
+		expected := visible[i * size..(i + 1) * size]
+		if i > 0 {
+			nal := avc_sample_nal(sample, decoder.length_size)!
+			mut header := avc_cabac_vcl_reader(nal)!
+			slice := avc_p_header(mut header, decoder.sps, decoder.pps, u32(i % 16))!
+			assert slice.deblock.enabled && slice.active_refs == if i < 4 {
+				i
+			} else {
+				4
+			}
+		}
+		if i == 1 {
+			// Correct frame_num and default list syntax, but only the IDR exists.
+			missing := [u8(0), 0, 0, 3, 0x41, 0xe2, 0x3e]
+			avc_multiref_reject(mut decoder, Sample{ ...sample, data: missing }, 'AVC P active reference list is incomplete')!
+		}
+		if i == 4 {
+			// frame_num=4 and num_ref_idx_l0_active_minus1=4.
+			too_many := [u8(0), 0, 0, 3, 0x41, 0xe9, 0x28]
+			avc_multiref_reject(mut decoder, Sample{ ...sample, data: too_many }, 'AVC P active reference count exceeds the sequence budget')!
+			mut bad := sample.data.clone()
+			bad << u8(0x80)
+			binary.big_endian_put_u32(mut bad, u32(bad.len - 4))
+			avc_multiref_reject(mut decoder, Sample{ ...sample, data: bad }, 'invalid AVC CABAC trailing zero words')!
+			prior := decoder.reference or { return error('missing four reference pictures') }
+			for slot in [2, 3] {
+				mut control := decoder
+				mut altered := prior.frames
+				altered[slot] = prior.frames[0]
+				control.reference = AvcReference{
+					...prior
+					frames: altered
+				}
+				wrong := control.decode(sample)!
+				assert wrong.y != expected[..230400]
+			}
+			syntax := avc_multiref_syntax(decoder, sample, 4)!
+			assert syntax.skips == 230 && syntax.parents == [0, 230, 230, 230]!
+			assert syntax.shapes == [690, 0, 0, 0]!
+		}
+		if i == 5 {
+			prior := decoder.reference or { return error('missing four references after eviction') }
+			assert prior.frames[3].pts == samples[1].pts
+			syntax := avc_multiref_syntax(decoder, sample, 5)!
+			assert syntax.skips == 229 && syntax.parents == [0, 0, 0, 691]!
+		}
+		if i >= 6 {
+			syntax := avc_multiref_syntax(decoder, sample, u32(i % 16))!
+			assert syntax.skips == 920
+		}
+		out := decoder.decode(sample)!
+		assert out.pts == sample.pts && out.timescale == sample.timescale
+		avc_multiref_compare(out, expected, 360)
+		ref := decoder.reference or { return error('missing four-reference DPB after decode') }
+		assert ref.count == if i < 3 {
+			i + 1
+		} else {
+			4
+		}
+		assert ref.next_frame == u32((i + 1) % 16)
+		for slot in 0 .. ref.count {
+			frame := i - slot
+			assert ref.frames[slot].pts == samples[frame].pts
+			avc_multiref_compare(ref.frames[slot], coded[frame * full_size..(frame + 1) * full_size],
+				368)
+		}
+	}
+	mut bad_idr := samples[0].data.clone()
+	bad_idr << u8(0x80)
+	binary.big_endian_put_u32(mut bad_idr, u32(bad_idr.len - 4))
+	avc_multiref_reject(mut decoder, Sample{ ...samples[0], data: bad_idr }, 'invalid AVC CABAC trailing zero words')!
+	decoder.decode(samples[0])!
+	ref := decoder.reference or { return error('missing IDR after seek') }
+	assert ref.count == 1 && ref.next_frame == 1
+	for slot in 1 .. max_avc_cabac_references {
+		assert ref.frames[slot].y.len == 0
+	}
+	avc_multiref_compare(decoder.decode(samples[1])!, visible[size..2 * size], 360)
 }

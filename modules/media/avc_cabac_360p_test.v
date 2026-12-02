@@ -77,7 +77,8 @@ fn avc_360p_samples(dir string) !(Track, []Sample) {
 	init := parse_init(data[..moofs[0].start])!
 	samples := demux_fragment(init, data[moofs[0].start..])!
 	assert samples.len == avc_360p_frames
-	return init.tracks[0], samples
+	// The backing MP4 buffer belongs to this helper. Keep each test payload alive.
+	return init.tracks[0], samples.map(Sample{ ...it, data: it.data.clone() })
 }
 
 fn avc_360p_check_planes(frame VideoFrame, expected []u8, width int, height int) {
@@ -122,21 +123,23 @@ fn test_cabac_native_360p_matches_visible_and_coded_ffmpeg_reference() ! {
 		avc_360p_check_planes(frame, visible[index * size..(index + 1) * size], avc_360p_width,
 			avc_360p_height)
 		stored := decoder.reference or { return error('missing reference after valid picture') }
-		avc_360p_check_planes(stored.frame, coded[index * coded_size..(index + 1) * coded_size],
+		avc_360p_check_planes(stored.frames[0], coded[index * coded_size..(index + 1) * coded_size],
 			avc_360p_width, avc_360p_coded_height)
 		if index == 0 {
 			// P1's downward motion uses coded rows below the displayed IDR.
-			mut changed_y := stored.frame.y.clone()
+			mut changed_y := stored.frames[0].y.clone()
 			for pos in avc_360p_width * avc_360p_height .. changed_y.len {
 				changed_y[pos] = 0
 			}
 			mut control := decoder
+			mut altered := stored.frames
+			altered[0] = VideoFrame{
+				...stored.frames[0]
+				y: changed_y
+			}
 			control.reference = AvcReference{
 				...stored
-				frame: VideoFrame{
-					...stored.frame
-					y: changed_y
-				}
+				frames: altered
 			}
 			changed := control.decode(samples[1])!
 			assert changed.y != visible[size..size + avc_360p_width * avc_360p_height]

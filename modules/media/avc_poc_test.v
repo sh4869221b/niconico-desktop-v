@@ -118,7 +118,7 @@ fn test_avc_poc0_baseline_wrap_and_idr_seek() ! {
 		assert out.pts == sample.pts && out.timescale == sample.timescale
 		avc_poc_test_compare(out, current, 16, 16)
 		reference := decoder.reference or { return error('missing Baseline POC reference') }
-		avc_poc_test_compare(reference.frame, current, 16, 16)
+		avc_poc_test_compare(reference.frames[0], current, 16, 16)
 		top := tops[i]
 		assert reference.poc == AvcPoc0{u32(top % 16), top - top % 16, top, bottoms[i]}
 		assert reference.next_frame == u32(if i < 18 {
@@ -165,7 +165,7 @@ fn test_avc_poc0_high_weighted_and_native_tail_gate() ! {
 			assert out.pts == sample.pts && out.timescale == sample.timescale
 			avc_poc_test_compare(out, visible[i * size..(i + 1) * size], 640, 360)
 			reference := decoder.reference or { return error('missing High CABAC POC reference') }
-			avc_poc_test_compare(reference.frame, coded[i * full_size..(i + 1) * full_size],
+			avc_poc_test_compare(reference.frames[0], coded[i * full_size..(i + 1) * full_size],
 				640, 368)
 			assert reference.poc == AvcPoc0{u32(tops[i]), 0, tops[i], bottoms[i]}
 		}

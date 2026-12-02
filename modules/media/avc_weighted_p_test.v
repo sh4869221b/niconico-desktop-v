@@ -131,7 +131,7 @@ fn avc_weighted_test_picture(mut decoder AvcDecoder, sample Sample, visible []u8
 	assert out.pts == sample.pts && out.timescale == sample.timescale
 	avc_weighted_test_compare(out, visible, 360)
 	reference := decoder.reference or { return error('missing reconstructed reference') }
-	avc_weighted_test_compare(reference.frame, coded, 368)
+	avc_weighted_test_compare(reference.frames[0], coded, 368)
 }
 
 fn avc_weighted_test_syntax(decoder AvcDecoder, sample Sample, frame u32, expected_qp int,
@@ -247,12 +247,15 @@ fn test_avc_weighted_p_keeps_strict_tail_and_default_stream_gates() ! {
 	}
 	default_mp4 := os.read_bytes(os.join_path(dir, 'default_x264.mp4'))!
 	first_moof := boxes(default_mp4, 0, default_mp4.len)!.filter(it.kind == 'moof')[0].start
-	default_track := parse_init(default_mp4[..first_moof])!.tracks[0]
-	_, sps, pps := avc_config(default_track.config, true)!
-	assert sps.poc_bits > 0 && sps.max_refs > 1 && pps.weighted_pred
-	if _ := new_avc_decoder(default_track) {
-		assert false, 'accepted default x264 multiref/POC0 stream'
+	init := parse_init(default_mp4[..first_moof])!
+	mut default_decoder := new_avc_decoder(init.tracks[0])!
+	assert default_decoder.sps.poc_bits > 0 && default_decoder.sps.max_refs == 4
+	assert default_decoder.pps.l0_default == 2 && default_decoder.pps.weighted_pred
+	default_samples := demux_fragment(init, default_mp4[first_moof..])!
+	if _ := default_decoder.decode(default_samples[0]) {
+		assert false, 'accepted the default x264 sample with an extra NAL'
 	} else {
-		assert err.msg() == 'AVC sequence exceeds the supported short-term reference budget'
+		assert err.msg() == 'expected one complete AVC slice NAL'
 	}
+	assert default_decoder.reference == none
 }

@@ -115,12 +115,14 @@ fn test_avc_inter_preserves_history_after_errors_and_resets_on_idr() ! {
 	assert decoded == expected
 
 	stored := decoder.reference or { return error('missing stored reference after P picture') }
+	mut damaged := stored.frames
+	damaged[0] = VideoFrame{
+		...stored.frames[0]
+		cb: []u8{}
+	}
 	decoder.reference = AvcReference{
 		...stored
-		frame: VideoFrame{
-			...stored.frame
-			cb: []u8{}
-		}
+		frames: damaged
 	}
 	rbsp := '11100110001010' + '0001101' // P frame 3, all 12 MBs skipped.
 	expect_inter_error(mut decoder, inter_sample(samples[2], 0x41, rbsp), 'invalid stored AVC reference plane geometry')
