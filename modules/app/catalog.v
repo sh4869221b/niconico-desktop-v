@@ -19,7 +19,7 @@ fn demo_catalog() []Video {
 		Video{
 			id:          'demo-001'
 			title:       '夜明けのピアノ'
-			description: '静かな朝をイメージした短い演奏。'
+			description: 'I_PCM 静止画と AAC 無音の合成テスト。'
 			tags:        ['音楽', 'ピアノ']
 		},
 		Video{
@@ -39,6 +39,18 @@ fn demo_catalog() []Video {
 			title:       '雨の日の音楽室'
 			description: '雨音とピアノを組み合わせた短い演奏。'
 			tags:        ['音楽', '環境音']
+		},
+		Video{
+			id:          'demo-005'
+			title:       '合成 A/V デモ（48 kHz）'
+			description: '動く図形と合成音を約3秒再生する fMP4 HLS 素材。'
+			tags:        ['合成動画', 'HLS']
+		},
+		Video{
+			id:          'demo-006'
+			title:       '合成 A/V デモ（44.1 kHz）'
+			description: '同じ動画を 44.1 kHz の合成音で再生します。'
+			tags:        ['合成動画', 'HLS']
 		},
 	]
 }

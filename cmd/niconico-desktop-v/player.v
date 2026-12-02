@@ -4,6 +4,7 @@ import gg
 import json
 import media
 import os
+import time
 import ui
 
 struct PlayerController {
@@ -67,11 +68,27 @@ fn (mut controller PlayerController) close() {
 	controller.child = unsafe { nil }
 }
 
+struct DecodeReady {
+	generation u64
+	clip       ?DemoClip
+}
+
 @[heap]
 struct PlayerView {
 	updates chan PlayerSelection
+	decoded chan DecodeReady = chan DecodeReady{cap: 1}
 mut:
-	frame media.VideoFrame
+	frame        media.VideoFrame
+	pending      ?DemoRate
+	generation   u64
+	decoding     bool
+	clip         ?DemoClip
+	clock        time.StopWatch
+	picture      int = -1
+	display_time i64 = -1
+	image        int
+	audio        DemoAudio
+	audio_status string
 }
 
 fn read_selections(updates chan PlayerSelection) {
@@ -95,7 +112,7 @@ fn read_selections(updates chan PlayerSelection) {
 }
 
 fn run_player(font_path string) {
-	view := &PlayerView{
+	mut view := &PlayerView{
 		updates: chan PlayerSelection{cap: 8}
 	}
 	mut window := ui.window(
@@ -106,7 +123,9 @@ fn run_player(font_path string) {
 		min_height:       340
 		font_path:        font_path
 		enable_dragndrop: false
+		on_init:          view.init
 		on_draw:          view.draw
+		on_quit_request:  view.close_audio
 		layout:           ui.column(
 			margin_:  20
 			spacing:  6
@@ -122,36 +141,145 @@ fn run_player(font_path string) {
 	window.ui.gg.ui_mode = false
 	spawn read_selections(view.updates)
 	ui.run(window)
+	view.close_audio(window)
+}
+
+fn (mut view PlayerView) init(window &ui.Window) {
+	mut ctx := window.get_ui().gg
+	view.image = ctx.new_streaming_image(demo_width, demo_height, 4,
+		min_filter: .nearest
+		mag_filter: .nearest
+	)
+}
+
+fn (mut view PlayerView) close_audio(_ &ui.Window) {
+	view.audio.stop()
 }
 
 fn (mut view PlayerView) draw(window &ui.Window) {
 	select {
 		item := <-view.updates {
 			if item.id == '' {
+				view.close_audio(window)
 				window.ui.gg.quit()
 				return
 			}
-			gg.set_window_title('プレイヤー • ${item.title}')
-			mut heading := window.get_or_panic[ui.Label]('player-title')
-			heading.set_text(item.title)
-			mut status := window.get_or_panic[ui.Label]('player-status')
-			view.frame = media.VideoFrame{}
-			if item.fixture && item.id == 'demo-001' {
-				video, audio := decode_player_demo() or {
-					status.set_text('合成データの復号に失敗しました。')
-					return
-				}
-				view.frame = video
-				status.set_text('合成デモ • 16×16 の静止画 / 無音 ${audio.pcm.len} サンプルを復号')
-			} else if item.fixture {
-				status.set_text('合成データ • この項目に再生用のサンプルはありません。')
-			} else {
-				status.set_text('一般動画の再生は未対応です。')
-			}
+			view.select_video(window, item)
 		}
 		else {}
 	}
-	// The synthetic frame has neutral chroma. Display its limited-range luma enlarged.
+	select {
+		result := <-view.decoded {
+			view.decoding = false
+			if result.generation == view.generation {
+				if clip := result.clip {
+					view.clip = clip
+					view.audio_status = view.audio.start(clip)
+					view.clock = time.new_stopwatch()
+				} else {
+					mut status := window.get_or_panic[ui.Label]('player-status')
+					status.set_text('合成 HLS の復号に失敗しました。')
+				}
+			}
+			view.start_decode()
+		}
+		else {}
+	}
+	if clip := view.clip {
+		view.draw_clip(window, clip)
+	} else {
+		view.draw_still(window)
+	}
+}
+
+fn (mut view PlayerView) select_video(window &ui.Window, item PlayerSelection) {
+	view.audio.stop()
+	view.generation++
+	view.clip = none
+	view.pending = none
+	view.picture = -1
+	view.display_time = -1
+	view.frame = media.VideoFrame{}
+	gg.set_window_title('プレイヤー • ${item.title}')
+	mut heading := window.get_or_panic[ui.Label]('player-title')
+	heading.set_text(item.title)
+	mut status := window.get_or_panic[ui.Label]('player-status')
+	if !item.fixture {
+		status.set_text('一般動画の再生は未対応です。')
+		return
+	}
+	match item.id {
+		'demo-001' {
+			video, audio := decode_player_demo() or {
+				status.set_text('合成データの復号に失敗しました。')
+				return
+			}
+			view.frame = video
+			status.set_text('静止画テスト • 16×16 / 無音 ${audio.pcm.len} サンプル')
+		}
+		'demo-005', 'demo-006' {
+			view.pending = if item.id == 'demo-005' { DemoRate.hz48000 } else { DemoRate.hz44100 }
+			status.set_text('合成 HLS を復号中…')
+			view.start_decode()
+		}
+		else {
+			status.set_text('合成データ • この項目に再生用のサンプルはありません。')
+		}
+	}
+}
+
+fn (mut view PlayerView) start_decode() {
+	if view.decoding {
+		return
+	}
+	rate := view.pending or { return }
+	view.pending = none
+	view.decoding = true
+	spawn decode_for_player(rate, view.generation, view.decoded)
+}
+
+fn decode_for_player(rate DemoRate, generation u64, result chan DecodeReady) {
+	clip := decode_demo_clip(rate) or {
+		result <- DecodeReady{
+			generation: generation
+		}
+		return
+	}
+	result <- DecodeReady{
+		generation: generation
+		clip:       clip
+	}
+}
+
+fn (mut view PlayerView) draw_clip(window &ui.Window, clip DemoClip) {
+	elapsed := view.clock.elapsed().nanoseconds()
+	view.audio.pump(elapsed, clip.duration_ns)
+	now := if elapsed < clip.duration_ns { elapsed } else { clip.duration_ns }
+	picture := display_index(clip.pictures, now, view.picture)
+	mut graphics := window.get_ui().gg
+	if picture != view.picture {
+		view.picture = picture
+		graphics.update_pixel_data(view.image, clip.pictures[picture].rgba.data)
+	}
+	if picture >= 0 {
+		width, height := window.size()
+		const_top := 108
+		area := f32(min_int(width - 40, (height - const_top - 16) * demo_width / demo_height))
+		if area > 0 {
+			graphics.draw_image_by_id((width - area) / 2, const_top, area,
+				area * demo_height / demo_width, view.image)
+		}
+	}
+	if now != view.display_time {
+		view.display_time = now
+		mut status := window.get_or_panic[ui.Label]('player-status')
+		stage := if elapsed >= clip.duration_ns { '再生完了' } else { '再生中' }
+		status.set_text('${stage} ${f64(now) / ns_per_second:.2f} 秒 • フレーム ${picture + 1}/${clip.pictures.len} • ${clip.sample_rate} Hz • ${view.audio_status}')
+	}
+}
+
+fn (view &PlayerView) draw_still(window &ui.Window) {
+	// The original I_PCM test has neutral chroma.
 	for y in 0 .. view.frame.height {
 		for x in 0 .. view.frame.width {
 			luma := int(view.frame.y[y * view.frame.width + x])

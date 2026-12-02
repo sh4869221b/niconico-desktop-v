@@ -2,7 +2,7 @@ module app
 
 fn test_keyword_search_uses_title_description_and_partial_tags() {
 	mut session := new_demo_session()
-	assert session.visible_videos().len == 4
+	assert session.visible_videos().len == 6
 
 	session.search(' 　春　 ', .keyword)
 	assert session.visible_videos().map(it.id) == ['demo-002']

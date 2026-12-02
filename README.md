@@ -2,3 +2,5 @@
 Unofficial native Niconico desktop client written in V.
 
 [初回統合のビルドと動作確認](docs/first-integration.md)
+
+[合成 fMP4 HLS の動画・音声デモ](docs/synthetic-av-demo.md)
