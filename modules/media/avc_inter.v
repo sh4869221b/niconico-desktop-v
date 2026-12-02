@@ -16,18 +16,21 @@ struct AvcReference {
 	next_frame u32
 }
 
-// new_avc_decoder opens the bounded Baseline I/P subset with one short-term
-// reference and POC type 2. Create a new decoder when the init segment changes.
+// new_avc_decoder opens the bounded Baseline I/P or single-macroblock High
+// CABAC I_PCM/P subset. Both use one short-term reference and POC type 2.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	if track.codec != .avc || track.id == 0 || track.timescale == 0 {
 		return error('invalid AVC track')
 	}
-	length_size, sps, pps := avc_config(track.config)!
+	length_size, sps, pps := avc_config(track.config, true)!
 	if sps.max_refs != 1 || sps.poc_bits != 0 || pps.l0_default != 0 {
 		return error('AVC inter decoding needs POC type 2 and one active short-term reference')
 	}
 	if sps.mb_width * sps.mb_height > max_avc_intra_macroblocks {
 		return error('AVC sequence picture exceeds macroblock limit')
+	}
+	if pps.cabac && (sps.mb_width != 1 || sps.mb_height != 1) {
+		return error('High AVC CABAC requires one 16x16 macroblock')
 	}
 	return AvcDecoder{
 		track:       Track{
@@ -52,7 +55,11 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	mut number := u32(0)
 	frame := match nal[0] & 0x1f {
 		5 {
-			avc_idr(nal, sample, decoder.sps, decoder.pps, true)!
+			if decoder.pps.cabac {
+				avc_cabac_idr(nal, sample, decoder.sps, decoder.pps)!
+			} else {
+				avc_idr(nal, sample, decoder.sps, decoder.pps, true)!
+			}
 		}
 		1 {
 			reference := decoder.reference or {
@@ -60,7 +67,11 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 			}
 
 			number = reference.next_frame
-			avc_p_picture(nal, sample, decoder.sps, decoder.pps, reference)!
+			if decoder.pps.cabac {
+				avc_cabac_p_picture(nal, sample, decoder.sps, decoder.pps, reference)!
+			} else {
+				avc_p_picture(nal, sample, decoder.sps, decoder.pps, reference)!
+			}
 		}
 		else {
 			return error('unsupported AVC picture NAL type')
@@ -97,6 +108,9 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock)
 	}
 	if r.read(1)! != 0 {
 		return error('AVC adaptive reference marking is unsupported')
+	}
+	if pps.cabac && r.ue()! != 0 {
+		return error('High AVC CABAC P requires cabac_init_idc 0')
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!

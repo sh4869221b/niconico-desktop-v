@@ -296,7 +296,9 @@ fn test_cabac_reads_real_libx264_p_and_b_skip_and_termination() ! {
 	assert track.config[1] == 100 // High.
 	assert track.config[4] & 3 == 3
 	if _ := new_avc_decoder(track) {
-		assert false, 'advertised High picture decoding from the CABAC engine alone'
+		assert false, 'accepted a reordered High B fixture in the single-reference POC 2 decoder'
+	} else {
+		assert err.msg() == 'AVC inter decoding needs POC type 2 and one active short-term reference'
 	}
 	samples := demux_fragment(init, data[moofs[0].start..])!
 	assert samples.len == 4
@@ -305,6 +307,13 @@ fn test_cabac_reads_real_libx264_p_and_b_skip_and_termination() ! {
 		b_picture := i > 0
 		nal := avc_sample_nal(sample, 4)!
 		assert (nal[0] & 0x60 == 0) == b_picture
+		if b_picture {
+			assert nal[nal.len - 2..] == [u8(0xe0), if i == 1 {
+				u8(0x81)
+			} else {
+				u8(0x80)
+			}]
+		}
 		mut header := avc_cabac_vcl_reader(nal)!
 		// Header extent and QPY from FFmpeg trace_headers, checked when regenerated.
 		header.pos = if b_picture { 25 } else { 24 }

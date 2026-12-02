@@ -32,6 +32,8 @@ struct Pps {
 	l0_default       u32
 	chroma_qp_offset int
 	deblocking_flag  bool
+	cabac            bool
+	transform8x8     bool
 }
 
 fn nal_rbsp(nal []u8, nal_type u8) ![]u8 {
@@ -60,15 +62,21 @@ fn avc_unescape_rbsp(ebsp []u8, cabac bool) ![]u8 {
 	return rbsp
 }
 
-fn avc_sps(nal []u8, compatibility u8, level u8) !Sps {
+fn avc_sps(nal []u8, profile u8, compatibility u8, level u8) !Sps {
 	mut r := Bits{
 		data: nal_rbsp(nal, 7)!
 	}
-	if r.read(8)! != 66 || r.read(8)! != compatibility || compatibility & 3 != 0
+	if r.read(8)! != profile || r.read(8)! != compatibility || compatibility & 3 != 0
 		|| r.read(8)! != level {
 		return error('unsupported or inconsistent AVC sequence profile')
 	}
 	id := r.ue()!
+	if profile == 100 {
+		// High profile extension: progressive 8-bit 4:2:0 and flat matrices.
+		if r.ue()! != 1 || r.ue()! != 0 || r.ue()! != 0 || r.read(2)! != 0 {
+			return error('unsupported High AVC chroma, bit depth or scaling')
+		}
+	}
 	frame_bits_minus_four := r.ue()!
 	poc_type := r.ue()!
 	mut poc_bits := 0
@@ -165,12 +173,12 @@ fn avc_vui(mut r Bits) !AvcMotionPolicy {
 	}
 }
 
-fn avc_pps(nal []u8, sps Sps) !Pps {
+fn avc_pps(nal []u8, sps Sps, high bool) !Pps {
 	mut r := Bits{
 		data: nal_rbsp(nal, 8)!
 	}
 	id := r.ue()!
-	if id > 255 || r.ue()! != sps.id || r.read(2)! != 0 || r.ue()! != 0 {
+	if id > 255 || r.ue()! != sps.id || (r.read(1)! == 1) != high || r.read(1)! != 0 || r.ue()! != 0 {
 		return error('unsupported AVC picture parameters or slice groups')
 	}
 	l0_default := r.ue()!
@@ -188,26 +196,46 @@ fn avc_pps(nal []u8, sps Sps) !Pps {
 	if r.read(1)! != 0 {
 		return error('unsupported AVC redundant pictures')
 	}
-	r.trailing_rbsp()!
+	mut transform8x8 := false
+	if high {
+		// The PPS extension is optional. Probe its absence using a copied cursor.
+		mut tail := r
+		tail.trailing_rbsp() or {
+			transform8x8 = r.read(1)! == 1
+			if r.read(1)! != 0 || r.se()! != chroma_qp {
+				return error('unsupported High AVC picture scaling or second chroma offset')
+			}
+			r.trailing_rbsp()!
+		}
+	} else {
+		r.trailing_rbsp()!
+	}
 	return Pps{
 		id:               id
 		initial_qp:       26 + qp
 		l0_default:       l0_default
 		chroma_qp_offset: chroma_qp
 		deblocking_flag:  deblocking
+		cabac:            high
+		transform8x8:     transform8x8
 	}
 }
 
-fn avc_config(data []u8) !(int, Sps, Pps) {
+fn avc_config(data []u8, allow_high bool) !(int, Sps, Pps) {
 	if data.len > 65536 {
 		return error('AVC configuration exceeds size limit')
 	}
 	mut r := Bytes{
 		data: data
 	}
-	if r.read_u8()! != 1 || r.read_u8()! != 66 {
+	if r.read_u8()! != 1 {
+		return error('unsupported AVC configuration version')
+	}
+	profile := r.read_u8()!
+	if profile != 66 && (!allow_high || profile != 100) {
 		return error('only AVC Baseline configuration is supported')
 	}
+	high := profile == 100
 	compatibility := r.read_u8()!
 	level := r.read_u8()!
 	length := r.read_u8()!
@@ -215,12 +243,16 @@ fn avc_config(data []u8) !(int, Sps, Pps) {
 		return error('unsupported AVC NAL length or SPS count')
 	}
 	sps_length := r.read_u16()!
-	sps := avc_sps(r.take(int(sps_length))!, compatibility, level)!
+	sps := avc_sps(r.take(int(sps_length))!, profile, compatibility, level)!
 	if r.read_u8()! != 1 {
 		return error('expected one AVC PPS')
 	}
 	pps_length := r.read_u16()!
-	pps := avc_pps(r.take(int(pps_length))!, sps)!
+	pps := avc_pps(r.take(int(pps_length))!, sps, high)!
+	if high && (r.read_u8()! != 0xfd || r.read_u8()! != 0xf8 || r.read_u8()! != 0xf8
+		|| r.read_u8()! != 0) {
+		return error('unsupported High AVC configuration extension')
+	}
 	if r.pos != data.len {
 		return error('unexpected AVC configuration data')
 	}
@@ -299,7 +331,7 @@ pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 	if !sample.sync || sample.data.len > max_avc_sample {
 		return error('AVC sample is not a supported sync sample')
 	}
-	length_size, sps, pps := avc_config(track.config)!
+	length_size, sps, pps := avc_config(track.config, false)!
 	return avc_idr(avc_sample_nal(sample, length_size)!, sample, sps, pps, false)
 }
 

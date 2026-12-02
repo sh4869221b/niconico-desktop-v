@@ -33,19 +33,23 @@ fn (mut plane AvcPlane) add_inter_residual(mut r Bits, x int, y int, groups int,
 		if coeffs.count == 0 && scaled_dc == 0 {
 			continue
 		}
-		residual := avc_inverse_residual(coeffs.values, scaled_dc, qp)!
-		// 8.5 and 8.5.14. Prediction has already been written into the plane.
-		for dy in 0 .. 4 {
-			start := (row * 4 + dy) * plane.stride + col * 4
-			for dx in 0 .. 4 {
-				index_in_plane := start + dx
-				prediction := int(plane.pixels[index_in_plane])
-				plane.pixels[index_in_plane] = u8(avc_clip(prediction + residual[dy * 4 + dx],
-					255))
-			}
-		}
+		plane.add_inter_block(col, row, coeffs.values, scaled_dc, qp)!
 	}
 	return nonzero
+}
+
+// 8.5 and 8.5.14. Prediction has already been written into the plane.
+fn (mut plane AvcPlane) add_inter_block(col int, row int, coeffs [16]int, scaled_dc int,
+	qp int) ! {
+	residual := avc_inverse_residual(coeffs, scaled_dc, qp)!
+	for dy in 0 .. 4 {
+		start := (row * 4 + dy) * plane.stride + col * 4
+		for dx in 0 .. 4 {
+			index := start + dx
+			plane.pixels[index] = u8(avc_clip(int(plane.pixels[index]) + residual[dy * 4 + dx],
+				255))
+		}
+	}
 }
 
 fn avc_inter_residual(mut r Bits, x int, y int, qp int, chroma_offset int,
