@@ -39,8 +39,21 @@ fn main() {
 		eprintln('日本語フォントを設定できません。')
 		exit(1)
 	}
+	if '--loopback-player' in os.args {
+		if os.args.len != 3 || os.args[1] != '--loopback-player' {
+			eprintln('--loopback-player PORT')
+			exit(1)
+		}
+		port := stream_decimal(os.args[2], 65_535) or { 0 }
+		if port == 0 {
+			eprintln('ループバックのポートを数字で指定してください。')
+			exit(1)
+		}
+		run_player(font_path, port)
+		return
+	}
 	if '--player' in os.args {
-		run_player(font_path)
+		run_player(font_path, 0)
 		return
 	}
 	fixture := '--fixture' in os.args

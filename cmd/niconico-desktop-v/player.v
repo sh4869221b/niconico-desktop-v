@@ -82,24 +82,26 @@ struct PlayerView {
 	updates chan PlayerSelection
 	decoded chan DecodeReady = chan DecodeReady{cap: 1}
 mut:
-	frame         media.VideoFrame
-	pending       ?DemoRate
-	generation    u64
-	decoding      bool
-	clip          ?DemoClip
-	clock         DemoClock
-	picture       int = -1
-	volume        int = 75
-	muted         bool
-	scrubbing     bool
-	resume_seek   bool
-	stopped       bool
-	video_pressed bool
-	image         int
-	audio         DemoAudio
-	audio_status  string
-	comments      PlayerComments
-	watch_ticket  u64
+	stream         &StreamPlayer = unsafe { nil }
+	stream_seek_ns i64
+	frame          media.VideoFrame
+	pending        ?DemoRate
+	generation     u64
+	decoding       bool
+	clip           ?DemoClip
+	clock          DemoClock
+	picture        int = -1
+	volume         int = 75
+	muted          bool
+	scrubbing      bool
+	resume_seek    bool
+	stopped        bool
+	video_pressed  bool
+	image          int
+	audio          DemoAudio
+	audio_status   string
+	comments       PlayerComments
+	watch_ticket   u64
 }
 
 fn read_selections(updates chan PlayerSelection) {
@@ -122,9 +124,15 @@ fn read_selections(updates chan PlayerSelection) {
 	updates <- PlayerSelection{}
 }
 
-fn run_player(font_path string) {
+fn run_player(font_path string, port int) {
 	mut view := &PlayerView{
 		updates: chan PlayerSelection{cap: 8}
+	}
+	if port > 0 {
+		view.stream = &StreamPlayer{
+			port: port
+		}
+		view.stream.reset(0, true)
 	}
 	mut window := ui.window(
 		title:            'Niconico Desktop V • プレイヤー'
@@ -143,24 +151,43 @@ fn run_player(font_path string) {
 	)
 	// Poll the channel on the render thread, including while the player is unfocused.
 	window.ui.gg.ui_mode = false
-	spawn read_selections(view.updates)
+	if port == 0 {
+		spawn read_selections(view.updates)
+	}
 	ui.run(window)
 	view.close_audio(window)
 }
 
 fn (mut view PlayerView) init(window &ui.Window) {
 	mut ctx := window.get_ui().gg
-	view.image = ctx.new_streaming_image(demo_width, demo_height, 4,
+	width, height := if view.stream != unsafe { nil } {
+		stream_width, stream_height
+	} else {
+		demo_width, demo_height
+	}
+	if view.stream != unsafe { nil } {
+		mut title := window.get_or_panic[ui.Label]('player-title')
+		title.set_text('合成 HLS • ループバック分割再生')
+	}
+	view.image = ctx.new_streaming_image(width, height, 4,
 		min_filter: .nearest
 		mag_filter: .nearest
 	)
 }
 
 fn (mut view PlayerView) close_audio(_ &ui.Window) {
-	view.audio.stop()
+	if view.stream != unsafe { nil } {
+		view.stream.close()
+	} else {
+		view.audio.stop()
+	}
 }
 
 fn (mut view PlayerView) draw(window &ui.Window) {
+	if view.stream != unsafe { nil } {
+		view.draw_stream(window)
+		return
+	}
 	view.comments.right_release = false
 	select {
 		item := <-view.updates {

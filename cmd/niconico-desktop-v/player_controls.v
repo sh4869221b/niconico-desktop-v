@@ -63,8 +63,13 @@ fn (view &PlayerView) layout() &ui.Stack {
 
 fn (view &PlayerView) video_rect(window &ui.Window) gg.Rect {
 	canvas := window.get_or_panic[ui.Canvas]('player-video')
-	width := min_int(canvas.width, canvas.height * demo_width / demo_height)
-	height := width * demo_height / demo_width
+	source_width, source_height := if view.stream != unsafe { nil } {
+		stream_width, stream_height
+	} else {
+		demo_width, demo_height
+	}
+	width := min_int(canvas.width, canvas.height * source_width / source_height)
+	height := width * source_height / source_width
 	return gg.Rect{
 		x:      f32(canvas.x + (canvas.width - width) / 2)
 		y:      f32(canvas.y + (canvas.height - height) / 2)
@@ -99,6 +104,13 @@ fn (mut view PlayerView) play_button(_ &ui.Button) {
 }
 
 fn (mut view PlayerView) stop_button(_ &ui.Button) {
+	if view.stream != unsafe { nil } {
+		view.scrubbing = false
+		view.stopped = true
+		view.picture = -1
+		view.stream.reset(0, false)
+		return
+	}
 	clip := view.clip or { return }
 	view.scrubbing = false
 	view.stopped = true
@@ -106,6 +118,22 @@ fn (mut view PlayerView) stop_button(_ &ui.Button) {
 }
 
 fn (mut view PlayerView) toggle_playback() {
+	if view.stream != unsafe { nil } {
+		mut player := view.stream
+		now := i64(time.sys_mono_now())
+		position := player.position(now)
+		view.stopped = false
+		if player.index.count > 0 && position >= player.index.duration() {
+			view.picture = -1
+			player.reset(0, true)
+		} else if player.failure != '' {
+			view.picture = -1
+			player.reset(position, true)
+		} else {
+			player.set_running(!player.running, now)
+		}
+		return
+	}
 	clip := view.clip or { return }
 	now := view.clock.at(i64(time.sys_mono_now()))
 	if now >= clip.duration_ns {
@@ -131,6 +159,25 @@ fn (mut view PlayerView) move_playback(clip DemoClip, position i64, running bool
 }
 
 fn (mut view PlayerView) seek(slider &ui.Slider) {
+	if view.stream != unsafe { nil } {
+		duration := view.stream.index.duration()
+		if duration == 0 {
+			return
+		}
+		view.stopped = false
+		if !view.scrubbing {
+			view.resume_seek = view.stream.running
+			view.scrubbing = true
+			view.stream.set_running(false, i64(time.sys_mono_now()))
+		}
+		view.stream_seek_ns = i64(f64(slider.val) * duration / slider.max)
+		if view.stream_seek_ns < 0 {
+			view.stream_seek_ns = 0
+		} else if view.stream_seek_ns > duration {
+			view.stream_seek_ns = duration
+		}
+		return
+	}
 	clip := view.clip or { return }
 	view.stopped = false
 	if !view.scrubbing {
@@ -160,27 +207,31 @@ fn (mut view PlayerView) finish_seek(window &ui.Window, clip DemoClip) {
 }
 
 fn (mut view PlayerView) toggle_mute(_ &ui.Button) {
-	if view.clip != none {
+	if view.clip != none || view.stream != unsafe { nil } {
 		view.muted = !view.muted
 		view.apply_volume()
 	}
 }
 
 fn (mut view PlayerView) volume_down(_ &ui.Button) {
-	if view.clip != none && view.volume > 0 {
+	if (view.clip != none || view.stream != unsafe { nil }) && view.volume > 0 {
 		view.volume -= 25
 		view.apply_volume()
 	}
 }
 
 fn (mut view PlayerView) volume_up(_ &ui.Button) {
-	if view.clip != none && view.volume < 100 {
+	if (view.clip != none || view.stream != unsafe { nil }) && view.volume < 100 {
 		view.volume += 25
 		view.apply_volume()
 	}
 }
 
 fn (mut view PlayerView) apply_volume() {
+	if view.stream != unsafe { nil } {
+		view.stream.gain(view.volume, view.muted)
+		return
+	}
 	clip := view.clip or { return }
 	now := view.clock.at(i64(time.sys_mono_now()))
 	if view.clock.running && now < clip.duration_ns {
