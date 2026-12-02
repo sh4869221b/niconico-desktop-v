@@ -1,19 +1,19 @@
 module media
 
-struct AvcCabacPModels {
+struct AvcCabacModels {
 mut:
 	contexts [400]AvcCabacContext
 }
 
-fn avc_cabac_p_models(qp int) AvcCabacPModels {
-	mut models := AvcCabacPModels{}
+fn avc_cabac_p_models(qp int) AvcCabacModels {
+	mut models := AvcCabacModels{}
 	for pair in avc_cabac_p_params {
 		models.contexts[pair[0]] = avc_cabac_context(i8(pair[1]), i8(pair[2]), qp)
 	}
 	return models
 }
 
-fn (mut models AvcCabacPModels) bin(mut a AvcCabac, index int) !int {
+fn (mut models AvcCabacModels) bin(mut a AvcCabac, index int) !int {
 	return a.regular(mut models.contexts[index])
 }
 
@@ -55,7 +55,7 @@ fn avc_cabac_signed_magnitude(mut a AvcCabac, magnitude int) !int {
 
 // Table 9-39. The first MVD bin has ctxIdxInc=0 when external neighbours
 // are unavailable. Subsequent prefixes use offsets 3,4,5,6 and then 6.
-fn (mut models AvcCabacPModels) mvd(mut a AvcCabac, base int) !int {
+fn (mut models AvcCabacModels) mvd(mut a AvcCabac, base int) !int {
 	for magnitude in 0 .. 9 {
 		inc := if magnitude == 0 { 0 } else { avc_clip(magnitude + 2, 6) }
 		if models.bin(mut a, base + inc)! == 0 {
@@ -67,7 +67,7 @@ fn (mut models AvcCabacPModels) mvd(mut a AvcCabac, base int) !int {
 }
 
 // 9.3.3.1.1.4. Only neighbours within the same macroblock can contribute.
-fn (mut models AvcCabacPModels) luma_pattern(mut a AvcCabac) !int {
+fn (mut models AvcCabacModels) luma_pattern(mut a AvcCabac) !int {
 	mut pattern := 0
 	for i in 0 .. 4 {
 		mut inc := 0
@@ -84,12 +84,27 @@ fn (mut models AvcCabacPModels) luma_pattern(mut a AvcCabac) !int {
 	return pattern
 }
 
-// Tables 9-34 and 9-40, equations 9-23/24, and category 2 of Table 9-42.
-fn (mut models AvcCabacPModels) level(mut a AvcCabac, eq_one int, gt_one int) !int {
+struct AvcCabacResidualLayout {
+	count        int
+	significant  int
+	last         int
+	level        int
+	gt_one_limit int
+}
+
+// Tables 9-40 and 9-42, progressive 8-bit 4:2:0. These layouts correspond
+// to block categories 0 (I16 luma DC), 2 (luma 4x4) and 3 (chroma DC).
+const avc_cabac_i16_dc_layout = AvcCabacResidualLayout{16, 105, 166, 227, 4}
+const avc_cabac_luma4_layout = AvcCabacResidualLayout{16, 134, 195, 247, 4}
+const avc_cabac_chroma_dc_layout = AvcCabacResidualLayout{4, 149, 210, 257, 3}
+
+// Tables 9-34 and 9-40, equations 9-23/24.
+fn (mut models AvcCabacModels) level(mut a AvcCabac, layout AvcCabacResidualLayout,
+	eq_one int, gt_one int) !int {
 	first_inc := if gt_one == 0 { avc_clip(eq_one + 1, 4) } else { 0 }
-	next := 252 + avc_clip(gt_one, 4)
+	next := layout.level + 5 + avc_clip(gt_one, layout.gt_one_limit)
 	for minus_one in 0 .. 14 {
-		index := if minus_one == 0 { 247 + first_inc } else { next }
+		index := if minus_one == 0 { layout.level + first_inc } else { next }
 		if models.bin(mut a, index)! == 0 {
 			return avc_cabac_signed_magnitude(mut a, minus_one + 1)
 		}
@@ -98,30 +113,31 @@ fn (mut models AvcCabacPModels) level(mut a AvcCabac, eq_one int, gt_one int) !i
 	return avc_cabac_signed_magnitude(mut a, 15 + escape)
 }
 
-fn (mut models AvcCabacPModels) luma4(mut a AvcCabac) !AvcCoefficients {
+fn (mut models AvcCabacModels) residual(mut a AvcCabac, layout AvcCabacResidualLayout) !AvcCoefficients {
 	mut scans := [16]int{}
 	mut count := 0
 	mut last_found := false
-	for scan in 0 .. 15 {
-		if models.bin(mut a, 134 + scan)! == 1 {
+	for scan in 0 .. layout.count - 1 {
+		if models.bin(mut a, layout.significant + scan)! == 1 {
 			scans[count] = scan
 			count++
-			if models.bin(mut a, 195 + scan)! == 1 {
+			if models.bin(mut a, layout.last + scan)! == 1 {
 				last_found = true
 				break
 			}
 		}
 	}
 	if !last_found {
-		scans[count] = 15
+		scans[count] = layout.count - 1
 		count++
 	}
 	mut coeffs := [16]int{}
 	mut eq_one := 0
 	mut gt_one := 0
 	for i := count - 1; i >= 0; i-- {
-		level := models.level(mut a, eq_one, gt_one)!
-		coeffs[avc_zigzag4[scans[i]]] = level
+		level := models.level(mut a, layout, eq_one, gt_one)!
+		pos := if layout.count == 4 { scans[i] } else { avc_zigzag4[scans[i]] }
+		coeffs[pos] = level
 		if level == 1 || level == -1 {
 			eq_one++
 		} else {
@@ -134,10 +150,39 @@ fn (mut models AvcCabacPModels) luma4(mut a AvcCabac) !AvcCoefficients {
 	}
 }
 
+// Cb DC then Cr DC. Unavailable neighbouring MBs give ctxIdxInc 0 in P
+// and 3 in intra; both components share the adaptation state.
+fn (mut models AvcCabacModels) chroma_dc(mut a AvcCabac, intra bool) !AvcCabacChromaDC {
+	index := if intra { 100 } else { 97 }
+	cb := if models.bin(mut a, index)! == 1 {
+		models.residual(mut a, avc_cabac_chroma_dc_layout)!
+	} else {
+		AvcCoefficients{}
+	}
+	cr := if models.bin(mut a, index)! == 1 {
+		models.residual(mut a, avc_cabac_chroma_dc_layout)!
+	} else {
+		AvcCoefficients{}
+	}
+	if cb.count == 0 && cr.count == 0 {
+		return error('High AVC CABAC chroma pattern marks empty DC blocks')
+	}
+	return AvcCabacChromaDC{
+		cb: cb
+		cr: cr
+	}
+}
+
+struct AvcCabacChromaDC {
+	cb AvcCoefficients
+	cr AvcCoefficients
+}
+
 struct AvcCabacPMacroblock {
 	motion      AvcMotion
 	pattern     int
 	luma_blocks [16]AvcCoefficients // Raster positions, independent of CABAC scan order.
+	chroma_dc   AvcCabacChromaDC
 	skipped     bool
 }
 
@@ -158,12 +203,13 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, qp int, transform8x8 bool) !AvcCabacPM
 		y: models.mvd(mut a, 47)!
 	}
 	pattern := models.luma_pattern(mut a)!
-	if models.bin(mut a, 77)! != 0 {
-		return error('High AVC CABAC chroma residual is unsupported')
+	chroma := models.bin(mut a, 77)! == 1
+	if chroma && models.bin(mut a, 81)! != 0 {
+		return error('High AVC CABAC chroma AC is unsupported')
 	}
 	mut blocks := [16]AvcCoefficients{}
-	if pattern != 0 {
-		if transform8x8 && models.bin(mut a, 399)! != 0 {
+	if pattern != 0 || chroma {
+		if pattern != 0 && transform8x8 && models.bin(mut a, 399)! != 0 {
 			return error('High AVC CABAC 8x8 transform is unsupported')
 		}
 		if models.bin(mut a, 60)! != 0 {
@@ -180,7 +226,7 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, qp int, transform8x8 bool) !AvcCabacPM
 			left := x > 0 && blocks[pos - 1].count != 0
 			above := y > 0 && blocks[pos - 4].count != 0
 			if models.bin(mut a, 93 + int(left) + 2 * int(above))! != 0 {
-				blocks[pos] = models.luma4(mut a)!
+				blocks[pos] = models.residual(mut a, avc_cabac_luma4_layout)!
 				nonzero |= group
 			}
 		}
@@ -188,9 +234,15 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, qp int, transform8x8 bool) !AvcCabacPM
 			return error('High AVC CABAC luma pattern marks an empty group')
 		}
 	}
+	chroma_dc := if chroma {
+		models.chroma_dc(mut a, false)!
+	} else {
+		AvcCabacChromaDC{}
+	}
 	return AvcCabacPMacroblock{
 		motion:      motion
 		pattern:     pattern
 		luma_blocks: blocks
+		chroma_dc:   chroma_dc
 	}
 }

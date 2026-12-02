@@ -17,7 +17,7 @@ struct AvcReference {
 }
 
 // new_avc_decoder opens the bounded Baseline I/P or single-macroblock High
-// CABAC I_PCM/P subset. Both use one short-term reference and POC type 2.
+// CABAC I16/I_PCM/P subset. Both use one short-term reference and POC type 2.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	if track.codec != .avc || track.id == 0 || track.timescale == 0 {
 		return error('invalid AVC track')

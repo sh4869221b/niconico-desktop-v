@@ -19,6 +19,16 @@ fn avc_cabac_frame(sample Sample, y []u8, cb []u8, cr []u8) VideoFrame {
 	}
 }
 
+fn (mut plane AvcPlane) add_chroma_dc_blocks(coeffs AvcCoefficients, qp int) ! {
+	if coeffs.count == 0 {
+		return
+	}
+	dc := avc_chroma_dc(coeffs.values, qp)!
+	for pos in 0 .. 4 {
+		plane.add_residual_block(pos % 2, pos / 2, [16]int{}, dc[pos], qp)!
+	}
+}
+
 fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
 	if !sample.sync {
 		return error('AVC IDR needs a sync sample')
@@ -29,11 +39,21 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
 		return error('High AVC CABAC IDR needs a short-term reference and disabled deblocking')
 	}
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, 1)!)!
-	// Table 9-12 context 3, unavailable neighbours, I_PCM code 1/terminate 1.
-	mut mb_type := avc_cabac_context(20, -15, slice.qp)
-	if a.regular(mut mb_type)! != 1 || a.terminate()! != 1 {
-		return error('High AVC CABAC IDR requires I_PCM')
+	mut models := avc_cabac_i_models(slice.qp)
+	// Table 9-36. An initial zero signals I_NxN. For an initial one the
+	// next bin is coded with terminate: one selects I_PCM, zero selects I16.
+	if models.bin(mut a, 3)! == 0 {
+		return error('High AVC CABAC IDR requires I16 or I_PCM')
 	}
+	if a.terminate()! == 0 {
+		mb := avc_cabac_i16_macroblock(mut a, mut models)!
+		a.end_single_macroblock()!
+		return avc_cabac_i16_frame(sample, slice.qp, pps.chroma_qp_offset, mb)
+	}
+	return avc_cabac_pcm(sample, a)
+}
+
+fn avc_cabac_pcm(sample Sample, a AvcCabac) !VideoFrame {
 	mut pcm := a.bits
 	pcm.zero_align()!
 	if pcm.data.len - pcm.pos / 8 < 384 {
@@ -70,15 +90,18 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		return error('invalid stored AVC reference plane geometry')
 	}
 	mut y := avc_plane(1, 1, 16)
-	mut cb := []u8{len: 64}
-	mut cr := []u8{len: 64}
+	mut cb := avc_plane(1, 1, 8)
+	mut cr := avc_plane(1, 1, 8)
 	avc_predict_partition(previous, avc_p_partition(0, 1, 0, 0), mb.motion, sps.motion, mut
-		y.pixels, mut cb, mut cr)!
+		y.pixels, mut cb.pixels, mut cr.pixels)!
 	for pos, block in mb.luma_blocks {
 		if block.count != 0 {
 			dc := avc_scale4(block.values[0], qp, 0)!
-			y.add_inter_block(pos % 4, pos / 4, block.values, dc, qp)!
+			y.add_residual_block(pos % 4, pos / 4, block.values, dc, qp)!
 		}
 	}
-	return avc_cabac_frame(sample, y.pixels, cb, cr)
+	chroma_qp := avc_chroma_qp(qp, pps.chroma_qp_offset)
+	cb.add_chroma_dc_blocks(mb.chroma_dc.cb, chroma_qp)!
+	cr.add_chroma_dc_blocks(mb.chroma_dc.cr, chroma_qp)!
+	return avc_cabac_frame(sample, y.pixels, cb.pixels, cr.pixels)
 }

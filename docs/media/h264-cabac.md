@@ -13,9 +13,28 @@
 
 ## High CABAC IDR/P の画素復号
 
-`new_avc_decoder` はプログレッシブ High、8ビット4:2:0、16×16 の単一マクロブロック、POC type 2、単一短期参照の系列を受理します。SPS/PPS とスライスは各1個、スケーリングはフラット、デブロッキングは明示無効です。IDR は `I_PCM` のみで、PCM の384サンプル後に算術エンジンを再初期化します。P は `P_L0_16x16` または `P_Skip`、`cabac_init_idc=0`、`mb_qp_delta=0`、色差残差なしの範囲です。PPS の8×8変換許可フラグは読み、実際に8×8変換を指定したマクロブロックは拒否します。
+`new_avc_decoder` はプログレッシブ High、8ビット4:2:0、16×16 の単一マクロブロック、POC type 2、単一短期参照の系列を受理します。SPS/PPS とスライスは各1個、スケーリングはフラット、デブロッキングは明示無効です。IDR は `I_PCM` または DC 予測の `I_16x16` を扱います。I16 は輝度 DC と任意の色差 DC を復号し、PCM は384サンプル後に算術エンジンを再初期化します。P は `P_L0_16x16` または `P_Skip`、`cabac_init_idc=0` の範囲で、4×4輝度残差と色差 DC を扱います。I16 と P の `mb_qp_delta` は0に限定します。PPS の8×8変換許可フラグは読み、実際に8×8変換を指定したマクロブロックは拒否します。
 
-非スキップ P は MVD の符号と UEG3、輝度 CBP、4×4 の有意・最終位置、逆順の係数レベルと UEG0、バイパスの符号を復号します。既存の分数画素予測と逆変換を使い、終端と末尾の検証後に参照を更新します。対象外の構文や切り詰めでは直前の参照を保持します。B の画素復号、CABAC の圧縮イントラ、複数マクロブロック、色差残差、8×8変換、複数参照、実配信は未対応です。IDR 専用の `decode_avc` は従来の Baseline API です。 [ITU-T H.264 V15 §7.3.5、§7.4.5、§8.4–8.5、§9.3.2–3](https://www.itu.int/rec/T-REC-H.264-202408-S/en)
+非スキップ P は MVD の符号と UEG3、CBP、4×4 の有意・最終位置、逆順の係数レベルと UEG0、バイパスの符号を復号します。I16 ではマクロブロック種別から予測と CBP を得て、輝度 DC の4×4 Hadamard 逆変換を使います。I/P とも色差 CBP 1 では Cb、Cr の順に2×2 DC を読み、PPS から得た各色差 QP で逆変換します。対象外の構文や切り詰めでは直前の参照を保持し、終端と末尾を検証できた画像だけで参照を更新します。
+
+B の画素復号、I_NxN、I16 輝度 AC、色差 AC、8×8変換、複数マクロブロック、複数参照、実配信は未対応です。IDR 専用の `decode_avc` は従来の Baseline API です。 [ITU-T H.264 V15 §7.3.5、§7.4.5、§8.3–8.5、§9.3.2–3](https://www.itu.int/rec/T-REC-H.264-202408-S/en)
+
+### ネイティブ圧縮 I16 と色差 DC の画素照合
+
+合成2系列は、libx264 r3108 が生成した圧縮 I16 IDR と非スキップ P1 をバイト単位で保持します。両系列の P1 は MVD `(0,0)`、輝度 CBP 0、色差 CBP 1、Cb DC +1、Cr DC −1 です。それぞれ Cb の64サンプルが1増え、Cr の64サンプルが1減ります。P2 は規格から組み立てたスキップ `FE C0` で、復元した P1 を全画素で引き継ぎます。元の P2 `FE C1` は厳格な整列検査で拒否します。
+
+| 系列 | IDR の Y/Cb/Cr の DC 係数 | Y/Cb/Cr の画素値 |
+| --- | --- | --- |
+| `luma_dc` | −79 / なし / なし | 96 / 128 / 128 |
+| `color_dc` | −69 / −30 / −21 | 100 / 109 / 115 |
+
+通常試験は小さな合成 NAL をテストコードの数値列として読みます。以下の手順では一時ディレクトリに fMP4 と YUV を生成し、fMP4 分離から6画像・2,304サンプルを照合します。Astra は非一様の色差 DC を含む別素材を加え、10画像・3,840サンプルを独立に照合しました。色差 AC を含む独立した I/P の4系列は該当画像を拒否しました。
+
+```sh
+cabac_i16_dir="$(mktemp -d)"
+python3 modules/media/testdata/avc_cabac_i16/generate.py "$cabac_i16_dir"
+NICO_AVC_CABAC_I16_TESTDATA="$cabac_i16_dir" v test modules/media
+```
 
 ### High P の画素照合
 
@@ -56,13 +75,13 @@ python3 modules/media/testdata/avc_cabac/generate.py "$cabac_dir"
 NICO_AVC_CABAC_TESTDATA="$cabac_dir" v test modules/media
 ```
 
-Windows x64 の検証用 EXE は V 0.5.1 と MinGW-w64 でクロスリンクできます。実機実行は未検証です。
+Windows x64 の I16 検証用 EXE は V 0.5.1 と MinGW-w64 でクロスリンクできます。実機実行は未検証です。
 
 ```sh
 build_dir="$(mktemp -d)"
-v -os windows -gc none -o "$build_dir/avc_cabac_p_test.c" modules/media/avc_cabac_p_test.v
+v -os windows -gc none -o "$build_dir/avc_cabac_i_test.c" modules/media/avc_cabac_i_test.v
 x86_64-w64-mingw32-gcc -std=gnu11 -municode \
-  -o "$build_dir/avc_cabac_p_test.exe" "$build_dir/avc_cabac_p_test.c" \
+  -o "$build_dir/avc_cabac_i_test.exe" "$build_dir/avc_cabac_i_test.c" \
   -ldbghelp -lws2_32 -ladvapi32
 ```
 
@@ -76,7 +95,7 @@ v -prod -cc gcc -d cabac_bench -stats test modules/media/avc_cabac_test.v
 
 Linux x86-64 の Cloud 環境（AMD EPYC 9V74、V 0.5.1、GCC 14.2.0）で100万ビンずつ3回測りました。状態62から MPS を繰り返す regular の中央値は26.8 ms（25.0〜27.6 ms）、ゼロを読み続ける bypass は13.7 ms（12.3〜16.3 ms）です。計測区間は算術処理とビットリーダーで、スライス構文や画素復号の処理時間は未計測です。
 
-1. 単一マクロブロックの IDR→非スキップ P→P は上記の4系列で合格しました。次は2×2以上のマクロブロックを持つ CABAC I/P 系列で、非スキップ隣接ブロックに由来する MVD と残差コンテキスト、エンコーダー生成の圧縮 IDR、色差残差、次の参照画像をそれぞれ独立照合します。
+1. 次は2×2以上のマクロブロックを持つ CABAC I/P 系列で、利用可能な隣接ブロックから得るイントラ予測、非スキップ隣接ブロックに由来する MVD と残差コンテキスト、連続画像での参照更新を独立照合します。I16 輝度 AC、色差 AC、I_NxN は対応するエンコーダー生成の合成素材でそれぞれ検証します。
 2. B の統合では、複数参照の選択、POC と DPB、fMP4 の DTS/PTS と表示順を、独立参照とフレーム単位で照合します。停止後の非ゼロ整列は現在の厳格な検証で拒否します。
 3. 画素復号を統合した後、合成720p・30 fps の300フレームでビン数、CABAC 単体時間と復号全体の中央値・p95 を別々に計測します。30 fps の1フレーム予算33.3 ms に対して、どこで時間を消費するかを比較します。
 

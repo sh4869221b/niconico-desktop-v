@@ -33,13 +33,13 @@ fn (mut plane AvcPlane) add_inter_residual(mut r Bits, x int, y int, groups int,
 		if coeffs.count == 0 && scaled_dc == 0 {
 			continue
 		}
-		plane.add_inter_block(col, row, coeffs.values, scaled_dc, qp)!
+		plane.add_residual_block(col, row, coeffs.values, scaled_dc, qp)!
 	}
 	return nonzero
 }
 
 // 8.5 and 8.5.14. Prediction has already been written into the plane.
-fn (mut plane AvcPlane) add_inter_block(col int, row int, coeffs [16]int, scaled_dc int,
+fn (mut plane AvcPlane) add_residual_block(col int, row int, coeffs [16]int, scaled_dc int,
 	qp int) ! {
 	residual := avc_inverse_residual(coeffs, scaled_dc, qp)!
 	for dy in 0 .. 4 {
