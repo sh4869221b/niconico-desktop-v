@@ -87,10 +87,11 @@ fn cabac_i16_verify_syntax(decoder AvcDecoder, samples []Sample, fixture CabacI1
 	qp, _ := avc_p_header(mut p_header, decoder.sps, decoder.pps, 1)!
 	mut entropy := avc_cabac_start(p_header, avc_cabac_single_slice_budget(p.len, 1)!)!
 	mut p_models := avc_cabac_p_models(qp)
+	mut deltas := avc_motion_grid(1, 1)
 	p_mb := avc_cabac_p_macroblock(mut entropy, mut p_models, decoder.pps.transform8x8,
-		AvcCabacPNeighbors{}, 0)!
+		AvcCabacPNeighbors{}, 0, 0, mut deltas)!
 	assert !p_mb.skipped
-	assert p_mb.mvd == AvcMotion{}
+	assert p_mb.mvds[0] == AvcMotion{}
 	assert p_mb.pattern == 0
 	assert p_mb.chroma.cb_dc.values[0] == 1
 	assert p_mb.chroma.cr_dc.values[0] == -1
@@ -277,22 +278,23 @@ fn cabac_ac_verify_native_syntax(track Track, samples []Sample, fixture CabacAcF
 	mut p_entropy := avc_cabac_start(p_header, avc_cabac_single_slice_budget(p.len, count)!)!
 	mut p_models := avc_cabac_p_models(qp)
 	mut p_state := AvcCabacPState{}
+	mut deltas := avc_motion_grid(fixture.width / 16, fixture.height / 16)
 	for i in 0 .. count {
 		mb := avc_cabac_p_macroblock(mut p_entropy, mut p_models, decoder.pps.transform8x8,
 			AvcCabacPNeighbors{
 			left:  if fixture.width == 32 { p_state } else { AvcCabacPState{} }
 			above: if fixture.height == 32 { p_state } else { AvcCabacPState{} }
-		}, 0)!
+		}, 0, i, mut deltas)!
 		assert mb.skipped == !motion
 		if motion {
 			assert mb.pattern == 15 && mb.chroma_pattern == 2
 			assert mb.chroma.cb_ac.flags != 0 && mb.chroma.cr_ac.flags != 0
-			assert mb.mvd.x == if i == 0 && fixture.width == 32 {
+			assert mb.mvds[0].x == if i == 0 && fixture.width == 32 {
 				8
 			} else {
 				0
 			}
-			assert mb.mvd.y == if i == 0 && fixture.height == 32 {
+			assert mb.mvds[0].y == if i == 0 && fixture.height == 32 {
 				8
 			} else {
 				0

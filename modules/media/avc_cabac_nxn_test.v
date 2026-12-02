@@ -377,13 +377,14 @@ fn cabac_nxn_p_skip_mask(decoder AvcDecoder, sample Sample, frame_num int) !int 
 	mut bins := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, count)!)!
 	mut models := avc_cabac_p_models(qp)
 	mut states := []AvcCabacPState{len: count}
+	mut deltas := avc_motion_grid(width, decoder.sps.mb_height)
 	mut previous_delta := 0
 	mut skip_mask := 0
 	for pos in 0 .. count {
 		left := if pos % width > 0 { states[pos - 1] } else { AvcCabacPState{} }
 		above := if pos >= width { states[pos - width] } else { AvcCabacPState{} }
 		mb := avc_cabac_p_macroblock(mut bins, mut models, decoder.pps.transform8x8, AvcCabacPNeighbors{left, above},
-			previous_delta)!
+			previous_delta, pos, mut deltas)!
 		if mb.skipped {
 			skip_mask |= 1 << pos
 		}

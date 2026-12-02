@@ -13,13 +13,32 @@
 
 ## High CABAC IDR/P の画素復号
 
-`new_avc_decoder` が扱う High CABAC はプログレッシブ8ビット4:2:0、縦横それぞれ1〜4マクロブロック（16・32・48・64画素）、POC type 2、単一短期参照です。SPS/PPS と画像ごとのスライスは各1個、スケーリングはフラットです。IDR は `I_NxN` の4×4イントラ予測と `I_16x16` が混在する画像を扱います。`I_PCM` は16×16でデブロッキングが無効なときに受理します。P の `P_L0_16x16` と `P_Skip` は `cabac_init_idc=0` の範囲で扱います。圧縮 I/P は輝度・色差残差、可変 QP、デブロッキングの有効・無効に対応します。
+`new_avc_decoder` が扱う High CABAC はプログレッシブ8ビット4:2:0、縦横それぞれ1〜4マクロブロック（16・32・48・64画素）、POC type 2、単一短期参照です。SPS/PPS と画像ごとのスライスは各1個、スケーリングはフラットです。IDR は `I_NxN` の4×4イントラ予測と `I_16x16` が混在する画像を扱います。`I_PCM` は16×16でデブロッキングが無効なときに受理します。P は `cabac_init_idc=0` で `P_L0_16x16`、`P_L0_L0_16x8`、`P_L0_L0_8x16`、`P_Skip` を扱います。圧縮 I/P は輝度・色差残差、可変 QP、デブロッキングの有効・無効に対応します。
 
 非スキップ P は MVD の符号と UEG3、CBP、4×4 の有意・最終位置、逆順の係数レベルと UEG0、バイパスの符号を復号します。I16 は輝度 DC の4×4 Hadamard 逆変換を使います。I/P の色差は Cb、Cr の順に2×2 DC を読み、CBP が2なら続けて Cb、Cr の4×4 AC を読みます。I/P の AC 走査は DC を除く15位置を扱い、各ブロックの逆変換で DC と組み合わせます。
 
 左・上のマクロブロック状態を予測と CABAC コンテキスト選択に使います。DC、AC、Cb、Cr の coded block flag は別々に持ちます。利用できない隣の coded block flag はイントラで1、インターで0です。MVD のコンテキストは再構成した動きベクトルに先立って構文の MVD から導きます。マクロブロック間で算術状態を保持し、最後の1個で terminate=1 と正常な末尾を確認してから参照を更新します。 [ITU-T H.264 V15 §7.3.5、§7.4.5、§8.3–8.5、§9.3.2–3](https://www.itu.int/rec/T-REC-H.264-202408-S/en)
 
-`Intra_8x8`、P の分割とイントラ混在、B の画素復号、8×8変換、縦か横が5マクロブロック以上の画像、複数スライス・参照は対象外として拒否します。実配信は未検証です。IDR 専用の `decode_avc` は Baseline API です。
+`Intra_8x8`、`P_8x8` とそのサブ分割、P のイントラ混在、B の画素復号、8×8変換、縦か横が5マクロブロック以上の画像、複数スライス・参照は対象外として拒否します。実配信は未検証です。IDR 専用の `decode_avc` は Baseline API です。
+
+### CABAC P の16×8・8×16分割と後続参照
+
+`mb_type` の `011`（横分割）と `010`（縦分割）はコンテキスト14、15、17で読みます。list 0 の参照インデックスは0です。16×8は上から下、8×16は左から右に MVD を読みます。各成分の最初のビンは、その分割の左と上に接する分割の符号化済み MVD の絶対値和から選びます。先行分割が同じマクロブロック内にあればその値を使い、スキップと利用不能な分割はゼロを寄与します。 [ITU-T H.264 V15 §6.4.11.7、§9.3.3.1.1.7、Tables 9-13・9-37・9-41](https://www.itu.int/rec/T-REC-H.264-202408-S/en)
+
+画素復号は Baseline と共有する単一参照の動き予測を使い、先行分割の復元 MV は後続分割が参照できます。分割境界のデブロッキングは、接する4×4ブロックに輝度係数があれば境界強度2、係数がなく復元 MV が四分の一画素単位で4以上異なれば1です。フィルタ済み画像を出力と次の参照に使います。 [ITU-T H.264 V15 §8.4.1.3、§8.7.2.1](https://www.itu.int/rec/T-REC-H.264-202408-S/en)
+
+| 系列 | 照合した構文と画素 |
+| --- | --- |
+| `split_64x64` | P1 は16×8と8×16が各4個、スキップが8個。全マクロブロックの残差はゼロ。P フィルタを止めると P1 の Y/Cb/Cr が162/32/16個変わり、輝度のうち分割境界に接する57サンプル（水平27、垂直30）が変わる。P2 は輝度残差でさらに16サンプルを変える。 |
+| `residual_64x32` | P1 と P2 は16×8と8×16が各2個、スキップが4個。P2 は水平分割境界 `y=8` のすぐ上、`x=16..19, y=4..7` の4×4ブロックに輝度残差を持つ。試験はこの境界の強度が1から2に変わることを確認する。 |
+
+両系列の IDR・P1・P2・P3 は libx264 r3108 の VCL NAL を保持し、全8画像・36,864サンプルが FFmpeg と一致しました。最終 P3 は全スキップで P2 と一致し、フィルタ無効の対照との差も残ります。Astra は分割構文、MVD と復元 MV、係数位置、終端と画素を独立に照合しました。単項コードとバイパスの合成試験は上下・左右の両方で第2分割の MVD コンテキスト41/49を通り、`P_8x8` と第2分割途中の切り詰めを拒否します。破損した P1 を拒否した後に正しい P1 を再試行し、続く参照も照合します。
+
+```sh
+cabac_partitions_dir="$(mktemp -d)"
+python3 -B modules/media/testdata/avc_cabac_partitions/generate.py "$cabac_partitions_dir"
+NICO_AVC_CABAC_PARTITIONS_TESTDATA="$cabac_partitions_dir" v -prod -d media_reference test modules/media
+```
 
 ### `I_NxN` の4×4イントラ予測と I16 混在
 
@@ -139,13 +158,13 @@ python3 modules/media/testdata/avc_cabac/generate.py "$cabac_dir"
 NICO_AVC_CABAC_TESTDATA="$cabac_dir" v test modules/media
 ```
 
-Windows x64 の混在イントラ・参照画像検証用 EXE は V 0.5.1 と MinGW-w64 でクロスリンクできます。実機実行は未検証です。
+Windows x64 の P 分割・参照画像検証用 EXE は V 0.5.1 と MinGW-w64 でクロスリンクできます。実機実行は未検証です。
 
 ```sh
 build_dir="$(mktemp -d)"
-v -os windows -gc none -o "$build_dir/avc_cabac_nxn_test.c" modules/media/avc_cabac_nxn_test.v
+v -os windows -gc none -o "$build_dir/avc_cabac_partitions_test.c" modules/media/avc_cabac_partitions_test.v
 x86_64-w64-mingw32-gcc -std=gnu11 -municode \
-  -o "$build_dir/avc_cabac_nxn_test.exe" "$build_dir/avc_cabac_nxn_test.c" \
+  -o "$build_dir/avc_cabac_partitions_test.exe" "$build_dir/avc_cabac_partitions_test.c" \
   -ldbghelp -lws2_32 -ladvapi32
 ```
 
@@ -159,7 +178,7 @@ v -prod -cc gcc -d cabac_bench -stats test modules/media/avc_cabac_test.v
 
 Linux x86-64 の Cloud 環境（AMD EPYC 9V74、V 0.5.1、GCC 14.2.0）で100万ビンずつ3回測りました。状態62から MPS を繰り返す regular の中央値は26.8 ms（25.0〜27.6 ms）、ゼロを読み続ける bypass は13.7 ms（12.3〜16.3 ms）です。計測区間は算術処理とビットリーダーで、スライス構文や画素復号の処理時間は未計測です。
 
-1. 次は CABAC P の16×8・8×16分割を使う合成系列で、分割ごとの動きベクトルとデブロッキング、後続参照の画素を照合します。
+1. 次は CABAC の `P_8x8` とそのサブ分割を使う合成系列で、隣接分割の MVD コンテキスト、参照画素、デブロッキングを照合します。
 2. B の統合では、複数参照の選択、POC と DPB、fMP4 の DTS/PTS と表示順を、独立参照とフレーム単位で照合します。停止後の非ゼロ整列は現在の厳格な検証で拒否します。
 3. 画素復号を統合した後、合成720p・30 fps の300フレームでビン数、CABAC 単体時間と復号全体の中央値・p95 を別々に計測します。30 fps の1フレーム予算33.3 ms に対して、どこで時間を消費するかを比較します。
 

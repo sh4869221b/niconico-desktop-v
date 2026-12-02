@@ -144,6 +144,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
 	mut states := []AvcCabacPState{len: blocks}
 	mut filter_qps := []u8{len: blocks}
+	mut deltas := avc_motion_grid(sps.mb_width, sps.mb_height)
 	mut motion_grid := avc_motion_grid(sps.mb_width, sps.mb_height)
 	mut qp := slice_qp
 	mut previous_delta := 0
@@ -154,20 +155,24 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			left:  if x > 0 { states[pos - 1] } else { AvcCabacPState{} }
 			above: if row > 0 { states[pos - sps.mb_width] } else { AvcCabacPState{} }
 		}
-		mb := avc_cabac_p_macroblock(mut a, mut models, pps.transform8x8, n, previous_delta)!
+		mb := avc_cabac_p_macroblock(mut a, mut models, pps.transform8x8, n, previous_delta,
+			pos, mut deltas)!
 		previous_delta = mb.qp_delta
 		qp = avc_qp_after_delta(qp, mb.qp_delta)
 		filter_qps[pos] = u8(qp)
 		chroma_qp := avc_chroma_qp(qp, pps.chroma_qp_offset)
-		part := avc_p_partition(pos, sps.mb_width, 0, 0)
-		predictor := motion_grid.predict(part, mb.skipped)
-		motion := AvcMotion{
-			x: predictor.x + mb.mvd.x
-			y: predictor.y + mb.mvd.y
+		partitions := 1 + int(mb.mb_type != 0)
+		for index in 0 .. partitions {
+			part := avc_p_partition(pos, sps.mb_width, mb.mb_type, index)
+			predictor := motion_grid.predict(part, mb.skipped)
+			motion := AvcMotion{
+				x: predictor.x + mb.mvds[index].x
+				y: predictor.y + mb.mvds[index].y
+			}
+			avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
+				cb.pixels, mut cr.pixels)!
+			motion_grid.store(part, motion)
 		}
-		avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut cb.pixels, mut
-			cr.pixels)!
-		motion_grid.store(part, motion)
 		for index, block in mb.luma_blocks {
 			if block.count != 0 {
 				col4 := x * 4 + index % 4

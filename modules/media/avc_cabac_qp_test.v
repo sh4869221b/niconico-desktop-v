@@ -293,11 +293,12 @@ fn (f CabacQpFixture) check_syntax(decoder AvcDecoder, samples []Sample) ! {
 		qp = slice_qp
 		previous_delta = 0
 		mut inter := []AvcCabacPState{len: count}
+		mut deltas := avc_motion_grid(width, decoder.sps.mb_height)
 		for pos in 0 .. count {
 			left := if pos % width != 0 { inter[pos - 1] } else { AvcCabacPState{} }
 			above := if pos >= width { inter[pos - width] } else { AvcCabacPState{} }
 			mb := avc_cabac_p_macroblock(mut bins, mut prob, decoder.pps.transform8x8,
-				AvcCabacPNeighbors{left, above}, previous_delta)!
+				AvcCabacPNeighbors{left, above}, previous_delta, pos, mut deltas)!
 			assert mb.skipped == (f.skip_masks[i - 1] & (1 << pos) != 0)
 			previous_delta = mb.qp_delta
 			assert previous_delta == f.qps[i][pos] - qp

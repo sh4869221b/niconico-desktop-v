@@ -251,16 +251,17 @@ fn cabac_grid_verify_syntax(decoder AvcDecoder, samples []Sample) ! {
 		mut bins := avc_cabac_start(p_header, avc_cabac_single_slice_budget(nal.len, 4)!)!
 		mut prob := avc_cabac_p_models(qp)
 		mut history := [4]AvcCabacPState{}
+		mut deltas := avc_motion_grid(2, 2)
 		for pos in 0 .. 4 {
 			left := if pos % 2 != 0 { history[pos - 1] } else { AvcCabacPState{} }
 			above := if pos >= 2 { history[pos - 2] } else { AvcCabacPState{} }
 			mb := avc_cabac_p_macroblock(mut bins, mut prob, decoder.pps.transform8x8,
-				AvcCabacPNeighbors{left, above}, 0)!
+				AvcCabacPNeighbors{left, above}, 0, pos, mut deltas)!
 			assert mb.skipped == (idx == 3 || (idx == 2 && pos != 0))
 			if !mb.skipped {
 				assert mb.pattern == 15 && mb.luma_flags != 0 && mb.chroma_pattern == 2
 				assert mb.chroma.cb_ac.flags != 0 && mb.chroma.cr_ac.flags != 0
-				assert mb.mvd == if idx == 1 && pos == 0 {
+				assert mb.mvds[0] == if idx == 1 && pos == 0 {
 					AvcMotion{8, 8}
 				} else {
 					AvcMotion{}

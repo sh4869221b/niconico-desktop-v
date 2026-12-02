@@ -310,7 +310,8 @@ fn (mut models AvcCabacModels) chroma(mut a AvcCabac, pattern int,
 }
 
 struct AvcCabacPMacroblock {
-	mvd            AvcMotion
+	mb_type        u32
+	mvds           [2]AvcMotion
 	qp_delta       int
 	pattern        int
 	chroma_pattern int
@@ -323,7 +324,6 @@ struct AvcCabacPMacroblock {
 struct AvcCabacPState {
 	pattern    AvcCabacPattern
 	skipped    bool
-	mvd        AvcMotion
 	luma_flags int
 	cb_dc      bool
 	cr_dc      bool
@@ -335,7 +335,6 @@ fn (mb AvcCabacPMacroblock) state() AvcCabacPState {
 	return AvcCabacPState{
 		pattern:    AvcCabacPattern{true, mb.pattern, mb.chroma_pattern}
 		skipped:    mb.skipped
-		mvd:        mb.mvd
 		luma_flags: mb.luma_flags
 		cb_dc:      mb.chroma.cb_dc.count != 0
 		cr_dc:      mb.chroma.cr_dc.count != 0
@@ -350,7 +349,7 @@ struct AvcCabacPNeighbors {
 }
 
 fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x8 bool,
-	n AvcCabacPNeighbors, previous_delta int) !AvcCabacPMacroblock {
+	n AvcCabacPNeighbors, previous_delta int, pos int, mut deltas AvcMotionGrid) !AvcCabacPMacroblock {
 	left_inter := n.left.pattern.present && !n.left.skipped
 	above_inter := n.above.pattern.present && !n.above.skipped
 	if models.bin(mut a, 11 + int(left_inter) + int(above_inter))! == 1 {
@@ -358,13 +357,32 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 			skipped: true
 		}
 	}
-	// Table 9-37: only code 000 (P_L0_16x16). Ref index is inferred zero.
-	if models.bin(mut a, 14)! != 0 || models.bin(mut a, 15)! != 0 || models.bin(mut a, 16)! != 0 {
-		return error('High AVC CABAC requires P_L0_16x16 or P_Skip')
+	// Tables 9-37 and 9-41: 000=16x16, 011=16x8, 010=8x16.
+	if models.bin(mut a, 14)! != 0 {
+		return error('High AVC CABAC P intra macroblocks are unsupported')
 	}
-	mvd := AvcMotion{
-		x: models.mvd(mut a, 40, avc_abs_diff(n.left.mvd.x, 0) + avc_abs_diff(n.above.mvd.x, 0))!
-		y: models.mvd(mut a, 47, avc_abs_diff(n.left.mvd.y, 0) + avc_abs_diff(n.above.mvd.y, 0))!
+	split := models.bin(mut a, 15)! != 0
+	last_bin := models.bin(mut a, if split { 17 } else { 16 })!
+	if !split && last_bin != 0 {
+		return error('High AVC CABAC P_8x8 is unsupported')
+	}
+	mb_type := if split { u32(2 - last_bin) } else { u32(0) }
+	mut mvds := [2]AvcMotion{}
+	partitions := 1 + int(split)
+	for index in 0 .. partitions {
+		// The active list has one entry, so ref_idx_l0 is inferred zero.
+		part := avc_p_partition(pos, deltas.stride / 4, mb_type, index)
+		x, y := part.x / 4, part.y / 4
+		left := deltas.at(x - 1, y).vector
+		above := deltas.at(x, y - 1).vector
+		mvd := AvcMotion{
+			x: models.mvd(mut a, 40, avc_abs_diff(left.x, 0) + avc_abs_diff(above.x, 0))!
+			y: models.mvd(mut a, 47, avc_abs_diff(left.y, 0) + avc_abs_diff(above.y, 0))!
+		}
+		// The first partition can supply the second partition's A or B.
+		// Skipped and unavailable partitions remain zero in this syntax grid.
+		deltas.store(part, mvd)
+		mvds[index] = mvd
 	}
 	pattern, chroma_pattern := models.patterns(mut a, n.left.pattern, n.above.pattern)!
 	mut qp_delta := 0
@@ -388,7 +406,8 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 		}
 	})!
 	return AvcCabacPMacroblock{
-		mvd:            mvd
+		mb_type:        mb_type
+		mvds:           mvds
 		qp_delta:       qp_delta
 		pattern:        pattern
 		chroma_pattern: chroma_pattern
