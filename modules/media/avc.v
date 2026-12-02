@@ -240,7 +240,7 @@ fn check_sample(track Track, sample Sample, codec Codec) ! {
 }
 
 // decode_avc decodes one progressive Baseline, 8-bit 4:2:0 IDR access unit
-// containing one slice of I_PCM and/or I_16x16 macroblocks with deblocking disabled.
+// containing one slice of I_PCM, I_16x16 or Intra_4x4 macroblocks with deblocking disabled.
 pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 	check_sample(track, sample, .avc)!
 	if !sample.sync || sample.data.len > max_avc_sample {
@@ -270,6 +270,7 @@ pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
 	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
 	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
+	mut modes := []u8{len: if blocks <= max_avc_intra_macroblocks { blocks * 16 } else { 0 }, init: avc_intra4_dc}
 	for row in 0 .. sps.mb_height {
 		for col in 0 .. sps.mb_width {
 			mb_type := r.ue()!
@@ -281,7 +282,10 @@ pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 				y.decode_pcm(mut r, col, row)
 				cb.decode_pcm(mut r, col, row)
 				cr.decode_pcm(mut r, col, row)
-			} else if mb_type >= 1 && mb_type <= 24 && blocks <= max_avc_intra_macroblocks {
+			} else if mb_type == 0 && blocks <= max_avc_intra_macroblocks {
+				qp = avc_intra4(mut r, col, row, pps.chroma_qp_offset, qp, mut modes, mut
+					y, mut cb, mut cr)!
+			} else if mb_type > 0 && mb_type <= 24 && blocks <= max_avc_intra_macroblocks {
 				qp = avc_intra16(mut r, mb_type, col, row, pps.chroma_qp_offset, qp, mut
 					y, mut cb, mut cr)!
 			} else {

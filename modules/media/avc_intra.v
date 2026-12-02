@@ -73,14 +73,18 @@ fn avc_inverse_row(a int, b int, c int, d int) ![4]int {
 	return avc_checked_row([e[0] + e[3], e[1] + e[2], e[1] - e[2], e[0] - e[3]]!)!
 }
 
+fn avc_scale4(coefficient int, qp int, index int) !int {
+	parity := ((index / 4) & 1) + (index & 1)
+	factor := avc_norm4[qp % 6][[0, 2, 1]![parity]]
+	return avc_checked_transform(i64(coefficient) * factor * (1 << (qp / 6)))
+}
+
 // H.264 8.5.12. DC has already been scaled by the component's DC transform.
 fn avc_inverse_residual(coeffs [16]int, dc int, qp int) ![16]int {
 	mut scaled := [16]int{}
 	scaled[0] = dc
 	for i in 1 .. 16 {
-		parity := ((i / 4) & 1) + (i & 1)
-		factor := avc_norm4[qp % 6][[0, 2, 1]![parity]]
-		scaled[i] = avc_checked_transform(i64(coeffs[i]) * factor * (1 << (qp / 6)))!
+		scaled[i] = avc_scale4(coeffs[i], qp, i)!
 	}
 	mut rows := [16]int{}
 	mut output := [16]int{}
@@ -225,7 +229,7 @@ struct AvcPlane {
 	edge   int
 mut:
 	pixels []u8
-	counts []u8 // AC coefficient counts in raster 4x4 order.
+	counts []u8 // CAVLC coefficient counts in raster 4x4 order.
 }
 
 fn avc_plane(width int, height int, edge int) AvcPlane {
@@ -249,15 +253,21 @@ fn (mut p AvcPlane) decode_pcm(mut r Bits, x int, y int) {
 	}
 }
 
+// 6.4.3 and 6.4.7. Four 4x4 blocks per 8x8 group in raster order.
+fn avc_block_position(index int, blocks int) (int, int) {
+	if blocks == 2 {
+		return index % 2, index / 2
+	}
+	return (index % 2) + 2 * ((index / 4) % 2), ((index / 2) % 2) + 2 * (index / 8)
+}
+
 fn (mut p AvcPlane) decode_intra(mut r Bits, x int, y int, mode AvcPrediction, dc [16]int,
 	qp int, has_ac bool) ! {
 	pred := avc_predict(p.pixels, x * p.edge, y * p.edge, p.stride, p.edge, mode)!
 	blocks := p.edge / 4
 	count_stride := p.stride / 4
 	for index in 0 .. blocks * blocks {
-		// Luma visits the four 8x8 groups in raster order, then their 4x4 blocks.
-		bx := (index % 2) + if blocks == 4 { 2 * ((index / 4) % 2) } else { 0 }
-		by := ((index / 2) % 2) + if blocks == 4 { 2 * (index / 8) } else { 0 }
+		bx, by := avc_block_position(index, blocks)
 		cx := x * blocks + bx
 		cy := y * blocks + by
 		coeffs := if has_ac {
@@ -272,37 +282,51 @@ fn (mut p AvcPlane) decode_intra(mut r Bits, x int, y int, mode AvcPrediction, d
 	}
 }
 
+fn avc_chroma_prediction(mut r Bits) !AvcPrediction {
+	mode := r.ue()!
+	if mode > 3 {
+		return error('invalid AVC chroma prediction mode')
+	}
+	return [AvcPrediction.dc, .horizontal, .vertical, .plane]![mode]
+}
+
+fn avc_read_qp_delta(mut r Bits, qp int) !int {
+	delta := r.se()!
+	if delta < -26 || delta > 25 {
+		return error('invalid AVC macroblock QP delta')
+	}
+	return (qp + delta + 52) % 52
+}
+
+fn avc_decode_chroma(mut r Bits, x int, y int, pred AvcPrediction, pattern int, qp int,
+	chroma_offset int, mut cb AvcPlane, mut cr AvcPlane) ! {
+	chroma_index := avc_clip(qp + chroma_offset, 51)
+	chroma_qp := if chroma_index < 30 { chroma_index } else { avc_chroma_qp_high[chroma_index - 30] }
+	mut cb_dc := [16]int{}
+	mut cr_dc := [16]int{}
+	if pattern > 0 {
+		cb_coeffs := avc_residual(mut r, 4, -1)!
+		cr_coeffs := avc_residual(mut r, 4, -1)!
+		cb_dc = avc_chroma_dc(cb_coeffs.values, chroma_qp)!
+		cr_dc = avc_chroma_dc(cr_coeffs.values, chroma_qp)!
+	}
+	cb.decode_intra(mut r, x, y, pred, cb_dc, chroma_qp, pattern == 2)!
+	cr.decode_intra(mut r, x, y, pred, cr_dc, chroma_qp, pattern == 2)!
+}
+
 fn avc_intra16(mut r Bits, mb_type u32, x int, y int, chroma_offset int, qp int,
 	mut luma AvcPlane, mut cb AvcPlane, mut cr AvcPlane) !int {
 	// Table 7-11 orders the flags by prediction mode, chroma pattern, then luma pattern.
 	mode_index := int(mb_type) - 1
 	luma_mode := [AvcPrediction.vertical, .horizontal, .dc, .plane]![mode_index % 4]
 	chroma_pattern := (mode_index / 4) % 3
-	chroma_mode := r.ue()!
-	if chroma_mode > 3 {
-		return error('invalid AVC chroma prediction mode')
-	}
-	chroma_pred := [AvcPrediction.dc, .horizontal, .vertical, .plane]![chroma_mode]
-	delta := r.se()!
-	if delta < -26 || delta > 25 {
-		return error('invalid AVC macroblock QP delta')
-	}
-	next_qp := (qp + delta + 52) % 52
-	chroma_index := avc_clip(next_qp + chroma_offset, 51)
-	chroma_qp := if chroma_index < 30 { chroma_index } else { avc_chroma_qp_high[chroma_index - 30] }
+	chroma_pred := avc_chroma_prediction(mut r)!
+	next_qp := avc_read_qp_delta(mut r, qp)!
 	luma_context := avc_coefficient_context(luma.counts, x * 4, y * 4, luma.stride / 4)
 	luma_coeffs := avc_residual(mut r, 16, luma_context)!
 	luma_dc := avc_luma_dc(luma_coeffs.values, next_qp)!
 	luma.decode_intra(mut r, x, y, luma_mode, luma_dc, next_qp, mode_index >= 12)!
-	mut cb_dc := [16]int{}
-	mut cr_dc := [16]int{}
-	if chroma_pattern > 0 {
-		cb_coeffs := avc_residual(mut r, 4, -1)!
-		cr_coeffs := avc_residual(mut r, 4, -1)!
-		cb_dc = avc_chroma_dc(cb_coeffs.values, chroma_qp)!
-		cr_dc = avc_chroma_dc(cr_coeffs.values, chroma_qp)!
-	}
-	cb.decode_intra(mut r, x, y, chroma_pred, cb_dc, chroma_qp, chroma_pattern == 2)!
-	cr.decode_intra(mut r, x, y, chroma_pred, cr_dc, chroma_qp, chroma_pattern == 2)!
+	avc_decode_chroma(mut r, x, y, chroma_pred, chroma_pattern, next_qp, chroma_offset, mut
+		cb, mut cr)!
 	return next_qp
 }

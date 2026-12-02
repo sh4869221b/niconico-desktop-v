@@ -9,9 +9,10 @@ CASES = (
     ("gradient", 32, 32, 36),
     ("hard", 32, 32, 18),
     ("hard", 64, 48, 42),
-    ("gradient", 32, 32, 24),  # Baseline with I_NxN, outside the supported subset.
+    ("gradient", 32, 32, 24),
+    ("directions", 96, 96, 24),
+    ("deblock", 32, 32, 24),
 )
-REJECTED = ("gradient", 32, 32, 24)
 
 
 def planar(width, height, planes):
@@ -24,13 +25,24 @@ def planar(width, height, planes):
 
 
 def image(pattern, width, height):
+    if pattern == "directions":
+        # Changes direction at each macroblock to exercise varied Intra_4x4 modes.
+        dx = (1, 2, 0, -1, -2, 1, 3, 2, -3)
+        dy = (0, 1, 1, 2, 1, 3, -2, 3, -1)
+        luma = bytes(
+            32 + ((x * dx[k] + y * dy[k]) // 2 % 21) * 8
+            for y in range(height)
+            for x in range(width)
+            for k in [((x // 16) + (width // 16) * (y // 16)) % len(dx)]
+        )
+        return luma + bytes([100, 132]) * (width * height // 4)
     if pattern == "half":
         planes = (
             lambda x, y: 129 if x < width // 2 else 127,
             lambda x, y: 128,
             lambda x, y: 128,
         )
-    elif pattern == "gradient":
+    elif pattern in ("gradient", "deblock"):
         planes = (
             lambda x, y: 80 + 2 * x + y,
             lambda x, y: 90 + x + 2 * y,
@@ -62,17 +74,22 @@ def main():
         pattern, width, height, qp = case
         stem = f"{pattern}-{width}x{height}-{qp}"
         video = target / (stem + ".mp4")
+        params = "ipratio=1:keyint=1:scenecut=0"
+        if pattern != "deblock":
+            params += ":no-deblock=1"
+        if pattern != "directions":
+            params += ":partitions=none"
+        params += ":threads=1"
         ffmpeg(
             "-f", "rawvideo", "-pixel_format", "yuv420p",
             "-video_size", f"{width}x{height}", "-framerate", "1", "-i", "pipe:0",
             "-frames:v", "1", "-c:v", "libx264", "-profile:v", "baseline",
-            "-qp", str(qp), "-x264-params",
-            "ipratio=1:keyint=1:scenecut=0:no-deblock=1:partitions=none:threads=1",
+            "-qp", str(qp), "-x264-params", params,
             "-bsf:v", "filter_units=remove_types=6",
             "-movflags", "empty_moov+default_base_moof", "-use_editlist", "0",
             "-f", "mp4", video, input=image(pattern, width, height),
         )
-        if case != REJECTED:
+        if pattern != "deblock":
             ffmpeg(
                 "-i", video, "-frames:v", "1", "-pix_fmt", "yuv420p",
                 "-f", "rawvideo", target / (stem + ".yuv"),
