@@ -177,6 +177,38 @@ fn test_avc_b_mmco1_pair_uses_the_same_current_pic_num_across_wrap() ! {
 	assert plan.adaptive && plan.remove_slots == [1, 2]! && bits.pos == 16
 }
 
+fn test_avc_p_mmco1_pair_preserves_picnum_and_poc_wrap() ! {
+	mut previous := avc_multiref_test_window(1, [u32(0), 15, 13])
+	previous.pocs[0] = AvcPoc0{15, 0, 15, 15}
+	// Both differences are relative to current frame_num 1, targeting
+	// signed PicNums -1 and -3 in the old DPB.
+	mut bits := Bits{
+		data: [u8(0xa4), 0x89]
+	}
+	assert bits.read(1)! == 1
+	diffs := avc_mmco1_differences(mut bits, bits.ue()!, 'P')!
+	assert bits.pos == 16 && diffs == [i64(2), 4]!
+	marking := previous.mmco1_removals(diffs, 16, 'P')!
+	assert marking.adaptive && marking.remove_slots == [1, 2]!
+	assert previous.short_term_slots(16)[..3] == [u8(0), 1, 2]
+
+	poc := AvcPoc0Syntax{1, 0}.derive(4, previous.pocs[0], false)!
+	mut decoder := AvcDecoder{
+		sps:       Sps{
+			max_refs:   3
+			frame_bits: 4
+		}
+		reference: previous
+	}
+	decoder.store_avc_reference(AvcDecodedPicture{ poc: poc, marking: marking }, previous,
+		false)!
+	stored := decoder.reference or { return error('missing P window after wrap') }
+	assert stored.count == 2 && stored.next_frame == 2
+	assert stored.frame_nums[..2] == [u32(1), 0]
+	assert stored.short_term_slots(16)[..2] == [u8(0), 1]
+	assert stored.pocs[0] == AvcPoc0{1, 16, 17, 17}
+}
+
 fn test_avc_adaptive_marking_rejects_a_duplicate_after_frame_num_wrap() ! {
 	previous := avc_multiref_test_window(0, [u32(15), 0])
 	mut decoder := AvcDecoder{
@@ -187,7 +219,7 @@ fn test_avc_adaptive_marking_rejects_a_duplicate_after_frame_num_wrap() ! {
 		reference:            previous
 		b_between_references: true
 	}
-	marking := previous.mmco1_removal(1, 16, 'P')!
+	marking := previous.mmco1_removals([i64(1), 0]!, 16, 'P')!
 	assert marking.remove_slots[0] == 0
 	if _ := decoder.store_avc_reference(AvcDecodedPicture{ marking: marking }, previous,
 		false)

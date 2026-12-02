@@ -246,13 +246,13 @@ fn avc_crop_plane(source []u8, stride int, left int, top int, width int, height 
 }
 
 struct AvcPSliceHeader {
-	qp               int
-	deblock          AvcDeblock
-	weights          AvcPredWeightTable
-	poc              AvcPoc0Syntax
-	active_refs      int
-	modifications    AvcPReferenceModifications
-	mmco1_difference i64
+	qp                int
+	deblock           AvcDeblock
+	weights           AvcPredWeightTable
+	poc               AvcPoc0Syntax
+	active_refs       int
+	modifications     AvcPReferenceModifications
+	mmco1_differences [2]i64
 }
 
 // 7.3.3: frame_num and POC precede the reference-list syntax.
@@ -284,20 +284,20 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !AvcPSliceHeader {
 	} else {
 		AvcPredWeightTable{}
 	}
-	mut mmco1_difference := i64(0)
+	mut mmco1_differences := [2]i64{}
 	if r.read(1)! != 0 {
 		if !pps.cabac {
 			return error('AVC adaptive reference marking is unsupported')
 		}
 		command := r.ue()!
-		mmco1_difference = avc_mmco1_difference(mut r, command, 'P')!
+		mmco1_differences = avc_mmco1_differences(mut r, command, 'P')!
 	}
 	if pps.cabac && r.ue()! != 0 {
 		return error('High AVC CABAC P requires cabac_init_idc 0')
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
-	return AvcPSliceHeader{qp, deblock, weights, poc, active_refs, modifications, mmco1_difference}
+	return AvcPSliceHeader{qp, deblock, weights, poc, active_refs, modifications, mmco1_differences}
 }
 
 struct AvcMotion {
