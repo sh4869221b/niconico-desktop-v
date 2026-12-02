@@ -1,5 +1,6 @@
 module media
 
+import encoding.hex
 import os
 import time
 
@@ -21,6 +22,45 @@ fn test_cabac_context_initialization_clips_qp_and_floors_negative_products() {
 	assert avc_cabac_context(23, 33, 21) == AvcCabacContext{}
 	assert avc_cabac_context(23, 33, 22) == AvcCabacContext{
 		mps: 1
+	}
+}
+
+fn test_cabac_qp_delta_unary_signs_contexts_and_bounds() ! {
+	// ITU-T Table 9-3 unary lengths 0,1,2,0,49,52,2. The independent
+	// arithmetic interval is packed MSB-first; 58 bits are consumed.
+	mut entropy := avc_cabac_start(Bits{ data: hex.decode('c7f8800a8c716800')! }, 120)!
+	mut models := avc_cabac_p_models(20)
+	mut previous := 0
+	mut qp := 20
+	for i, delta in [0, 1, -1, 0, 25, -26, -1]! {
+		previous = models.qp_delta(mut entropy, previous)!
+		assert previous == delta
+		qp = avc_qp_after_delta(qp, delta)
+		assert qp == [20, 21, 20, 20, 45, 19, 18]![i]
+	}
+	assert entropy.bits.pos == 58
+	assert avc_qp_after_delta(51, 1) == 0
+	assert avc_qp_after_delta(0, -1) == 51
+
+	// Length 51 would be +26, and 53 leading ones exceed the largest code.
+	for data in ['f700094800', 'f700089800'] {
+		mut invalid := avc_cabac_start(Bits{ data: hex.decode(data)! }, 60)!
+		mut probs := avc_cabac_i_models(20)
+		if _ := probs.qp_delta(mut invalid, 0) {
+			assert false, 'accepted an invalid CABAC macroblock QP delta'
+		} else {
+			assert err.msg() == 'invalid AVC macroblock QP delta'
+		}
+		assert invalid.bins_left == if data == 'f700094800' {
+			8
+		} else {
+			7
+		}
+	}
+	mut short := avc_cabac_start(Bits{ data: hex.decode('f70008f0')! }, 60)!
+	mut probs := avc_cabac_p_models(20)
+	if _ := probs.qp_delta(mut short, 0) {
+		assert false, 'accepted a truncated CABAC macroblock QP delta'
 	}
 }
 

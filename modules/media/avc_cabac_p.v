@@ -20,6 +20,22 @@ fn (mut models AvcCabacModels) bin(mut a AvcCabac, index int) !int {
 	return a.regular(mut models.contexts[index])
 }
 
+// 9.3.2.7 and 9.3.3.1.1.5. The first bin depends on the previous MB in
+// decoding order, including at row boundaries. An absent delta is inferred zero.
+fn (mut models AvcCabacModels) qp_delta(mut a AvcCabac, previous_delta int) !int {
+	for mapped in 0 .. 53 {
+		index := if mapped == 0 { 60 + int(previous_delta != 0) } else { 62 + int(mapped > 1) }
+		if models.bin(mut a, index)! != 0 {
+			continue
+		}
+		if mapped == 51 { // +26 is invalid, while 52 maps to -26.
+			break
+		}
+		return if mapped & 1 == 0 { -(mapped / 2) } else { (mapped + 1) / 2 }
+	}
+	return error('invalid AVC macroblock QP delta')
+}
+
 // 9.3.2.3. The escape is unsigned and uses bypass bins. Its known ceiling
 // bounds both the prefix loop and subsequent binary part.
 fn avc_cabac_exp_suffix(mut a AvcCabac, order int, limit int) !int {
@@ -257,6 +273,7 @@ fn (mut models AvcCabacModels) chroma(mut a AvcCabac, pattern int,
 
 struct AvcCabacPMacroblock {
 	mvd            AvcMotion
+	qp_delta       int
 	pattern        int
 	chroma_pattern int
 	luma_flags     int
@@ -299,7 +316,7 @@ struct AvcCabacPNeighbors {
 }
 
 fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x8 bool,
-	n AvcCabacPNeighbors) !AvcCabacPMacroblock {
+	n AvcCabacPNeighbors, previous_delta int) !AvcCabacPMacroblock {
 	left_inter := n.left.present && !n.left.skipped
 	above_inter := n.above.present && !n.above.skipped
 	if models.bin(mut a, 11 + int(left_inter) + int(above_inter))! == 1 {
@@ -325,13 +342,12 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 	}
 	mut blocks := [16]AvcCoefficients{}
 	mut flags := 0
+	mut qp_delta := 0
 	if pattern != 0 || chroma_pattern != 0 {
 		if pattern != 0 && transform8x8 && models.bin(mut a, 399)! != 0 {
 			return error('High AVC CABAC 8x8 transform is unsupported')
 		}
-		if models.bin(mut a, 60)! != 0 {
-			return error('High AVC CABAC requires mb_qp_delta zero')
-		}
+		qp_delta = models.qp_delta(mut a, previous_delta)!
 		mut nonzero := 0
 		luma_edges := AvcCabacBlockEdges{
 			left:  n.left.luma_flags
@@ -368,6 +384,7 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 	})!
 	return AvcCabacPMacroblock{
 		mvd:            mvd
+		qp_delta:       qp_delta
 		pattern:        pattern
 		chroma_pattern: chroma_pattern
 		luma_flags:     flags

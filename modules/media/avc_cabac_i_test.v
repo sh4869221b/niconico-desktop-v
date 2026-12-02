@@ -72,7 +72,7 @@ fn cabac_i16_verify_syntax(decoder AvcDecoder, samples []Sample, fixture CabacI1
 	mut models := avc_cabac_i_models(slice.qp)
 	assert models.bin(mut a, 3)! == 1
 	assert a.terminate()! == 0 // Compressed I16, not I_PCM.
-	mb := avc_cabac_i16_macroblock(mut a, mut models, AvcCabacI16Neighbors{})!
+	mb := avc_cabac_i16_macroblock(mut a, mut models, AvcCabacI16Neighbors{}, 0)!
 	assert mb.luma_dc.values[0] == fixture.idr_dc[0]
 	assert mb.luma_dc.count == 1
 	assert mb.chroma.cb_dc.values[0] == fixture.idr_dc[1]
@@ -88,7 +88,7 @@ fn cabac_i16_verify_syntax(decoder AvcDecoder, samples []Sample, fixture CabacI1
 	mut entropy := avc_cabac_start(p_header, avc_cabac_single_slice_budget(p.len, 1)!)!
 	mut p_models := avc_cabac_p_models(qp)
 	p_mb := avc_cabac_p_macroblock(mut entropy, mut p_models, decoder.pps.transform8x8,
-		AvcCabacPNeighbors{})!
+		AvcCabacPNeighbors{}, 0)!
 	assert !p_mb.skipped
 	assert p_mb.mvd == AvcMotion{}
 	assert p_mb.pattern == 0
@@ -258,7 +258,7 @@ fn cabac_ac_verify_native_syntax(track Track, samples []Sample, fixture CabacAcF
 		mb := avc_cabac_i16_macroblock(mut entropy, mut models, AvcCabacI16Neighbors{
 			left:  if fixture.width == 32 { i_state } else { AvcCabacI16State{} }
 			above: if fixture.height == 32 { i_state } else { AvcCabacI16State{} }
-		})!
+		}, 0)!
 		mode := if i == 1 && fixture.height == 32 {
 			AvcPrediction.vertical
 		} else {
@@ -282,7 +282,7 @@ fn cabac_ac_verify_native_syntax(track Track, samples []Sample, fixture CabacAcF
 			AvcCabacPNeighbors{
 			left:  if fixture.width == 32 { p_state } else { AvcCabacPState{} }
 			above: if fixture.height == 32 { p_state } else { AvcCabacPState{} }
-		})!
+		}, 0)!
 		assert mb.skipped == !motion
 		if motion {
 			assert mb.pattern == 15 && mb.chroma_pattern == 2

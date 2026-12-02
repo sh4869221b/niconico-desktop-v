@@ -36,7 +36,8 @@ fn cabac_p_trace(decoder AvcDecoder, sample Sample) !(AvcCabacPMacroblock, int) 
 	assert !deblock.enabled
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, 1)!)!
 	mut models := avc_cabac_p_models(qp)
-	mb := avc_cabac_p_macroblock(mut a, mut models, decoder.pps.transform8x8, AvcCabacPNeighbors{})!
+	mb := avc_cabac_p_macroblock(mut a, mut models, decoder.pps.transform8x8, AvcCabacPNeighbors{},
+		0)!
 	a.end_macroblock(true)!
 	return mb, a.bits.pos
 }

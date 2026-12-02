@@ -26,6 +26,9 @@ const avc_cabac_p_params = [
 	[52, -3, 81]!,
 	[53, 0, 88]!,
 	[60, 0, 41]!,
+	[61, 0, 63]!,
+	[62, 0, 63]!,
+	[63, 0, 63]!,
 	// Coded block pattern and luma 4x4 coded_block_flag (9-18).
 	[73, -27, 126]!,
 	[74, -28, 98]!,

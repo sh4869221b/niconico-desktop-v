@@ -229,7 +229,7 @@ struct AvcPlane {
 	edge   int
 mut:
 	pixels []u8
-	counts []u8 // CAVLC coefficient counts in raster 4x4 order.
+	counts []u8 // Coefficient counts in raster 4x4 order.
 }
 
 fn avc_plane(width int, height int, edge int) AvcPlane {
@@ -295,6 +295,11 @@ fn avc_read_qp_delta(mut r Bits, qp int) !int {
 	if delta < -26 || delta > 25 {
 		return error('invalid AVC macroblock QP delta')
 	}
+	return avc_qp_after_delta(qp, delta)
+}
+
+// H.264 Eq. 7-39 for 8-bit luma and a validated delta in [-26, 25].
+fn avc_qp_after_delta(qp int, delta int) int {
 	return (qp + delta + 52) % 52
 }
 

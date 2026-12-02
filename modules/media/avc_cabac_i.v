@@ -11,6 +11,7 @@ fn avc_cabac_i_models(qp int) AvcCabacModels {
 struct AvcCabacI16Macroblock {
 	luma_mode   AvcPrediction
 	chroma_mode int
+	qp_delta    int
 	luma_dc     AvcCoefficients
 	luma_ac     AvcCabacAcBlocks
 	chroma      AvcCabacChroma
@@ -59,7 +60,7 @@ fn (n AvcCabacI16Neighbors) ac_edges(left_ac int, above_ac int, all_flags int) A
 
 // Table 9-36 after the initial one and a zero termination bin.
 fn avc_cabac_i16_macroblock(mut a AvcCabac, mut models AvcCabacModels,
-	n AvcCabacI16Neighbors) !AvcCabacI16Macroblock {
+	n AvcCabacI16Neighbors, previous_delta int) !AvcCabacI16Macroblock {
 	has_luma_ac := models.bin(mut a, 6)! == 1
 	chroma_pattern := if models.bin(mut a, 7)! == 1 { 1 + models.bin(mut a, 8)! } else { 0 }
 	pred_mode := 2 * models.bin(mut a, 9)! + models.bin(mut a, 10)!
@@ -74,9 +75,7 @@ fn avc_cabac_i16_macroblock(mut a AvcCabac, mut models AvcCabacModels,
 			chroma_mode++
 		}
 	}
-	if models.bin(mut a, 60)! != 0 {
-		return error('High AVC CABAC requires mb_qp_delta zero')
-	}
+	qp_delta := models.qp_delta(mut a, previous_delta)!
 	luma_dc := if models.bin(mut a, 85 + n.dc_inc(n.left.luma_dc, n.above.luma_dc))! == 1 {
 		models.residual(mut a, avc_cabac_i16_dc_layout)!
 	} else {
@@ -99,6 +98,7 @@ fn avc_cabac_i16_macroblock(mut a AvcCabac, mut models AvcCabacModels,
 	return AvcCabacI16Macroblock{
 		luma_mode:   [AvcPrediction.vertical, .horizontal, .dc, .plane]![pred_mode]
 		chroma_mode: chroma_mode
+		qp_delta:    qp_delta
 		luma_dc:     luma_dc
 		luma_ac:     luma_ac
 		chroma:      chroma

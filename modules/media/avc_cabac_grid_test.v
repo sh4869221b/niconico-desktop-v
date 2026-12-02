@@ -228,7 +228,8 @@ fn cabac_grid_verify_syntax(decoder AvcDecoder, samples []Sample) ! {
 		above := if pos >= 2 { states[pos - 2] } else { AvcCabacI16State{} }
 		assert models.bin(mut entropy, 3 + int(left.present) + int(above.present))! == 1
 		assert entropy.terminate()! == 0
-		mb := avc_cabac_i16_macroblock(mut entropy, mut models, AvcCabacI16Neighbors{left, above})!
+		mb := avc_cabac_i16_macroblock(mut entropy, mut models, AvcCabacI16Neighbors{left, above},
+			0)!
 		assert mb.luma_mode == if pos >= 2 {
 			AvcPrediction.vertical
 		} else {
@@ -254,7 +255,7 @@ fn cabac_grid_verify_syntax(decoder AvcDecoder, samples []Sample) ! {
 			left := if pos % 2 != 0 { history[pos - 1] } else { AvcCabacPState{} }
 			above := if pos >= 2 { history[pos - 2] } else { AvcCabacPState{} }
 			mb := avc_cabac_p_macroblock(mut bins, mut prob, decoder.pps.transform8x8,
-				AvcCabacPNeighbors{left, above})!
+				AvcCabacPNeighbors{left, above}, 0)!
 			assert mb.skipped == (idx == 3 || (idx == 2 && pos != 0))
 			if !mb.skipped {
 				assert mb.pattern == 15 && mb.luma_flags != 0 && mb.chroma_pattern == 2

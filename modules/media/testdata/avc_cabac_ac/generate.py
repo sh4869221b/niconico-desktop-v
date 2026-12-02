@@ -41,14 +41,15 @@ def ffmpeg(*args, data=None):
     ).stdout
 
 
-def encode(data, width, height, path):
+def encode(data, width, height, path, params=PARAMS, rate=("-qp", "20")):
     ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{width}x{height}",
            "-r", "5", "-i", "pipe:0", "-c:v", "libx264", "-profile:v", "high",
-           "-qp", "20", "-x264-params", PARAMS, "-f", "h264", path, data=data)
+           *rate, "-x264-params", params, "-f", "h264", path, data=data)
 
 
-def decode(path):
-    return ffmpeg("-threads", "1", "-i", path, "-pix_fmt", "yuv420p",
+def decode(path, skip_loop_filter=None):
+    options = () if skip_loop_filter is None else ("-skip_loop_filter", skip_loop_filter)
+    return ffmpeg("-threads", "1", *options, "-i", path, "-pix_fmt", "yuv420p",
                   "-f", "rawvideo", "pipe:1")
 
 
@@ -164,6 +165,93 @@ def generate_dc_neighbors(dest, path):
         (dest / (name + ".yuv")).write_bytes(pixels)
 
 
+def write_adaptive_qp_sequence(dest, path, name, width, height, params, rate, source, deblock):
+    size = width * height * 3 // 2
+    encode(source, width, height, path, params, rate)
+    reconstructed = decode(path)
+    assert len(reconstructed) == 3 * size
+    units = vcl(path)
+    p2 = reconstructed[2 * size:]
+    # Feed the reconstructed P2 back so that the encoder emits a native skip P3.
+    encode(source + p2, width, height, path, params, rate)
+    assert [nal[0] & 31 for nal in vcl(path)] == [5, 1, 1, 1]
+    assert vcl(path)[:3] == units
+    video = dest / (name + ".mp4")
+    mux(path, video)
+    expected = decode(video)
+    assert expected == reconstructed + p2
+    (dest / (name + ".yuv")).write_bytes(expected)
+    if deblock:
+        # These controls decode the same bytes while disabling loop filtering.
+        unfiltered = decode(video, "all")
+        inter_unfiltered = decode(video, "nokey")
+        assert expected[:size] != unfiltered[:size]
+        assert expected[:size] == inter_unfiltered[:size]
+        assert expected[size:2 * size] != inter_unfiltered[size:2 * size]
+        (dest / (name + "_unfiltered.yuv")).write_bytes(unfiltered)
+        (dest / (name + "_inter_unfiltered.yuv")).write_bytes(inter_unfiltered)
+
+
+def generate_adaptive_qp(dest, path):
+    cases = (
+        ("aq_2x2", 32, 32, 19, 1, 2, 3, False),
+        ("aq_deblock_2x3", 32, 48, 23, 1.3, 0, 5, True),
+        ("aq_deblock_1x3", 16, 48, 23, 1.3, 2, 5, True),
+    )
+    amplitudes = (8, 18, 8, 18, 8, 8)
+    for name, width, height, crf, strength, chroma_offset, stripe, deblock in cases:
+        # Alternating texture energy gives x264's AQ different QPs by macroblock.
+        first = bytes(
+            base + 1 + (amplitudes[x * scale // 16 + (y * scale // 16) * (width // 16)]
+                        if y % 4 < 2 and (x // 4 + y // 4) % 3 == 0 else 0)
+            for base, scale in ((100, 1), (127, 2), (130, 2))
+            for y in range(height // scale) for x in range(width // scale)
+        )
+        count = width * height // 256
+        second = grid_source(first, width, height, 2, 0, stripe, range(count))
+        third = grid_source(second, width, height, 0, 0, stripe, (count - 1,))
+        source = first + second + third
+        params = PARAMS.replace("no-deblock=1", "deblock=3,2") if deblock else PARAMS
+        params += f":aq-mode=1:aq-strength={strength}:mbtree=0:chroma-qp-offset={chroma_offset}"
+        rate = ("-crf", str(crf))
+        write_adaptive_qp_sequence(dest, path, name, width, height, params, rate, source, deblock)
+
+
+def generate_aq_skip(dest, path):
+    width, height = 48, 32
+    size = width * height * 3 // 2
+    levels = (0, 17, -11, -16, 3, 7)
+    first = bytearray()
+    for plane, scale in enumerate((1, 2, 2)):
+        for y in range(height // scale):
+            for x in range(width // scale):
+                block = x * scale // 16 + 3 * (y * scale // 16)
+                delta = 1 + (5 + 9 * block) % 33
+                active = x % 4 < 2 and (x // 4 + y // 4) % 3 == 0
+                first.append(99 + 9 * plane + levels[block] + (delta if active else 0))
+
+    def luma_patch(reference, blocks, increment):
+        patched = bytearray(reference)
+        for block in blocks:
+            x, y = (block % 3) * 16, (block // 3) * 16
+            for row in range(4):
+                for col in range(row % 2, 4, 2):
+                    patched[(y + row) * width + x + col] += increment
+        return patched
+
+    params = PARAMS + ":aq-mode=1:aq-strength=1:mbtree=0:rc-lookahead=0"
+    rate = ("-crf", "21")
+    encode(first, width, height, path, params, rate)
+    idr = decode(path)
+    second = luma_patch(idr, (0, 1, 3, 5), 6)
+    encode(first + second, width, height, path, params, rate)
+    first_two = decode(path)
+    assert first_two[:size] == idr
+    third = luma_patch(first_two[size:], (0,), 5)
+    write_adaptive_qp_sequence(dest, path, "aq_skip_3x2", width, height, params, rate,
+                               first + second + third, False)
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -198,6 +286,8 @@ def generate(dest):
         for grid in GRIDS:
             generate_grid(dest, path, *grid)
         generate_dc_neighbors(dest, path)
+        generate_adaptive_qp(dest, path)
+        generate_aq_skip(dest, path)
 
 
 if __name__ == "__main__":
