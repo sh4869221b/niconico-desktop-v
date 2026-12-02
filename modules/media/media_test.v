@@ -1,0 +1,427 @@
+module media
+
+import crypto.sha256
+import encoding.binary
+import os
+import rand
+
+const master_fixture = '#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Mono",DEFAULT=YES,URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=123456,CODECS="avc1.42000a,mp4a.40.2",AUDIO="audio"
+video.m3u8
+'
+
+const media_fixture = '#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:1
+#EXT-X-MEDIA-SEQUENCE:42
+#EXT-X-DISCONTINUITY-SEQUENCE:11
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:0.021333,
+first.m4s
+#EXT-X-DISCONTINUITY
+#EXT-X-MAP:URI="new-init.mp4"
+#EXTINF:0.021333,
+second.m4s
+#EXT-X-ENDLIST
+'
+
+fn word(value u32) []u8 {
+	mut result := []u8{len: 4}
+	binary.big_endian_put_u32(mut result, value)
+	return result
+}
+
+fn fixture_box(kind string, parts ...[]u8) []u8 {
+	mut length := 8
+	for part in parts {
+		length += part.len
+	}
+	mut result := word(u32(length))
+	result << kind.bytes()
+	for part in parts {
+		result << part
+	}
+	return result
+}
+
+fn fixture_track(id u32, timescale u32, video bool, config []u8) []u8 {
+	entry_name, entry_size, config_name, handler := if video {
+		'avc1', 78, 'avcC', 'vide'
+	} else {
+		'mp4a', 28, 'esds', 'soun'
+	}
+	mut entry := []u8{len: entry_size}
+	entry[7] = 1
+	entry_box := fixture_box(entry_name, entry, fixture_box(config_name, config))
+	sample_table := fixture_box('stbl', fixture_box('stsd', word(0), word(1), entry_box))
+	data_ref := fixture_box('dref', word(0), word(1), fixture_box('url ', word(1)))
+	media_info := fixture_box('minf', fixture_box('dinf', data_ref), sample_table)
+	media_box := fixture_box('mdia', fixture_box('mdhd', word(0), word(0), word(0), word(timescale),
+		word(0), word(0)), fixture_box('hdlr', word(0), word(0), handler.bytes(), []u8{len: 12}),
+		media_info)
+	return fixture_box('trak', fixture_box('tkhd', word(3), word(0), word(0), word(id),
+		[]u8{len: 68}), media_box)
+}
+
+fn fixture_avcc() []u8 {
+	return [u8(1), 66, 0, 10, 255, 225, 0, 6, 0x67, 0x42, 0, 0x0a, 0xda, 0x79, 1, 0, 4, 0x68, 0xce,
+		0x3c, 0x80]
+}
+
+fn fixture_esds() []u8 {
+	return [
+		u8(0),
+		0,
+		0,
+		0,
+		3,
+		25,
+		0,
+		1,
+		0,
+		4,
+		17,
+		0x40,
+		0x15,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		5,
+		2,
+		0x11,
+		0x88,
+		6,
+		1,
+		2,
+	]
+}
+
+fn fixture_init() []u8 {
+	video := fixture_track(1, 90000, true, fixture_avcc())
+	audio := fixture_track(2, 48000, false, fixture_esds())
+	mvex := fixture_box('mvex', fixture_box('trex', word(0), word(1), word(1), word(1920),
+		word(0), word(0)), fixture_box('trex', word(0), word(2), word(1), word(1024),
+		word(4), word(0)))
+	mut data := fixture_box('ftyp', 'iso6'.bytes(), word(0), 'iso6'.bytes())
+	data << fixture_box('moov', fixture_box('mvhd', []u8{len: 12}, word(1000), []u8{len: 84}),
+		video, audio, mvex)
+	return data
+}
+
+fn fixture_yuv() []u8 {
+	mut data := []u8{cap: 384}
+	for i in 0 .. 256 {
+		data << u8(if i in [1, 2] { i - 1 } else { i })
+	}
+	data << []u8{len: 64, init: 0x40}
+	data << []u8{len: 64, init: 0xc0}
+	return data
+}
+
+fn fixture_idr_nal(rbsp []u8) []u8 {
+	mut nal := [u8(0x65)]
+	mut zeros := 0
+	for byte in rbsp {
+		if zeros == 2 && byte <= 3 {
+			nal << u8(3)
+			zeros = 0
+		}
+		nal << byte
+		zeros = if byte == 0 { zeros + 1 } else { 0 }
+	}
+	return nal
+}
+
+fn fixture_avc_sample() []u8 {
+	mut rbsp := [u8(0xb8), 0x4a, 0x0d, 0x00]
+	rbsp << fixture_yuv()
+	rbsp << u8(0x80)
+	nal := fixture_idr_nal(rbsp)
+	mut sample := word(u32(nal.len))
+	sample << nal
+	return sample
+}
+
+fn fixture_aac_sample() []u8 {
+	return [u8(0x00), 0xc8, 0x00, 0x07]
+}
+
+fn fixture_moof(video_offset int, audio_offset int, video_size int, audio_count u32) []u8 {
+	video := fixture_box('traf', fixture_box('tfhd', word(0x020000), word(1)), fixture_box('tfdt',
+		word(0x01000000), word(0), word(100)), fixture_box('trun', word(0x01000a01), word(1),
+		word(u32(video_offset)), word(u32(video_size)), word(u32(-120))))
+	audio := fixture_box('traf', fixture_box('tfhd', word(0x020000), word(2)), fixture_box('tfdt',
+		word(0), word(200)), fixture_box('trun', word(1), word(audio_count), word(u32(audio_offset))),
+		fixture_box('trun', word(0), word(1)))
+	return fixture_box('moof', fixture_box('mfhd', word(0), word(1)), video, audio)
+}
+
+fn fixture_fragment(video_offset_delta int, audio_offset_delta int, size_delta int, count u32) []u8 {
+	video := fixture_avc_sample()
+	audio := fixture_aac_sample()
+	offset := fixture_moof(0, 0, 0, 0).len + 8
+	mut result := fixture_box('styp', 'msdh'.bytes(), word(0))
+	result << fixture_moof(offset + video_offset_delta, offset + video.len + audio_offset_delta,
+		video.len + size_delta, count)
+	result << fixture_box('mdat', video, audio, audio)
+	return result
+}
+
+fn test_synthetic_hls_fmp4_to_yuv_and_pcm() ! {
+	master := parse_playlist(master_fixture)!
+	assert master.kind == .master
+	assert master.variants.len == 1
+	assert master.variants[0].uri == 'video.m3u8'
+	assert master.variants[0].codecs == 'avc1.42000a,mp4a.40.2'
+	assert master.variants[0].audio_group == master.audio[0].group_id
+	assert master.audio[0].uri == 'audio.m3u8'
+	assert master.audio[0].is_default
+
+	playlist := parse_playlist(media_fixture.replace('\n', '\r\n'))!
+	assert playlist.kind == .media
+	assert playlist.end_list
+	assert playlist.target_duration == 1
+	assert playlist.segments[0].init_uri == 'init.mp4'
+	assert playlist.segments[0].uri == 'first.m4s'
+	assert playlist.segments[0].sequence == 42
+	assert !playlist.segments[0].discontinuity
+	assert playlist.segments[0].discontinuity_sequence == 11
+	assert playlist.segments[1].init_uri == 'new-init.mp4'
+	assert playlist.segments[1].sequence == 43
+	assert playlist.segments[1].discontinuity
+	assert playlist.segments[1].discontinuity_sequence == 12
+
+	// A source supplies the bytes associated with the HLS references.
+	resources := {
+		'init.mp4':  fixture_init()
+		'first.m4s': fixture_fragment(0, 0, 0, 1)
+	}
+	init := parse_init(resources[playlist.segments[0].init_uri])!
+	samples := demux_fragment(init, resources[playlist.segments[0].uri])!
+	assert init.tracks.len == 2
+	assert samples.len == 3
+	assert samples[0].track_id == 1
+	assert samples[0].dts == 100
+	assert samples[0].pts == -20
+	assert samples[0].duration == 1920
+	assert samples[0].sync
+	frame := decode_avc(init.tracks[0], samples[0])!
+	assert frame.width == 16
+	assert frame.height == 16
+	assert frame.pts == -20
+	assert frame.timescale == 90000
+	mut yuv := frame.y.clone()
+	yuv << frame.cb
+	yuv << frame.cr
+	assert yuv == fixture_yuv()
+	assert sha256.hexhash(yuv.bytestr()) == '4cdc12d6bf6d2996d2f3b30d12a52e385c763950be35a39ae8cb0b82aff61667'
+
+	for offset in 0 .. 2 {
+		sample := samples[offset + 1]
+		assert sample.track_id == 2
+		assert sample.dts == 200 + offset * 1024
+		assert sample.pts == sample.dts
+		decoded := decode_aac(init.tracks[1], sample)!
+		assert decoded.sample_rate == 48000
+		assert decoded.channels == 1
+		assert decoded.pts == sample.pts
+		assert decoded.timescale == 48000
+		assert decoded.pcm == []i16{len: 1024}
+	}
+}
+
+fn test_hls_rejects_unsupported_and_boundary_inputs() {
+	for input in [
+		'',
+		'EXTM3U',
+		'#EXTM3U\r\r\n',
+		'#EXTM3U\n' + [u8(0xff)].bytestr(),
+		media_fixture.replace('#EXTINF:0.021333,', '#EXTINF:NaN,'),
+		media_fixture.replace('#EXT-X-TARGETDURATION:1', '#EXT-X-TARGETDURATION:0'),
+		media_fixture.replace('42', '18446744073709551615'),
+		media_fixture.replace('42', '18446744073709551616'),
+		media_fixture.replace('URI="init.mp4"', 'URI="init.mp4",BYTERANGE="10@0"'),
+		media_fixture.replace('#EXTINF:0.021333,', '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key"\n#EXTINF:0.021333,'),
+		media_fixture.replace('first.m4s', 'invalid uri\nfirst.m4s'),
+		master_fixture.replace('AUDIO="audio"', 'AUDIO="missing"'),
+		master_fixture.replace('BANDWIDTH=123456', 'BANDWIDTH=1,BANDWIDTH=2'),
+		master_fixture + '#EXT-X-ENDLIST\n',
+		'#EXTM3U\n' + 'a'.repeat(max_playlist),
+	] {
+		if _ := parse_playlist(input) {
+			assert false
+		}
+	}
+}
+
+fn test_mp4_rejects_truncation_ranges_and_sample_budget() ! {
+	init_bytes := fixture_init()
+	for n in 0 .. init_bytes.len {
+		if _ := parse_init(init_bytes[..n]) {
+			assert false
+		}
+	}
+	init := parse_init(init_bytes)!
+	fragment := fixture_fragment(0, 0, 0, 1)
+	for n in 0 .. fragment.len {
+		if _ := demux_fragment(init, fragment[..n]) {
+			assert false
+		}
+	}
+	for bad in [
+		fixture_fragment(-8, 0, 0, 1),
+		fixture_fragment(0, -1, 0, 1),
+		fixture_fragment(0, 0, 9, 1),
+		fixture_fragment(0, 0, 0, u32(max_samples + 1)),
+		fixture_box('pssh', word(0)),
+	] {
+		if _ := demux_fragment(init, bad) {
+			assert false
+		}
+	}
+}
+
+fn test_avc_rejects_changed_trailing_bits_and_bad_emulation() ! {
+	init := parse_init(fixture_init())!
+	mut bytes := fixture_avc_sample()
+	bytes[bytes.len - 1] = 0
+	for sample in [
+		Sample{
+			track_id:  1
+			timescale: 90000
+			data:      bytes
+			sync:      true
+		},
+		Sample{
+			track_id:  1
+			timescale: 90000
+			data:      fixture_avc_sample()
+			sync:      false
+		},
+		Sample{
+			track_id:  1
+			timescale: 90000
+			data:      [u8(0), 0, 0, 4, 0x65, 0, 0, 1]
+			sync:      true
+		},
+	] {
+		if _ := decode_avc(init.tracks[0], sample) {
+			assert false
+		}
+	}
+}
+
+fn test_aac_rejects_spectral_data_and_extra_elements() ! {
+	init := parse_init(fixture_init())!
+	for bytes in [[u8(0), 0xc8, 0x10, 0x07], [u8(0), 0xc8, 0, 0],
+		[u8(0), 0xc8, 0]] {
+		if _ := decode_aac(init.tracks[1], Sample{ track_id: 2, timescale: 48000, data: bytes }) {
+			assert false
+		}
+	}
+}
+
+fn reference_command(command string) ! {
+	result := os.execute(command)
+	if result.exit_code != 0 {
+		return error('reference FFmpeg failed: ${result.output}')
+	}
+}
+
+fn test_reference_hls_remux() ! {
+	$if media_reference ? {
+		dir := os.join_path(os.temp_dir(), 'nico-media-' + rand.uuid_v4())
+		os.mkdir(dir)!
+		defer {
+			os.rmdir_all(dir) or { panic(err) }
+		}
+		h264 := os.join_path(dir, 'input.h264')
+		aac := os.join_path(dir, 'input.aac')
+		yuv_path := os.join_path(dir, 'oracle.yuv')
+		pcm_path := os.join_path(dir, 'oracle.pcm')
+		playlist_path := os.join_path(dir, 'playlist.m3u8')
+		mut annex_b := [u8(0), 0, 0, 1, 0x67, 0x42, 0, 0x0a, 0xda, 0x79, 0, 0, 1, 0x68, 0xce, 0x3c,
+			0x80, 0, 0, 1]
+		annex_b << fixture_avc_sample()[4..]
+		os.write_file_array(h264, annex_b)!
+		mut adts := [u8(0xff), 0xf1, 0x4c, 0x40, 0x01, 0x7f, 0xfc]
+		adts << fixture_aac_sample()
+		os.write_file_array(aac, adts)!
+		ffmpeg := 'ffmpeg -nostdin -hide_banner -loglevel error'
+		reference_command('${ffmpeg} -f h264 -i ${os.quoted_path(h264)} -frames:v 1 -pix_fmt yuv420p -f rawvideo ${os.quoted_path(yuv_path)}')!
+		reference_command('${ffmpeg} -f aac -i ${os.quoted_path(aac)} -frames:a 1 -f s16le ${os.quoted_path(pcm_path)}')!
+		reference_command('${ffmpeg} -framerate 1 -i ${os.quoted_path(h264)} -i ${os.quoted_path(aac)} -c copy -bsf:v "filter_units=remove_types=7|8" -bsf:a aac_adtstoasc -f hls -hls_segment_type fmp4 -hls_segment_options use_editlist=0 -hls_list_size 0 ${os.quoted_path(playlist_path)}')!
+		playlist := parse_playlist(os.read_file(playlist_path)!)!
+		assert playlist.segments.len == 1
+		segment := playlist.segments[0]
+		assert segment.init_uri == 'init.mp4'
+		assert segment.uri == 'playlist0.m4s'
+		init := parse_init(os.read_bytes(os.join_path(dir, segment.init_uri))!)!
+		samples := demux_fragment(init, os.read_bytes(os.join_path(dir, segment.uri))!)!
+		assert init.tracks.len == 2
+		assert samples.len == 2
+		assert samples[0].pts == 0
+		assert samples[0].dts == 0
+		assert samples[0].duration == samples[0].timescale
+		assert samples[1].pts == 0
+		assert samples[1].dts == 0
+		assert samples[1].duration == 1024
+		video := decode_avc(init.tracks[0], samples[0])!
+		mut yuv := video.y.clone()
+		yuv << video.cb
+		yuv << video.cr
+		assert yuv == os.read_bytes(yuv_path)!
+		audio := decode_aac(init.tracks[1], samples[1])!
+		mut pcm := []u8{cap: audio.pcm.len * 2}
+		for value in audio.pcm {
+			pcm << u8(value & 0xff)
+			pcm << u8(u16(value) >> 8)
+		}
+		assert pcm == os.read_bytes(pcm_path)!
+	}
+}
+
+fn test_avc_places_four_pcm_macroblocks_into_their_planes() ! {
+	// Extend the 16×16 SPS to a 2×2 macroblock grid.
+	avcc := [u8(1), 66, 0, 10, 255, 225, 0, 7, 0x67, 0x42, 0, 0x0a, 0xda, 0x25, 0x90, 1, 0, 4,
+		0x68, 0xce, 0x3c, 0x80]
+	mut rbsp := [u8(0xb8), 0x4a]
+	for mb in 0 .. 4 {
+		rbsp << [u8(0x0d), 0]
+		rbsp << []u8{len: 256, init: u8(mb + 16)}
+		rbsp << []u8{len: 64, init: u8(mb + 32)}
+		rbsp << []u8{len: 64, init: u8(mb + 64)}
+	}
+	rbsp << u8(0x80)
+	nal := fixture_idr_nal(rbsp)
+	mut data := word(u32(nal.len))
+	data << nal
+	frame := decode_avc(Track{ id: 1, timescale: 90000, config: avcc }, Sample{
+		track_id:  1
+		timescale: 90000
+		data:      data
+		sync:      true
+	})!
+	assert frame.width == 32
+	assert frame.height == 32
+	for row in 0 .. 32 {
+		for col in 0 .. 32 {
+			assert frame.y[row * 32 + col] == u8(16 + row / 16 * 2 + col / 16)
+		}
+	}
+	for row in 0 .. 16 {
+		for col in 0 .. 16 {
+			assert frame.cb[row * 16 + col] == u8(32 + row / 8 * 2 + col / 8)
+			assert frame.cr[row * 16 + col] == u8(64 + row / 8 * 2 + col / 8)
+		}
+	}
+}
