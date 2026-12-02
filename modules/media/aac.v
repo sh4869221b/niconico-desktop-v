@@ -39,6 +39,7 @@ fn (mut r Bytes) descriptor(tag u8) ![]u8 {
 struct AacConfig {
 	rate     int
 	channels int
+	program  ?AacProgram
 }
 
 fn aac_config(esds []u8) !AacConfig {
@@ -77,11 +78,24 @@ fn aac_config(esds []u8) !AacConfig {
 		return error('only AAC-LC is supported')
 	}
 	frequency := r.read(4)!
-	channels := int(r.read(4)!)
-	if frequency >= u32(aac_sample_rates.len) || channels !in [1, 2] || r.read(3)! != 0 {
-		return error('unsupported AAC frequency, layout or GA configuration')
+	channel_config := int(r.read(4)!)
+	if frequency >= u32(aac_sample_rates.len) || channel_config > 2 {
+		return error('unsupported AAC frequency or channel configuration')
+	}
+	if r.read(1)! != 0 {
+		return error('unsupported AAC 960-sample frame configuration')
+	}
+	if r.read(2)! != 0 {
+		return error('unsupported AAC core coder dependency or GA extension')
 	}
 	rate := aac_sample_rates[frequency]
+	mut channels := channel_config
+	mut program := ?AacProgram(none)
+	if channel_config == 0 {
+		layout := aac_read_pce(mut r, rate)!
+		channels = layout.channels
+		program = layout
+	}
 	if channels == 2 && rate !in [44100, 48000] {
 		return error('unsupported AAC stereo sample rate')
 	}
@@ -98,6 +112,7 @@ fn aac_config(esds []u8) !AacConfig {
 	return AacConfig{
 		rate:     rate
 		channels: channels
+		program:  program
 	}
 }
 
@@ -114,6 +129,7 @@ pub struct AacDecoder {
 mut:
 	channel_state [2]AacChannelState
 	pns_rng       AacPnsRng
+	audio_tag     ?u32
 }
 
 // new_aac_decoder starts a stream with zero overlap. Use one decoder per track
@@ -128,10 +144,11 @@ pub fn new_aac_decoder(track Track) !AacDecoder {
 	}
 }
 
-// reset clears overlap and window history and restarts the noise generator.
+// reset clears the audio tag, overlap and window history and restarts the noise generator.
 pub fn (mut d AacDecoder) reset() {
 	d.channel_state = [2]AacChannelState{}
 	d.pns_rng = AacPnsRng{}
+	d.audio_tag = none
 }
 
 // decode_aac decodes one access unit with zero initial overlap. For a
@@ -146,6 +163,11 @@ pub fn decode_aac(track Track, sample Sample) !AudioFrame {
 pub fn (mut d AacDecoder) decode(sample Sample) !AudioFrame {
 	check_sample(d.track, sample, .aac)!
 	mut unit := aac_access_unit(sample.data, d.config)!
+	if tag := d.audio_tag {
+		if tag != unit.audio_tag {
+			return error('AAC audio element tag changed between access units')
+		}
+	}
 	// M/S arithmetic has restored ordinary L/R bands. Fill the noise bands
 	// locally, then apply TNS before committing either overlap or RNG state.
 	mut rng := d.pns_rng
@@ -155,6 +177,7 @@ pub fn (mut d AacDecoder) decode(sample Sample) !AudioFrame {
 	}
 	frame := d.synthesize(unit, sample)
 	d.pns_rng = rng
+	d.audio_tag = unit.audio_tag
 	return frame
 }
 
@@ -210,7 +233,8 @@ mut:
 struct AacAccessUnit {
 	ms_mask []bool
 mut:
-	spectra [2]AacSpectrum
+	spectra   [2]AacSpectrum
+	audio_tag u32
 }
 
 fn aac_next_element(mut r Bits) !u32 {
@@ -414,19 +438,55 @@ fn aac_access_unit(data []u8, config AacConfig) !AacAccessUnit {
 	mut r := Bits{
 		data: data
 	}
-	element := aac_next_element(mut r)!
-	if (config.channels == 1 && element != 0) || (config.channels == 2 && element != 1) {
-		return error('AAC audio element does not match the channel configuration')
-	}
-	r.read(4)! // element_instance_tag
+	mut seen_audio := false
 	mut unit := AacAccessUnit{}
-	if config.channels == 2 {
-		unit = aac_channel_pair(mut r, config.rate)!
-	} else {
-		unit.spectra[0] = aac_channel_spectrum(mut r, config.rate, none)!
+	for {
+		element := aac_next_element(mut r)!
+		match element {
+			0, 1 { // ID_SCE, ID_CPE
+				if seen_audio || int(element) + 1 != config.channels {
+					return error('AAC audio element does not match the channel configuration')
+				}
+				tag := r.read(4)!
+				if program := config.program {
+					if tag != program.audio_tag {
+						return error('AAC audio element tag does not match the program configuration')
+					}
+				}
+				if element == 1 {
+					unit = aac_channel_pair(mut r, config.rate)!
+				} else {
+					unit.spectra[0] = aac_channel_spectrum(mut r, config.rate, none)!
+				}
+				unit.audio_tag = tag
+				seen_audio = true
+			}
+			4 { // ID_DSE
+				program := config.program or { return error('undeclared AAC data stream element') }
+				aac_read_dse(mut r, program.data_tags)!
+			}
+			5 { // ID_PCE
+				if r.pos != 3 {
+					return error('AAC program configuration must be the first element')
+				}
+				program := config.program or {
+					return error('unexpected in-band AAC program configuration')
+				}
+
+				if aac_read_pce(mut r, config.rate)! != program {
+					return error('conflicting in-band AAC program configuration')
+				}
+			}
+			7 {
+				break
+			} // ID_END
+			else {
+				return error('unsupported AAC access unit element')
+			}
+		}
 	}
-	if aac_next_element(mut r)! != 7 {
-		return error('expected AAC end element')
+	if !seen_audio {
+		return error('missing AAC audio element')
 	}
 	r.zero_align()!
 	if r.pos != data.len * 8 {

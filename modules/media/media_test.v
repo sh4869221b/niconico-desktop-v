@@ -1447,3 +1447,205 @@ fn test_aac_default_encoder_pns_matches_reference_levels() ! {
 		aac_test_pns_encoder_fixture(dir, 48000, 2)!
 	}
 }
+
+fn aac_test_pce_header(rate_bits string, front_element string) string {
+	// Program 9, LC, one front element, DSE tag 15, no mixdown.
+	return '1001' + '01' + rate_bits + '0001' + '0000' + '0000' + '00' + '001' + '0000' + '000' +
+		front_element + '1111'
+}
+
+fn aac_test_pce_comment(header string) string {
+	return header + '1'.repeat((8 - header.len % 8) % 8) + '00000010' + '0101010110010110'
+}
+
+fn aac_test_pce_track(frequency u32, asc string) Track {
+	original := aac_test_track(frequency, 0)
+	asc_bytes := aac_test_bits(asc)
+	mut esds := original.config[..26].clone()
+	esds[5] += u8(asc_bytes.len - 2)
+	esds[10] += u8(asc_bytes.len - 2)
+	esds[25] = u8(asc_bytes.len)
+	esds << asc_bytes
+	esds << original.config[28..]
+	return Track{
+		...original
+		config: esds
+	}
+}
+
+fn test_aac_program_configuration_decodes_tagged_mono_and_stereo() ! {
+	for frequency, rate_bits in ['0011', '0100'] {
+		asc := '00010' + rate_bits + '0000' + '000'
+		for layout, front_element in ['00111', '10111'] { // SCE/CPE, both with tag 7.
+			channels := layout + 1
+			header := aac_test_pce_header(rate_bits, front_element)
+			track := aac_test_pce_track(u32(frequency + 3), aac_test_pce_comment(asc + header) +
+				'010101101110010100000000') // sync extension: SBR absent
+			mut decoder := new_aac_decoder(track)!
+			assert decoder.config.channels == channels
+			baseline := aac_test_track(u32(frequency + 3), u32(channels))
+			mut control := new_aac_decoder(baseline)!
+			// Repeated declared DSE tags are legal. Include an escaped, aligned
+			// DSE and an unaligned DSE with a nonempty payload.
+			program := aac_test_pce_comment('101' + header)
+			escaped_dse := '1100000' + '10011111' + '11111111' + '00000001' + '1' +
+				'01101001'.repeat(256)
+			unaligned_dse := '10011110' + '00000001' + '10110101'
+			gain := '10110100'
+			ics := '0000' + '000001' + '0'
+			band := '011100001' + '0' + '000'
+			channel := gain + ics + band + '10000'
+			audio := if channels == 1 {
+				'0000111' + channel
+			} else {
+				'0010111' + '0' + channel + gain + ics + band + '01010'
+			}
+			for index, bits in [program + escaped_dse + audio + unaligned_dse, audio, audio] {
+				actual := decoder.decode(aac_test_sample(track, aac_test_bits(bits + '111'),
+					index))!
+				expected := control.decode(aac_test_sample(baseline, aac_test_bits(audio + '111'),
+					index))!
+				assert actual.pcm == expected.pcm
+				assert actual.channels == expected.channels
+				assert actual.sample_rate == expected.sample_rate
+				assert actual.pts == expected.pts
+				assert actual.pcm.any(it != 0)
+			}
+		}
+	}
+}
+
+fn test_aac_rejects_invalid_program_configurations() ! {
+	asc := '00010' + '0100' + '0000' + '000'
+	header := aac_test_pce_header('0100', '00111')
+	// Field changes are relative to the first bit of program_config_element.
+	for offset, value in {
+		4:  '00' // PCE Main profile, ASC LC.
+		6:  '0011' // PCE 48 kHz, ASC 44.1 kHz.
+		10: '0010' // two fronts
+		14: '0001' // side
+		18: '0001' // back
+		22: '01' // LFE
+		27: '0001' // coupling
+		31: '100' // mixdown
+	} {
+		altered := header[..offset] + value + header[offset + value.len..]
+		track := aac_test_pce_track(4, aac_test_pce_comment(asc + altered))
+		if _ := new_aac_decoder(track) {
+			assert false, 'accepted invalid PCE field at bit ${offset}'
+		}
+	}
+	duplicate_assoc := header[..24] + '010' + header[27..] + '1111'
+	for bits in [asc, asc + header, aac_test_pce_comment(asc + header)[..64],
+		aac_test_pce_comment(asc + duplicate_assoc), aac_test_pce_comment(asc[..13] + '100' + header),
+		aac_test_pce_comment(asc[..5] + '0101' + asc[9..] + header[..6] + '0101' + header[10..])] {
+		if _ := new_aac_decoder(aac_test_pce_track(4, bits)) {
+			assert false, 'accepted unsupported or truncated AAC configuration ${bits}'
+		}
+	}
+}
+
+fn test_aac_rejects_conflicting_program_elements_without_changing_overlap() ! {
+	asc := '00010' + '0100' + '0000' + '000'
+	header := aac_test_pce_header('0100', '00111')
+	track := aac_test_pce_track(4, aac_test_pce_comment(asc + header))
+	program := aac_test_pce_comment('101' + header)
+	other_program_tag := aac_test_pce_comment('101' + '1000' + header[4..])
+	other_audio_tag := aac_test_pce_comment('101' + aac_test_pce_header('0100', '00110'))
+	other_data_tag := aac_test_pce_comment('101' + header[..header.len - 4] + '1110')
+	other_rate := aac_test_pce_comment('101' + aac_test_pce_header('0011', '00111'))
+	audio := '0000111' + '10110100' + '0000' + '000001' + '0' + '011100001' + '0' + '000' + '10000'
+	good := aac_test_bits(audio + '111')
+	mut decoder := new_aac_decoder(track)!
+	mut clean := new_aac_decoder(track)!
+	decoder.decode(aac_test_sample(track, good, 0))!
+	clean.decode(aac_test_sample(track, good, 0))!
+	for bits in [other_program_tag + audio, other_audio_tag + audio, other_data_tag + audio,
+		other_rate + audio, program + program + audio, audio + program, '1100000' + program + audio,
+		'10011101' + '00000000' + audio, '10011110' + '00001000' + '00000000', '0000110' + audio[7..],
+		'001' + audio[3..], audio + audio, program] {
+		if _ := decoder.decode(aac_test_sample(track, aac_test_bits(bits + '111'), 1)) {
+			assert false, 'accepted invalid in-band AAC configuration ${bits}'
+		}
+	}
+	next := aac_test_sample(track, good, 1)
+	assert decoder.decode(next)!.pcm == clean.decode(next)!.pcm
+	predefined := aac_test_track(4, 1)
+	if _ := decode_aac(predefined, aac_test_sample(predefined, aac_test_bits(program + audio + '111'),
+		0))
+	{
+		assert false, 'accepted an in-band PCE with a predefined channel configuration'
+	}
+}
+
+fn test_aac_predefined_configuration_keeps_audio_tag_after_success() ! {
+	track := aac_test_track(4, 1)
+	original := aac_test_units()[0]
+	mut tagged := original.clone()
+	tagged[0] |= 0x0e // Set the SCE tag to 7.
+	truncated := original[..original.len - 1]
+	mut decoder := new_aac_decoder(track)!
+	if _ := decoder.decode(aac_test_sample(track, truncated, 0)) {
+		assert false, 'accepted a truncated first AU'
+	}
+	assert decoder.decode(aac_test_sample(track, tagged, 0))!.pcm.any(it != 0)
+	if _ := decoder.decode(aac_test_sample(track, original, 1)) {
+		assert false, 'accepted audio tag 0 after tag 7'
+	}
+	decoder.reset()
+	assert decoder.decode(aac_test_sample(track, original, 0))!.pcm.any(it != 0)
+}
+
+fn test_aac_pce_encoder_pcm_matches_ffmpeg() ! {
+	$if media_reference ? {
+		dir := os.join_path(os.temp_dir(), 'nico-aac-pce-' + rand.uuid_v4())
+		os.mkdir(dir)!
+		defer {
+			os.rmdir_all(dir) or { panic(err) }
+		}
+		for rate in [44100, 48000] {
+			for channels in [1, 2] {
+				signal := '0.14*sin(2*PI*440*t)' +
+					if channels == 2 { '|0.08*sin(2*PI*990*t)' } else { '' }
+				name := 'pce-${rate}-${channels}'
+				input := '-f lavfi -i "aevalsrc=${signal}:s=${rate}:d=0.185"'
+				options := '-aac_pce 1 -b:a ${channels * 64}k -aac_pns 0 -aac_tns 0 -aac_is 0'
+				fixture := aac_reference_encode_options(dir, name, input, options)!
+				mut decoder := new_aac_decoder(fixture.track)!
+				assert decoder.config.program != none
+				assert decoder.config.channels == channels
+				assert fixture.samples.len == if rate == 44100 {
+					9
+				} else {
+					10
+				}
+				count := fixture.samples.len * aac_frame_samples
+				assert fixture.pcm.len == count * channels * 2
+				mut peaks := [2]int{}
+				mut max_errors := [2]int{}
+				mut square_errors := [2]f64{}
+				for index, sample in fixture.samples {
+					frame := decoder.decode(sample)!
+					assert frame.pts == i64(index) * aac_frame_samples
+					assert frame.sample_rate == rate && frame.channels == channels
+					assert frame.pcm.len == aac_frame_samples * channels
+					for n, value in frame.pcm {
+						channel := n % channels
+						offset := 2 * (index * aac_frame_samples * channels + n)
+						expected := int(i16(binary.little_endian_u16(fixture.pcm[offset..offset + 2])))
+						delta := math.abs(int(value) - expected)
+						peaks[channel] = math.max(peaks[channel], math.abs(int(value)))
+						max_errors[channel] = math.max(max_errors[channel], delta)
+						square_errors[channel] += f64(delta) * delta
+					}
+				}
+				for channel in 0 .. channels {
+					rms := math.sqrt(square_errors[channel] / count)
+					println('${name} channel ${channel}, ${count} samples, max ${max_errors[channel]} LSB, RMS ${rms:.5f} LSB')
+					assert peaks[channel] > 1500
+					assert max_errors[channel] <= 1
+				}
+			}
+		}
+	}
+}
