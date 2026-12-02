@@ -157,25 +157,38 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
 	mut deltas := avc_motion_grid(sps.mb_width, sps.mb_height)
 	mut motion := avc_motion_grid(sps.mb_width, sps.mb_height)
+	mut states := []AvcCabacIState{len: blocks}
+	mut filter_qps := []u8{len: blocks}
+	mut filter_transforms := []bool{len: blocks}
+	mut qp := slice.qp
+	mut previous_delta := 0
 	for pos in 0 .. blocks {
-		left := pos % sps.mb_width != 0
-		above := pos >= sps.mb_width
-		// All previously decoded MBs are present, non-skip, non-direct and
-		// have zero CBP. The same availability drives the three context sets.
+		x := pos % sps.mb_width
+		row := pos / sps.mb_width
+		left, above := x > 0, row > 0
+		n := AvcCabacINeighbors{
+			left:  if left { states[pos - 1] } else { AvcCabacIState{} }
+			above: if above { states[pos - sps.mb_width] } else { AvcCabacIState{} }
+		}
+		// Every decoded MB is non-skip and non-direct. Residual neighbours
+		// stay available even when they use the opposite reference list.
 		list := models.b_list(mut a, mut skip, left, above, pos)!
 		part := avc_p_partition(pos, sps.mb_width, 0, 0)
 		mvd := models.b_mvd(mut a, part, list, mut deltas)!
-		luma, chroma := models.patterns(mut a, AvcCabacPattern{ present: left }, AvcCabacPattern{
-			present: above
-		})!
-		if luma != 0 || chroma != 0 {
-			return error('High AVC CABAC B residuals are unsupported at macroblock ${pos}')
+		res := models.inter_residual(mut a, pps.transform8x8, n, previous_delta) or {
+			return error('High AVC CABAC B residual at macroblock ${pos}: ${err.msg()}')
 		}
+		qp = avc_qp_after_delta(qp, res.qp_delta)
+		previous_delta = res.qp_delta
 		pred := motion.predict_b(part, list)
 		mv := AvcMotion{pred.x + mvd.x, pred.y + mvd.y}
 		avc_predict_partition(anchors[list], part, mv, sps.motion, mut y.pixels, mut cb.pixels, mut
 			cr.pixels)!
 		motion.store_cell(part, AvcMotionCell{ vector: mv, ready: true, ref_idx: list })
+		res.reconstruct(x, row, qp, pps.chroma_qp_offset, mut y, mut cb, mut cr)!
+		states[pos] = res.state()
+		filter_qps[pos] = u8(qp)
+		filter_transforms[pos] = res.transform8x8
 		a.end_macroblock(pos + 1 == blocks)!
 	}
 	if slice.deblock.enabled {
@@ -184,7 +197,8 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		picture := AvcDeblockPicture{
 			width:        sps.mb_width
 			height:       sps.mb_height
-			qps:          []u8{len: blocks, init: u8(slice.qp)}
+			qps:          filter_qps
+			transform8x8: filter_transforms
 			luma_counts:  y.counts
 			motion_cells: motion.cells
 		}

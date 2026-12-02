@@ -188,7 +188,6 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		} else {
 			previous_delta = mb.qp_delta
 			qp = avc_qp_after_delta(qp, mb.qp_delta)
-			chroma_qp := avc_chroma_qp(qp, pps.chroma_qp_offset)
 			for index in 0 .. mb.part_count {
 				part := mb.parts[index].geometry
 				mvd := mb.parts[index].mvd
@@ -207,9 +206,8 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 					ref_idx: ref_idx
 				})
 			}
-			y.add_cabac_p_luma(x, row, mb, qp)!
-			cb.add_cabac_chroma(x, row, mb.chroma.cb_dc, mb.chroma.cb_ac, chroma_qp)!
-			cr.add_cabac_chroma(x, row, mb.chroma.cr_dc, mb.chroma.cr_ac, chroma_qp)!
+			mb.AvcCabacInterResidual.reconstruct(x, row, qp, pps.chroma_qp_offset, mut
+				y, mut cb, mut cr)!
 			states[pos] = mb.state()
 		}
 		filter_qps[pos] = u8(qp)
@@ -234,7 +232,18 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		cr.pixels), poc}
 }
 
-fn (mut plane AvcPlane) add_cabac_p_luma(x int, row int, mb AvcCabacPMacroblock, qp int) ! {
+fn (res AvcCabacInterResidual) reconstruct(x int, row int, qp int, chroma_qp_offset int,
+	mut y AvcPlane, mut cb AvcPlane, mut cr AvcPlane) ! {
+	if res.pattern == 0 && res.chroma_pattern == 0 {
+		return
+	}
+	chroma_qp := avc_chroma_qp(qp, chroma_qp_offset)
+	y.add_cabac_inter_luma(x, row, res, qp)!
+	cb.add_cabac_chroma(x, row, res.chroma.cb_dc, res.chroma.cb_ac, chroma_qp)!
+	cr.add_cabac_chroma(x, row, res.chroma.cr_dc, res.chroma.cr_ac, chroma_qp)!
+}
+
+fn (mut plane AvcPlane) add_cabac_inter_luma(x int, row int, mb AvcCabacInterResidual, qp int) ! {
 	stride4 := plane.stride / 4
 	if mb.transform8x8 {
 		for index in 0 .. 4 {
