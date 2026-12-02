@@ -629,16 +629,9 @@ fn test_aac_nonzero_ffmpeg_reference() ! {
 		units := aac_test_units()
 		for frequency_index in [u32(3), 4] {
 			track := aac_test_track(frequency_index, 1)
-			mut adts := []u8{}
-			for data in units {
-				length := u32(data.len + 7)
-				adts << [u8(0xff), 0xf1, u8(0x40 | (frequency_index << 2)), u8(0x40 | (length >> 11)),
-					u8(length >> 3), u8(((length & 7) << 5) | 0x1f), 0xfc]
-				adts << data
-			}
 			input := os.join_path(dir, 'input-${frequency_index}.aac')
 			output := os.join_path(dir, 'reference-${frequency_index}.s16le')
-			os.write_file_array(input, adts)!
+			os.write_file_array(input, aac_test_adts(units, frequency_index, 1))!
 			reference_command('ffmpeg -nostdin -hide_banner -loglevel error -xerror -err_detect explode -c:a aac -f aac -i ${os.quoted_path(input)} -c:a pcm_s16le -f s16le ${os.quoted_path(output)}')!
 			pcm := os.read_bytes(output)!
 			assert pcm.len == units.len * 1024 * 2
@@ -721,15 +714,20 @@ struct AacEncoderReference {
 }
 
 fn aac_encoder_reference(dir string, name string, signal string, rate int, channels int) !AacEncoderReference {
+	input := '-f lavfi -i "aevalsrc=${signal}:s=${rate}:d=0.185"'
+	return aac_reference_encode(dir, name, input, channels, false)
+}
+
+fn aac_reference_encode(dir string, name string, input string, channels int, tns bool) !AacEncoderReference {
 	ffmpeg := 'ffmpeg -nostdin -hide_banner -loglevel error'
 	mp4_path := os.join_path(dir, 'encoded-${name}.mp4')
 	pcm_path := os.join_path(dir, 'reference-${name}.s16le')
 	adts := os.quoted_path(os.join_path(dir, 'same-packets-${name}.aac'))
 	mp4 := os.quoted_path(mp4_path)
-	input := 'aevalsrc=${signal}:s=${rate}:d=0.185'
 	bitrate := channels * 64
 	intensity := if channels == 2 { '-aac_is 0' } else { '' }
-	reference_command('${ffmpeg} -f lavfi -i "${input}" -c:a aac -profile:a aac_low -b:a ${bitrate}k -aac_pns 0 -aac_tns 0 ${intensity} -movflags +empty_moov+default_base_moof -use_editlist 0 ${mp4}')!
+	tns_option := if tns { 1 } else { 0 }
+	reference_command('${ffmpeg} ${input} -c:a aac -profile:a aac_low -b:a ${bitrate}k -aac_pns 0 -aac_tns ${tns_option} ${intensity} -movflags +empty_moov+default_base_moof -use_editlist 0 ${mp4}')!
 	// Copy the same access units to ADTS so the reference includes
 	// encoder priming and padding regardless of MP4 timestamps.
 	reference_command('${ffmpeg} -i ${mp4} -map 0:a:0 -c:a copy -f adts ${adts}')!
@@ -889,5 +887,272 @@ fn test_aac_stereo_matches_encoder_reference() ! {
 			}
 			assert modes[-1] && modes[0] && modes[1] && modes[2]
 		}
+	}
+}
+
+fn test_aac_tns_long_band_limits_and_coefficient_compression() ! {
+	// Three filters, starting at the 49th SFB boundary. The first is
+	// order zero, but still advances the upper boundary to SFB 42.
+	skip := '000111' + '00000'
+	ascending := '000011' + '00001' + '00' + '0001'
+	descending := '000100' + '00010' + '11' + '111' + '010'
+	data := aac_test_bits('11' + '1' + skip + ascending + descending)
+	for rate in [44100, 48000] {
+		mut reader := Bits{
+			data: data
+		}
+		info := AacIcs{
+			sequence:     .only_long
+			band_offsets: aac_long_band_offsets
+			max_sfb:      49
+			window_size:  aac_frame_samples
+		}
+		filters := aac_read_tns(mut reader, info, rate)!
+		assert filters.len == 2
+		upper := if rate == 48000 { 40 } else { 42 }
+		assert filters[0].first == aac_long_band_offsets[39]
+		assert filters[0].end == aac_long_band_offsets[upper]
+		assert filters[0].order == 1 && !filters[0].reverse
+		assert math.abs(filters[0].lpc[0] - math.sin(math.pi / 15.0)) < 1e-12
+		assert filters[1].first == aac_long_band_offsets[35]
+		assert filters[1].end == aac_long_band_offsets[39]
+		assert filters[1].order == 2 && filters[1].reverse
+		k1 := -math.sin(math.pi / 17.0)
+		k2 := math.sin(2.0 * math.pi / 15.0)
+		assert math.abs(filters[1].lpc[0] - k1 * (1.0 + k2)) < 1e-12
+		assert math.abs(filters[1].lpc[1] - k2) < 1e-12
+
+		mut limited_reader := Bits{
+			data: data
+		}
+		limited_info := AacIcs{
+			...info
+			max_sfb: 38
+		}
+		limited := aac_read_tns(mut limited_reader, limited_info, rate)!
+		assert limited.len == 1
+		assert limited[0].first == aac_long_band_offsets[35]
+		assert limited[0].end == aac_long_band_offsets[38]
+	}
+}
+
+fn test_aac_tns_uses_each_physical_short_window() ! {
+	info := AacIcs{
+		sequence:      .eight_short
+		max_sfb:       2
+		band_offsets:  aac_short_band_offsets
+		window_size:   aac_short_samples
+		group_lengths: [8]
+	}
+	// Only windows 0 and 7 have filters. Window 0 has a compressed
+	// negative tap. Window 7 has a positive tap and scans backward.
+	first := '1' + '0' + '1110' + '001' + '01' + '11'
+	last := '1' + '0' + '1110' + '001' + '10' + '001'
+	mut reader := Bits{
+		data: aac_test_bits(first + '000000' + last)
+	}
+	filters := aac_read_tns(mut reader, info, 48000)!
+	assert filters.len == 2
+	assert filters[0].first == 0 && filters[0].end == 8
+	assert filters[1].first == 896 && filters[1].end == 904
+	mut spectrum := AacSpectrum{
+		sequence:    .eight_short
+		tns_filters: filters
+	}
+	spectrum.bins[0] = 1
+	spectrum.bins[8] = 2
+	spectrum.bins[903] = 3
+	spectrum.apply_tns()!
+	assert math.abs(spectrum.bins[1] - math.sin(math.pi / 9.0)) < 1e-12
+	assert spectrum.bins[8] == 2 && spectrum.bins[128] == 0
+	assert math.abs(spectrum.bins[902] + 3.0 * math.sin(math.pi / 7.0)) < 1e-12
+	assert spectrum.bins[895] == 0 && spectrum.bins[904] == 0
+}
+
+fn aac_test_tns_cpe(left_tns string, right_tns string) []u8 {
+	// Shared long sine window, all-band M/S, SFBs 0 and 1.
+	header := '0010000' + '1' + '0000' + '000010' + '0' + '10'
+	channel := '10110100' + '011100010' + '00' + '0'
+	// HCB7 impulses at bin 0 (M) and bin 7 (S), both with scale 1024.
+	left := channel + left_tns + '0' + '10000' + '00'
+	right := channel + right_tns + '0' + '00' + '01010'
+	return aac_test_bits(header + left + right + '111')
+}
+
+fn aac_test_tns_long_cpe(enabled bool) []u8 {
+	if !enabled {
+		return aac_test_tns_cpe('0', '0')
+	}
+	// TNS present, one filter each. Forward with a 3-bit +1 on the left
+	// and reverse with a compressed 4-bit -1 on the right.
+	left := '1' + '01' + '0' + '110001' + '00001' + '00' + '001'
+	right := '1' + '01' + '1' + '110001' + '00001' + '11' + '111'
+	return aac_test_tns_cpe(left, right)
+}
+
+fn test_aac_tns_runs_after_mid_side_and_before_overlap() ! {
+	track := aac_test_track(3, 2)
+	config := aac_config(track.config)!
+	shaped := aac_test_tns_long_cpe(true)
+	plain := aac_test_tns_long_cpe(false)
+	unfiltered := aac_access_unit(plain, config)!
+	mut filtered := aac_access_unit(shaped, config)!
+	filtered.spectra[0].apply_tns()!
+	filtered.spectra[1].apply_tns()!
+	assert unfiltered.spectra[0].bins[1] == 0 && unfiltered.spectra[1].bins[6] == 0
+	assert filtered.spectra[0].bins[0] == 1024 && filtered.spectra[1].bins[7] == -1024
+	assert math.abs(filtered.spectra[0].bins[1] + 1024.0 * math.sin(math.pi / 7.0)) < 1e-10
+	assert math.abs(filtered.spectra[1].bins[6] + 1024.0 * math.sin(math.pi / 17.0)) < 1e-10
+	assert filtered.spectra[0].bins[8] == 0 && filtered.spectra[1].bins[8] == 0
+
+	mut control := new_aac_decoder(track)!
+	mut decoder := new_aac_decoder(track)!
+	start := aac_test_sample(track, shaped, 0)
+	assert control.decode(start)!.pcm == decoder.decode(start)!.pcm
+	// Order 13 in the right channel, after a valid left TNS payload.
+	left := '1' + '01' + '0' + '110001' + '00001' + '00' + '001'
+	invalid_right := '1' + '01' + '1' + '110001' + '01101'
+	bad := aac_test_tns_cpe(left, invalid_right)
+	if _ := decoder.decode(aac_test_sample(track, bad, 1)) {
+		assert false, 'accepted an out-of-range long-window TNS order'
+	} else {
+		assert err.msg() == 'AAC-LC TNS filter order exceeds 12'
+	}
+	// Right signals 12 compressed coefficients but the remaining AU has
+	// bits for only a few. The failure is in the coefficient list.
+	truncated_right := '1' + '01' + '1' + '110001' + '01100' + '11' + '111'
+	truncated := aac_test_tns_cpe(left, truncated_right)
+	if _ := decoder.decode(aac_test_sample(track, truncated, 1)) {
+		assert false, 'accepted truncated right TNS data'
+	} else {
+		assert err.msg() == 'truncated or invalid codec bit field'
+	}
+	next := aac_test_sample(track, plain, 1)
+	actual := decoder.decode(next)!
+	assert actual.pcm == control.decode(next)!.pcm
+	assert actual.pcm != decode_aac(track, next)!.pcm
+}
+
+fn aac_test_adts(units [][]u8, frequency_index u32, channels u32) []u8 {
+	mut adts := []u8{}
+	for data in units {
+		length := u32(data.len + 7)
+		adts << [u8(0xff), 0xf1, u8(0x40 | (frequency_index << 2) | (channels >> 2)),
+			u8(((channels & 3) << 6) | (length >> 11)), u8(length >> 3),
+			u8(((length & 7) << 5) | 0x1f), 0xfc]
+		adts << data
+	}
+	return adts
+}
+
+struct AacTnsComparison {
+	max_error    [2]int
+	bypass_error [2]int
+	short_count  int
+	long_count   int
+}
+
+fn aac_compare_tns(track Track, samples []Sample, reference []u8) !AacTnsComparison {
+	assert reference.len == samples.len * aac_frame_samples * 4
+	mut decoder := new_aac_decoder(track)!
+	mut bypass := new_aac_decoder(track)!
+	mut max_error := [2]int{}
+	mut bypass_error := [2]int{}
+	mut short_count := 0
+	mut long_count := 0
+	for index, sample in samples {
+		// The control has the same decoded coefficients and channels.
+		// Only the TNS step is omitted, with separate overlap history.
+		unit := aac_access_unit(sample.data, bypass.config)!
+		for spectrum in unit.spectra {
+			if spectrum.sequence == .eight_short {
+				short_count += spectrum.tns_filters.len
+			} else {
+				long_count += spectrum.tns_filters.len
+			}
+		}
+		frame := decoder.decode(sample)!
+		control := bypass.synthesize(unit, sample)
+		assert frame.channels == 2 && frame.pcm.len == aac_frame_samples * 2
+		assert frame.pts == i64(index) * aac_frame_samples
+		for n, value in frame.pcm {
+			byte_index := (index * aac_frame_samples * 2 + n) * 2
+			expected := int(i16(binary.little_endian_u16(reference[byte_index..byte_index + 2])))
+			channel := n % 2
+			max_error[channel] = math.max(max_error[channel], math.abs(int(value) - expected))
+			bypass_error[channel] = math.max(bypass_error[channel], math.abs(int(control.pcm[n]) - expected))
+		}
+	}
+	return AacTnsComparison{
+		max_error:    max_error
+		bypass_error: bypass_error
+		short_count:  short_count
+		long_count:   long_count
+	}
+}
+
+fn aac_test_tns_transient_pcm() []u8 {
+	// Deterministic stereo noise with independent samples and an envelope
+	// offset of nine samples on the right. 8192 samples per channel.
+	mut seed := u32(18)
+	mut pcm := []u8{cap: 8192 * 4}
+	for n in 0 .. 8192 {
+		for channel in 0 .. 2 {
+			seed = seed * u32(1664525) + u32(1013904223)
+			noise := f64(seed) / 4294967296.0 - 0.5
+			phase := (n + 9 * channel) % 250
+			value := u16(i16(math.round(6000.0 * noise * math.exp(-f64(phase) / 65.0))))
+			pcm << u8(value & 255)
+			pcm << u8(value >> 8)
+		}
+	}
+	return pcm
+}
+
+fn test_aac_tns_encoder_stereo_matches_ffmpeg() ! {
+	$if media_reference ? {
+		dir := os.join_path(os.temp_dir(), 'nico-tns-encoder-' + rand.uuid_v4())
+		os.mkdir(dir)!
+		defer {
+			os.rmdir_all(dir) or { panic(err) }
+		}
+		pcm_path := os.join_path(dir, 'input.s16le')
+		os.write_file_array(pcm_path, aac_test_tns_transient_pcm())!
+		for rate in [44100, 48000] {
+			input := '-f s16le -ar ${rate} -ac 2 -i ${os.quoted_path(pcm_path)}'
+			fixture := aac_reference_encode(dir, 'tns-${rate}', input, 2, true)!
+			assert fixture.samples.len == 9
+			result := aac_compare_tns(fixture.track, fixture.samples, fixture.pcm)!
+			assert result.short_count > 0
+			assert result.max_error[0] <= 1 && result.max_error[1] <= 1
+			assert result.bypass_error[0] > 32 && result.bypass_error[1] > 32
+			println('${rate} Hz encoded TNS, ${fixture.samples.len * aac_frame_samples} samples/channel, long/short filters ${result.long_count}/${result.short_count}, max error L/R ${result.max_error}, bypass ${result.bypass_error} LSB')
+		}
+	}
+}
+
+fn test_aac_tns_long_window_vector_matches_ffmpeg() ! {
+	$if media_reference ? {
+		dir := os.join_path(os.temp_dir(), 'nico-tns-long-' + rand.uuid_v4())
+		os.mkdir(dir)!
+		defer {
+			os.rmdir_all(dir) or { panic(err) }
+		}
+		track := aac_test_track(3, 2)
+		silence := aac_test_bits('0010000' + '1' + '0000' + '000000' + '0' + '00' + '10110100' +
+			'000' + '10110100' + '000' + '111')
+		units := [aac_test_tns_long_cpe(true), silence, silence]
+		adts := os.join_path(dir, 'long.aac')
+		output := os.join_path(dir, 'reference.s16le')
+		os.write_file_array(adts, aac_test_adts(units, 3, 2))!
+		reference_command('ffmpeg -nostdin -hide_banner -loglevel error -xerror -err_detect explode -c:a aac -f aac -i ${os.quoted_path(adts)} -c:a pcm_s16le -f s16le ${os.quoted_path(output)}')!
+		samples := [aac_test_sample(track, units[0], 0), aac_test_sample(track, units[1],
+			1),
+			aac_test_sample(track, units[2], 2)]
+		result := aac_compare_tns(track, samples, os.read_bytes(output)!)!
+		assert result.long_count == 2 && result.short_count == 0
+		assert result.max_error[0] <= 1 && result.max_error[1] <= 1
+		assert result.bypass_error[0] > 32 && result.bypass_error[1] > 32
+		println('48 kHz long TNS vector, 3072 samples/channel, max error L/R ${result.max_error}, bypass ${result.bypass_error} LSB')
 	}
 }

@@ -141,7 +141,16 @@ pub fn decode_aac(track Track, sample Sample) !AudioFrame {
 // decoder state intact so the caller can retry or reset at a discontinuity.
 pub fn (mut d AacDecoder) decode(sample Sample) !AudioFrame {
 	check_sample(d.track, sample, .aac)!
-	unit := aac_access_unit(sample.data, d.config)!
+	mut unit := aac_access_unit(sample.data, d.config)!
+	// Mid/side has already produced L/R spectra. Apply TNS before the
+	// filterbank and any persistent update of either channel.
+	for channel in 0 .. d.config.channels {
+		unit.spectra[channel].apply_tns()!
+	}
+	return d.synthesize(unit, sample)
+}
+
+fn (mut d AacDecoder) synthesize(unit AacAccessUnit, sample Sample) AudioFrame {
 	channels := d.config.channels
 	mut pcm := []i16{len: aac_frame_samples * channels}
 	for channel in 0 .. channels {
@@ -182,8 +191,9 @@ struct AacIcs {
 }
 
 struct AacSpectrum {
-	sequence AacWindowSequence
-	kbd      bool
+	sequence    AacWindowSequence
+	kbd         bool
+	tns_filters []AacTnsFilter
 mut:
 	bins [aac_frame_samples]f64
 }
@@ -451,12 +461,17 @@ fn aac_channel_spectrum(mut r Bits, rate int, common_info ?AacIcs) !AacSpectrum 
 	info := common_info or { aac_ics(mut r, rate)! }
 	codebooks := aac_section_data(mut r, info)!
 	scales := aac_scalefactors(mut r, codebooks, gain, info.window_size)!
-	if r.read(3)! != 0 { // pulse, TNS and gain control presence flags
-		return error('unsupported AAC coding tools')
+	if r.read(1)! != 0 {
+		return error('unsupported AAC pulse data')
+	}
+	tns_filters := if r.read(1)! != 0 { aac_read_tns(mut r, info, rate)! } else { []AacTnsFilter{} }
+	if r.read(1)! != 0 {
+		return error('unsupported AAC gain control')
 	}
 	mut spectrum := AacSpectrum{
-		sequence: info.sequence
-		kbd:      info.kbd
+		sequence:    info.sequence
+		kbd:         info.kbd
+		tns_filters: tns_filters
 	}
 	mut group_base := 0
 	for group, length in info.group_lengths {
