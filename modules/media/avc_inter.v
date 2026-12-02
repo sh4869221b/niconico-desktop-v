@@ -80,7 +80,7 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 }
 
 // 7.3.4, 7.3.4.1 and 7.3.4.3. POC type 2 has no extra POC fields.
-fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !int {
+fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock) {
 	first_mb := r.ue()!
 	slice_type := r.ue()!
 	if first_mb != 0 || slice_type !in [u32(0), 5] || r.ue()! != pps.id {
@@ -100,10 +100,7 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !int {
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
-	if deblock.enabled {
-		return error('AVC inter deblocking is unsupported; disable it on P slices')
-	}
-	return qp
+	return qp, deblock
 }
 
 struct AvcMotion {
@@ -209,7 +206,8 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 	mut r := Bits{
 		data: nal_rbsp(nal, 1)!
 	}
-	mut qp := avc_p_header(mut r, sps, pps, reference.next_frame)!
+	slice_qp, deblock := avc_p_header(mut r, sps, pps, reference.next_frame)!
+	mut qp := slice_qp
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
 	previous := reference.frame
@@ -222,6 +220,7 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
 	blocks := sps.mb_width * sps.mb_height
 	mut vectors := []AvcMotion{len: blocks}
+	mut filter_qps := []u8{len: if deblock.enabled { blocks } else { 0 }}
 	mut pos := 0
 	for pos < blocks {
 		skip := r.ue()!
@@ -233,6 +232,9 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 			avc_predict_block(previous, pos, motion, sps.motion, mut y.pixels, mut cb.pixels, mut
 				cr.pixels)!
 			vectors[pos] = motion
+			if deblock.enabled {
+				filter_qps[pos] = u8(qp)
+			}
 			pos++
 		}
 		if pos == blocks {
@@ -248,9 +250,25 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		qp = avc_inter_residual(mut r, pos % sps.mb_width, pos / sps.mb_width, qp, pps.chroma_qp_offset, mut
 			y, mut cb, mut cr)!
 		vectors[pos] = motion
+		if deblock.enabled {
+			filter_qps[pos] = u8(qp)
+		}
 		pos++
 	}
 	r.trailing_rbsp()!
+	// Return the filtered reconstruction for both output and the next reference.
+	if deblock.enabled {
+		picture := AvcDeblockPicture{
+			width:       sps.mb_width
+			height:      sps.mb_height
+			qps:         filter_qps
+			luma_counts: y.counts
+			vectors:     vectors
+		}
+		deblock.plane(mut y, picture, 0)
+		deblock.plane(mut cb, picture, pps.chroma_qp_offset)
+		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
+	}
 	return VideoFrame{
 		width:     width
 		height:    height

@@ -185,7 +185,13 @@ fn test_avc_inter_rejects_formats_outside_the_subset() ! {
 	dx := '0'.repeat(16) + '1' + '0'.repeat(16) // +32768, outside MVD syntax range.
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '11' + dx + '11'),
 		'AVC motion vector difference is outside the supported range')
-	expect_inter_error(mut decoder, inter_sample(template, 0x41, '11100010001111'), 'AVC inter deblocking is unsupported; disable it on P slices')
+	deblock_header := '11100010001' // Through slice_qp_delta, before deblocking syntax.
+	expect_inter_error(mut decoder, inter_sample(template, 0x41, deblock_header + '00100'),
+		'invalid AVC disable_deblocking_filter_idc') // idc=3.
+	expect_inter_error(mut decoder, inter_sample(template, 0x41, deblock_header + '1' + '0001110' +
+		'1'), 'invalid AVC deblocking offsets') // Alpha div2=+7.
+	expect_inter_error(mut decoder, inter_sample(template, 0x41, deblock_header + '011' + '1' +
+		'0001111'), 'invalid AVC deblocking offsets') // idc=2, beta div2=-7.
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, '11100011010'), 'AVC P slice must use one active reference')
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, '111000101'), 'AVC reference list modifications are unsupported')
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, '1110001001'), 'AVC adaptive reference marking is unsupported')
@@ -474,4 +480,184 @@ fn test_avc_inter_residual_crosses_macroblock_rows() ! {
 		assert frame.height == 32
 		assert inter_pixels(frame) == expected[i * frame_size..(i + 1) * frame_size]
 	}
+}
+
+fn inter_deblock_fixture_dir() string {
+	configured := os.getenv('NICO_AVC_INTER_DEBLOCK_TESTDATA')
+	return if configured == '' {
+		os.join_path(os.dir(@FILE), 'testdata', 'avc_inter_deblock')
+	} else {
+		configured
+	}
+}
+
+fn test_avc_inter_deblock_matches_reference_and_filters_future_reference() ! {
+	dir := inter_deblock_fixture_dir()
+	track, samples := inter_fixture_samples(os.join_path(dir, 'residual.mp4'), 3, 1)!
+	control_track, control := inter_fixture_samples(os.join_path(dir, 'control.mp4'),
+		3, 1)!
+	expected := os.read_bytes(os.join_path(dir, 'residual.yuv'))!
+	expected_control := os.read_bytes(os.join_path(dir, 'control.yuv'))!
+	mut decoder := new_avc_decoder(track)!
+	mut unfiltered := new_avc_decoder(control_track)!
+	assert control_track.config == track.config
+	assert control[0].data == samples[0].data
+	assert control[2].data == samples[2].data
+	assert control[1].data.len == samples[1].data.len
+	assert count_inter_changes(control[1].data, samples[1].data) == 2
+
+	size := 64 * 16 * 3 / 2
+	assert expected.len == 3 * size
+	assert expected_control.len == 3 * size
+	for i, sample in samples {
+		if i == 1 {
+			// A P picture with filtering enabled must still roll back on invalid trailing data.
+			mut extra := sample.data.clone()
+			extra << u8(0x80)
+			binary.big_endian_put_u32(mut extra, u32(extra.len - 4))
+			expect_inter_error(mut decoder, Sample{ ...sample, data: extra }, 'extra data after AVC RBSP')
+		}
+		actual := decoder.decode(sample)!
+		off := unfiltered.decode(control[i])!
+		assert inter_pixels(actual) == expected[i * size..(i + 1) * size]
+		assert inter_pixels(off) == expected_control[i * size..(i + 1) * size]
+		if i > 0 {
+			assert count_inter_changes(actual.y, off.y) == 63
+			assert count_inter_changes(actual.cb, off.cb) == 2
+			assert count_inter_changes(actual.cr, off.cr) == 2
+		}
+	}
+	assert expected[size..2 * size] == expected[2 * size..]
+	assert expected_control[size..2 * size] == expected_control[2 * size..]
+}
+
+fn test_avc_inter_deblock_matches_reference_with_motion_and_nonzero_offsets() ! {
+	dir := inter_deblock_fixture_dir()
+	track, samples := inter_fixture_samples(os.join_path(dir, 'motion.mp4'), 3, 1)!
+	expected := os.read_bytes(os.join_path(dir, 'motion.yuv'))!
+	mut decoder := new_avc_decoder(track)!
+	size := 96 * 32 * 3 / 2
+	assert expected.len == size * samples.len
+	for i, sample in samples {
+		assert inter_pixels(decoder.decode(sample)!) == expected[i * size..(i + 1) * size]
+	}
+}
+
+fn test_avc_inter_deblock_uses_the_same_edges_for_idc_two_or_inferred_zero() ! {
+	dir := inter_deblock_fixture_dir()
+	track, samples := inter_fixture_samples(os.join_path(dir, 'residual.mp4'), 3, 1)!
+	expected := os.read_bytes(os.join_path(dir, 'residual.yuv'))!
+	mut decoder := new_avc_decoder(track)!
+	decoder.decode(samples[0])!
+	reference := decoder.reference or { return error('missing IDR reference') }
+	sample := samples[1]
+	nal := avc_sample_nal(sample, decoder.length_size)!
+	raw := nal_rbsp(nal, 1)!
+	mut ascii := []u8{cap: raw.len * 8}
+	for byte in raw {
+		for bit in 0 .. 8 {
+			ascii << (`0` + ((byte >> (7 - bit)) & 1))
+		}
+	}
+	bits := ascii.bytestr().trim_right('0')
+	// The generated P header has idc=0 and both offsets zero. Strip its
+	// stop bit because inter_sample writes a newly aligned RBSP ending.
+	assert bits[15..18] == '111'
+	prefix := bits[..15]
+	payload := bits[18..bits.len - 1]
+	size := 64 * 16 * 3 / 2
+
+	idc_two := inter_sample(sample, nal[0], prefix + '01111' + payload)
+	assert inter_pixels(decoder.decode(idc_two)!) == expected[size..2 * size]
+
+	inferred := inter_sample(sample, nal[0], prefix + payload)
+	inferred_nal := avc_sample_nal(inferred, decoder.length_size)!
+	pps := Pps{
+		...decoder.pps
+		deblocking_flag: false
+	}
+	assert inter_pixels(avc_p_picture(inferred_nal, inferred, decoder.sps, pps, reference)!) == expected[size..2 * size]
+}
+
+fn test_avc_inter_boundary_strength_uses_luma_coefficients_and_motion_components() {
+	picture := AvcDeblockPicture{
+		luma_counts: [u8(0), 0, 1, 0]
+		vectors:     [AvcMotion{}, AvcMotion{
+			x: 3
+			y: -3
+		}, AvcMotion{
+			x: -4
+		}, AvcMotion{
+			y: -4
+		}]
+	}
+	assert picture.strength(0, 0, 0, 1) == 0
+	assert picture.strength(0, 1, 0, 1) == 0
+	assert picture.strength(0, 2, 0, 1) == 1
+	assert picture.strength(0, 3, 0, 1) == 1
+	assert picture.strength(0, 3, 2, 1) == 2
+	assert picture.strength(0, 0, 1, 2) == 2
+}
+
+fn test_avc_inter_weak_filter_uses_strength_specific_limits() {
+	filter := AvcDeblock{}
+	source := [u8(100), 100, 100, 100, 124, 124, 124, 124]
+	mut luma := source.clone()
+	filter.edge(mut luma, 4, 1, 1, 1, 40, 40, 0, false)
+	assert luma == source
+	filter.edge(mut luma, 4, 1, 1, 1, 40, 40, 1, false)
+	assert luma == [u8(100), 100, 104, 106, 118, 120, 124, 124]
+	luma = source.clone()
+	filter.edge(mut luma, 4, 1, 1, 1, 40, 40, 2, false)
+	assert luma == [u8(100), 100, 105, 107, 117, 119, 124, 124]
+	mut chroma := source.clone()
+	filter.edge(mut chroma, 4, 1, 1, 1, 40, 40, 1, true)
+	assert chroma == [u8(100), 100, 100, 105, 119, 124, 124, 124]
+	chroma = source.clone()
+	filter.edge(mut chroma, 4, 1, 1, 1, 40, 40, 2, true)
+	assert chroma == [u8(100), 100, 100, 106, 118, 124, 124, 124]
+}
+
+fn test_avc_inter_chroma_filter_uses_luma_segments_and_per_side_qps() {
+	filter := AvcDeblock{}
+	mut chroma := avc_plane(1, 1, 8)
+	chroma.pixels = []u8{len: 64, init: if index % 8 < 4 { 100 } else { 124 }}
+	chroma.counts[2] = 1 // Chroma-only coefficient on the bottom segment.
+	mut luma_counts := []u8{len: 16}
+	luma_counts[1] = 1 // Adjacent to luma x=8 and rows 0–3.
+	filter.plane(mut chroma, AvcDeblockPicture{
+		width:       1
+		height:      1
+		qps:         [u8(51)]
+		luma_counts: luma_counts
+		vectors:     [AvcMotion{}]
+	}, 0)
+	for y in 0 .. 8 {
+		assert chroma.pixels[y * 8 + 3] == if y < 2 {
+			u8(105)
+		} else {
+			u8(100)
+		}
+		assert chroma.pixels[y * 8 + 4] == if y < 2 {
+			u8(119)
+		} else {
+			u8(124)
+		}
+	}
+
+	// Mapping each side gives QPC 0 and 39, average 20 and alpha 7. A
+	// ten-level edge passes the threshold only if luma QPs are averaged first.
+	mut unequal := avc_plane(2, 1, 8)
+	source := []u8{len: 128, init: if index % 16 < 8 { 100 } else { 110 }}
+	unequal.pixels = source.clone()
+	filter.plane(mut unequal, AvcDeblockPicture{
+		width:       2
+		height:      1
+		qps:         [u8(0), 51]
+		luma_counts: []u8{len: 32}
+		vectors:     [AvcMotion{}, AvcMotion{
+			x: 4
+		}]
+	}, 0)
+	assert unequal.pixels == source
 }

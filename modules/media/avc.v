@@ -351,10 +351,15 @@ fn avc_idr(nal []u8, sample Sample, sps Sps, pps Pps, short_term_only bool) !Vid
 	r.trailing_rbsp()!
 	// Intra prediction uses the unfiltered reconstruction everywhere.
 	if slice.deblock.enabled {
+		picture := AvcDeblockPicture{
+			width:  sps.mb_width
+			height: sps.mb_height
+			qps:    filter_qps
+		}
 		for_chroma := pps.chroma_qp_offset
-		slice.deblock.plane(mut y, filter_qps, sps.mb_width, sps.mb_height, 0)
-		slice.deblock.plane(mut cb, filter_qps, sps.mb_width, sps.mb_height, for_chroma)
-		slice.deblock.plane(mut cr, filter_qps, sps.mb_width, sps.mb_height, for_chroma)
+		slice.deblock.plane(mut y, picture, 0)
+		slice.deblock.plane(mut cb, picture, for_chroma)
+		slice.deblock.plane(mut cr, picture, for_chroma)
 	}
 	return VideoFrame{
 		width:     y.stride
