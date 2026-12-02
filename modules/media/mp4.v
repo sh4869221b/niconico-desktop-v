@@ -382,14 +382,20 @@ mut:
 	dts    i64
 }
 
-fn parse_run(data []u8, item Box, moof Box, mdats []Box, fields FragmentTrack, mut cursor RunCursor, mut samples []Sample) ! {
+struct SampleSpan {
+	sample Sample
+	start  int
+	end    int
+}
+
+fn parse_run(data []u8, item Box, moof Box, mdats []Box, fields FragmentTrack, mut cursor RunCursor, mut spans []SampleSpan) !RunRange {
 	mut r := box_bytes(data, item)
 	version, flags := full_box(mut r)!
 	if version > 1 || (flags & ~u32(0x000f05)) != 0 || (flags & 0x404) == 0x404 {
 		return error('unsupported MP4 trun version or flags')
 	}
 	count := r.read_u32()!
-	if count == 0 || count > u32(max_samples - samples.len) {
+	if count == 0 || count > u32(max_samples - spans.len) {
 		return error('invalid MP4 sample count')
 	}
 	if (flags & 1) != 0 {
@@ -399,6 +405,7 @@ fn parse_run(data []u8, item Box, moof Box, mdats []Box, fields FragmentTrack, m
 	mdat := mdats.filter(cursor.offset >= i64(it.body) && cursor.offset < i64(it.end))[0] or {
 		return error('MP4 run offset is outside media data')
 	}
+	start := cursor.offset
 	for index in 0 .. int(count) {
 		duration := if (flags & 0x100) != 0 { r.read_u32()! } else { fields.duration }
 		size := if (flags & 0x200) != 0 { r.read_u32()! } else { fields.size }
@@ -418,14 +425,17 @@ fn parse_run(data []u8, item Box, moof Box, mdats []Box, fields FragmentTrack, m
 			|| (delta > 0 && cursor.dts > max_timestamp - delta) {
 			return error('invalid MP4 sample timing')
 		}
-		samples << Sample{
-			track_id:  fields.track.id
-			data:      data[int(cursor.offset)..int(cursor.offset + i64(size))]
-			dts:       cursor.dts
-			pts:       cursor.dts + delta
-			duration:  duration
-			timescale: fields.track.timescale
-			sync:      (sample_flags & 0x10000) == 0
+		spans << SampleSpan{
+			sample: Sample{
+				track_id:  fields.track.id
+				dts:       cursor.dts
+				pts:       cursor.dts + delta
+				duration:  duration
+				timescale: fields.track.timescale
+				sync:      (sample_flags & 0x10000) == 0
+			}
+			start:  int(cursor.offset)
+			end:    int(cursor.offset + i64(size))
 		}
 		cursor.offset += i64(size)
 		cursor.dts += i64(duration)
@@ -433,17 +443,21 @@ fn parse_run(data []u8, item Box, moof Box, mdats []Box, fields FragmentTrack, m
 	if r.pos != r.data.len {
 		return error('invalid MP4 trun size')
 	}
+	return RunRange{
+		start: start
+		end:   cursor.offset
+	}
 }
 
 // demux_fragment returns samples in box and decode order, with track-local
-// timestamps. Sample bytes refer to the original input. Treat them as read-only.
+// timestamps and payloads owned independently of the input.
 pub fn demux_fragment(init InitSegment, data []u8) ![]Sample {
 	if data.len > max_fragment_size {
 		return error('MP4 fragment exceeds size limit')
 	}
 	items := boxes(data, 0, data.len)!
 	reject_boxes(items, ['pssh', 'moov'])!
-	mut samples := []Sample{}
+	mut spans := []SampleSpan{}
 	mut pos := 0
 	for pos < items.len {
 		moof := items[pos]
@@ -488,16 +502,8 @@ pub fn demux_fragment(init InitSegment, data []u8) ![]Sample {
 			}
 			for field in fields {
 				if field.kind == 'trun' {
-					first := samples.len
-					parse_run(data, field, moof, mdats, track, mut cursor, mut samples)!
-					mut bytes := i64(0)
-					for n in first .. samples.len {
-						bytes += i64(samples[n].data.len)
-					}
-					ranges << RunRange{
-						start: cursor.offset - bytes
-						end:   cursor.offset
-					}
+					ranges << parse_run(data, field, moof, mdats, track, mut cursor, mut
+						spans)!
 				}
 			}
 			if cursor.offset < 0 {
@@ -514,8 +520,16 @@ pub fn demux_fragment(init InitSegment, data []u8) ![]Sample {
 			}
 		}
 	}
-	if samples.len == 0 {
+	if spans.len == 0 {
 		return error('missing MP4 media samples')
+	}
+	// Copy only after validating every run, including the overlap checks.
+	mut samples := []Sample{cap: spans.len}
+	for span in spans {
+		samples << Sample{
+			...span.sample
+			data: data[span.start..span.end].clone()
+		}
 	}
 	return samples
 }

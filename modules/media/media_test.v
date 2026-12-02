@@ -177,6 +177,39 @@ fn fixture_fragment(video_offset_delta int, audio_offset_delta int, size_delta i
 	return result
 }
 
+fn samples_from_temporary_fragment(init InitSegment) ![]Sample {
+	fragment := fixture_fragment(0, 0, 0, 1)
+	return demux_fragment(init, fragment)
+}
+
+fn test_mp4_samples_keep_payloads_after_fragment_goes_out_of_scope() ! {
+	init := parse_init(fixture_init())!
+	mut retained := [][]Sample{cap: 64}
+	for _ in 0 .. 64 {
+		retained << samples_from_temporary_fragment(init)!
+	}
+	gc_collect()
+	video := fixture_avc_sample()
+	audio := fixture_aac_sample()
+	for samples in retained {
+		assert samples.len == 3
+		assert samples[0].data == video
+		assert samples[1].data == audio
+		assert samples[2].data == audio
+	}
+}
+
+fn test_mp4_samples_keep_payloads_when_input_is_reused() ! {
+	init := parse_init(fixture_init())!
+	mut fragment := fixture_fragment(0, 0, 0, 1)
+	samples := demux_fragment(init, fragment)!
+	fragment.fill(0)
+	assert samples.len == 3
+	assert samples[0].data == fixture_avc_sample()
+	assert samples[1].data == fixture_aac_sample()
+	assert samples[2].data == fixture_aac_sample()
+}
+
 fn test_synthetic_hls_fmp4_to_yuv_and_pcm() ! {
 	master := parse_playlist(master_fixture)!
 	assert master.kind == .master
@@ -779,7 +812,7 @@ fn test_aac_stereo_rejection_preserves_both_channels() ! {
 	channel := '10110100' + '011100001' + '0' + '000' + '10000'
 	following := aac_test_bits(common + '00' + channel + channel + '111')
 	with_reserved_mask := aac_test_bits(common + '11' + channel + channel + '111')
-	with_intensity := aac_test_bits(common + '00' + channel + '10110100' + '111000001')
+	truncated_intensity := aac_test_bits(common + '00' + channel + '10110100' + '111000001')
 	// Truncate after a complete left channel and the start of the right gain.
 	truncated_right := aac_test_bits(cpe + '0' + left + right[..5])
 	mut trailing := following.clone()
@@ -789,7 +822,8 @@ fn test_aac_stereo_rejection_preserves_both_channels() ! {
 	start := aac_test_sample(track, first, 0)
 	assert control.decode(start)!.pcm == decoder.decode(start)!.pcm
 	assert decoder.channel_state[0].previous_kbd && !decoder.channel_state[1].previous_kbd
-	for data in [with_reserved_mask, with_intensity, truncated_right, trailing, fixture_aac_sample()] {
+	for data in [with_reserved_mask, truncated_intensity, truncated_right, trailing,
+		fixture_aac_sample()] {
 		if _ := decoder.decode(aac_test_sample(track, data, 1)) {
 			assert false, 'accepted malformed CPE or SCE on a stereo track'
 		}
@@ -1402,8 +1436,7 @@ fn aac_test_pns_encoder_fixture(dir string, rate int, channels int) ! {
 	pcm_path := os.join_path(dir, name + '.s16le')
 	os.write_file_array(pcm_path, aac_test_pns_input(channels))!
 	input := '-f s16le -ar ${rate} -ac ${channels} -i ${os.quoted_path(pcm_path)}'
-	// Leave the encoder's PNS and TNS defaults enabled. Avoid its separate
-	// intensity tool for the stereo case, which the decoder rejects.
+	// Keep PNS and TNS at their defaults and isolate them from intensity stereo.
 	options := if channels == 2 { '-b:a 96k -aac_is 0' } else { '-b:a 64k' }
 	fixture := aac_reference_encode_options(dir, name, input, options)!
 	assert fixture.samples.len == 17
@@ -1911,4 +1944,210 @@ fn test_aac_reserved_fill_rejects_bad_lengths_end_and_separate_extensions() ! {
 	assert tested.pns_rng.state == control.pns_rng.state
 	assert tested.decode(aac_test_sample(track, valid, 1))!.pcm == control.decode(aac_test_sample(track,
 		valid, 1))!.pcm
+}
+
+fn test_aac_intensity_restores_gain_and_explicit_ms_phase() ! {
+	track := aac_test_track(3, 2)
+	config := aac_config(track.config)!
+	header := '0010000' + '1' + '0000' + '000010' + '0'
+	// Left has two +1 coefficients at scale 1024. Right positions +4, -4
+	// are coded as +4 and -8, even though the codebook changes from 14 to 15.
+	left := '10110100' + '011100010' + '00' + '000' + '10000' + '10000'
+	right := '00000000' + '111000001' + '111100001' + '111001' + '11111000' + '000'
+	for i, mask in ['00', '0110', '10'] {
+		data := aac_test_bits(header + mask + left + right + '111')
+		mut unit := aac_access_unit(data, config)!
+		assert unit.spectra[1].bins[0] == 0 && unit.spectra[1].bins[4] == 0
+		unit.apply_intensity()!
+		assert unit.spectra[0].bins[0] == 1024 && unit.spectra[0].bins[4] == 1024
+		first := if i == 1 { 512 } else { -512 }
+		assert unit.spectra[1].bins[0] == first
+		assert unit.spectra[1].bins[4] == 2048
+	}
+}
+
+fn test_aac_intensity_copies_left_pns_to_each_grouped_short_window() ! {
+	track := aac_test_track(4, 2)
+	config := aac_config(track.config)!
+	// Two groups of 2 and 6 windows; explicit M/S bit only in the first group.
+	header := '0010000' + '1' + '0100' + '0001' + '1011111' + '01' + '10'
+	left := '10110100' + '1101001'.repeat(2) + '100000000' + '0' + '000'
+	// HCB14 in both groups, position +4 then +4 (zero delta).
+	right := '00000000' + '1110001'.repeat(2) + '111001' + '0' + '000'
+	data := aac_test_bits(header + left + right + '111')
+	mut unit := aac_access_unit(data, config)!
+	mut rng := AacPnsRng{}
+	unit.apply_pns(mut rng)
+	state := rng.state
+	assert state != AacPnsRng{}.state
+	unit.apply_intensity()!
+	assert state == rng.state
+	for window in 0 .. 8 {
+		base := window * aac_short_samples
+		gain := if window < 2 { 0.5 } else { -0.5 }
+		assert unit.spectra[0].bins[base] != 0
+		for bin in base .. base + 4 {
+			assert unit.spectra[1].bins[bin] == gain * unit.spectra[0].bins[bin]
+		}
+	}
+}
+
+fn test_aac_intensity_rejects_placement_excessive_position_and_pulse() ! {
+	track := aac_test_track(4, 2)
+	control := aac_test_tns_long_cpe(false)
+	header := '0010000' + '1' + '0000' + '000010' + '0' + '00'
+	left := '10110100' + '011100010' + '00' + '000' + '10000' + '10000'
+	intensity := '00000000' + '111100010'
+	no_common := '0010000' + '0'
+	ics := '0000' + '000010' + '0'
+	mut decoder := new_aac_decoder(track)!
+	mut baseline := new_aac_decoder(track)!
+	good := aac_test_sample(track, control, 0)
+	assert decoder.decode(good)!.pcm == baseline.decode(good)!.pcm
+	expected := ['unsupported AAC section codebook 15', 'unsupported AAC section codebook 15',
+		'unsupported AAC intensity position', 'unsupported AAC pulse target in an intensity band']
+	for index, bits in [header + intensity,
+		no_common + left[..8] + ics + left[8..] + intensity[..8] + ics + intensity[8..],
+		header +
+			left + intensity + '1111111111111110011'.repeat(2),
+		header + left + intensity +
+			'00' + '1' + '00000000000000001' + '00'] {
+		if _ := decoder.decode(aac_test_sample(track, aac_test_bits(bits + '111'), 1)) {
+			assert false, 'accepted invalid AAC intensity syntax'
+		} else {
+			assert err.msg() == expected[index]
+		}
+	}
+	next := aac_test_sample(track, control, 1)
+	assert decoder.decode(next)!.pcm == baseline.decode(next)!.pcm
+}
+
+fn aac_test_stereo_matrix_input(rate int, signal string) []u8 {
+	mut pcm := []u8{cap: 16384 * 4}
+	mut state := u32(916)
+	for n in 0 .. 16384 {
+		t := 2 * math.pi * (f64(n) / f64(rate))
+		state = state * u32(1664525) + u32(1013904223)
+		noise := (f64(state >> 16) - 32768) / 32768
+		left, right := match signal {
+			'tones' {
+				0.16 * math.sin(440 * t) + 0.09 * math.sin(6700 * t), 0.14 * math.sin(440 * t +
+					0.3) + 0.08 * math.sin(8900 * t)
+			}
+			'attacks' {
+				env := if (n / 3072) % 2 == 1 { math.pow(0.82, f64(n % 3072) / 24) } else { 0.001 }
+				env * (0.3 * noise + 0.16 * math.sin(3000 * t)), env * (0.23 * noise +
+					0.14 * math.sin(7000 * t))
+			}
+			else {
+				0.08 * math.sin(90 * t) + 0.13 * noise, 0.05 * math.sin(330 * t) - 0.10 * noise
+			}
+		}
+		for value in [left, right] {
+			word := u16(i16(math.round(value * 32767)))
+			pcm << u8(word)
+			pcm << u8(word >> 8)
+		}
+	}
+	return pcm
+}
+
+struct AacStereoMatrixCoverage {
+mut:
+	windows     [4]int
+	is_bands    [2]int
+	is_with_pns int
+	tns_filters int
+}
+
+fn aac_test_stereo_matrix_compare(fixture AacEncoderReference, rate int, name string, mut coverage AacStereoMatrixCoverage) ! {
+	assert fixture.samples.len == 17
+	count := fixture.samples.len * aac_frame_samples
+	assert fixture.pcm.len == count * 4
+	mut decoder := new_aac_decoder(fixture.track)!
+	mut actual := [2][]i16{}
+	mut expected := [2][]i16{}
+	mut pns_used := false
+	for i, sample in fixture.samples {
+		unit := aac_access_unit(sample.data, decoder.config)!
+		coverage.windows[int(unit.spectra[0].sequence)]++
+		for spectrum in unit.spectra {
+			pns_used = pns_used || spectrum.pns.gains.len > 0
+			coverage.tns_filters += spectrum.tns_filters.len
+		}
+		for band, gain in unit.spectra[1].intensity_gains {
+			if gain != 0 {
+				polarity := if gain < 0 { 0 } else { 1 }
+				coverage.is_bands[polarity]++
+				assert unit.ms_mode != 2 // FFmpeg differs on the implicit IS phase.
+				if unit.spectra[0].pns.gain_at(band) > 0 {
+					coverage.is_with_pns++
+				}
+			}
+		}
+		frame := decoder.decode(sample)!
+		assert frame.sample_rate == rate && frame.channels == 2
+		assert frame.pts == i64(i) * aac_frame_samples && sample.dts == frame.pts
+		assert sample.duration == aac_frame_samples && frame.timescale == u32(rate)
+		assert frame.pcm.len == aac_frame_samples * 2
+		for n, value in frame.pcm {
+			pos := (i * aac_frame_samples * 2 + n) * 2
+			actual[n % 2] << value
+			expected[n % 2] << i16(binary.little_endian_u16(fixture.pcm[pos..pos + 2]))
+		}
+	}
+	for channel in 0 .. 2 {
+		if pns_used {
+			println('${name}, ch${channel}:')
+			aac_test_pns_compare_level(actual[channel], expected[channel], rate, channel)
+			continue
+		}
+		mut max_error := 0
+		mut square_error := f64(0)
+		for i, value in actual[channel] {
+			delta := math.abs(int(value) - int(expected[channel][i]))
+			max_error = math.max(max_error, delta)
+			square_error += f64(delta) * delta
+		}
+		println('${name} ch${channel}, ${count} samples, max ${max_error} LSB, RMS ${math.sqrt(square_error / count):.5f} LSB')
+		assert max_error <= 1
+	}
+}
+
+fn test_aac_lc_stereo_encoder_matrix() ! {
+	$if media_reference ? {
+		dir := os.join_path(os.temp_dir(), 'nico-aac-matrix-' + rand.uuid_v4())
+		os.mkdir(dir)!
+		defer {
+			os.rmdir_all(dir) or { panic(err) }
+		}
+		for rate in [44100, 48000] {
+			for variant in ['default', 'is-off', 'pns-off'] {
+				mut coverage := AacStereoMatrixCoverage{}
+				switches := match variant {
+					'is-off' { '-aac_is 0' }
+					'pns-off' { '-aac_pns 0' }
+					else { '' }
+				}
+				for signal in ['tones', 'attacks', 'noise'] {
+					input_path := os.join_path(dir, '${rate}-${signal}.s16le')
+					os.write_file_array(input_path, aac_test_stereo_matrix_input(rate,
+						signal))!
+					input := '-f s16le -ar ${rate} -ac 2 -i ${os.quoted_path(input_path)}'
+					for bitrate in [48, 96] {
+						name := 'matrix-${rate}-${variant}-${signal}-${bitrate}'
+						fixture := aac_reference_encode_options(dir, name, input, '-b:a ${bitrate}k ${switches}')!
+						aac_test_stereo_matrix_compare(fixture, rate, name, mut coverage)!
+					}
+				}
+				println('matrix ${rate} ${variant}, windows ${coverage.windows}, IS ${coverage.is_bands}, PNS-source IS ${coverage.is_with_pns}, TNS ${coverage.tns_filters}')
+				assert coverage.windows.all(it > 0)
+				if variant == 'is-off' {
+					assert coverage.is_bands == [0, 0]!
+				} else {
+					assert coverage.is_bands.all(it > 0)
+				}
+			}
+		}
+	}
 }

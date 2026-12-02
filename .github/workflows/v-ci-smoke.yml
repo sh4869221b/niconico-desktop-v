@@ -2,7 +2,7 @@ name: Native player smoke
 
 on:
   push:
-    branches: [feat/v-watch-history-validation]
+    branches: [feat/v-media-ownership-stereo]
 
 permissions:
   contents: read

@@ -5,7 +5,6 @@ import math
 const aac_noise_codebook = 13
 
 struct AacPnsBands {
-	info  AacIcs
 	gains []f64
 }
 
@@ -35,7 +34,7 @@ fn (mut unit AacAccessUnit) apply_pns(mut rng AacPnsRng) {
 			continue
 		}
 		peer := unit.spectra[1 - channel].pns
-		info := noise.info
+		info := unit.spectra[channel].info
 		mut first_window := 0
 		for group, length in info.group_lengths {
 			for window in first_window .. first_window + length {
