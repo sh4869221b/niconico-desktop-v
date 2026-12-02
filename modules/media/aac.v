@@ -168,10 +168,11 @@ pub fn (mut d AacDecoder) decode(sample Sample) !AudioFrame {
 			return error('AAC audio element tag changed between access units')
 		}
 	}
-	// M/S arithmetic has restored ordinary L/R bands. Fill the noise bands
-	// locally, then apply TNS before committing either overlap or RNG state.
+	// M/S arithmetic has restored ordinary L/R bands. Apply PNS, intensity
+	// stereo and TNS before committing either overlap or RNG state.
 	mut rng := d.pns_rng
 	unit.apply_pns(mut rng)
+	unit.apply_intensity()!
 	for channel in 0 .. d.config.channels {
 		unit.spectra[channel].apply_tns()!
 	}
@@ -224,13 +225,16 @@ struct AacIcs {
 struct AacSpectrum {
 	sequence    AacWindowSequence
 	kbd         bool
+	info        AacIcs
 	tns_filters []AacTnsFilter
 mut:
-	bins [aac_frame_samples]f64
-	pns  AacPnsBands
+	bins            [aac_frame_samples]f64
+	pns             AacPnsBands
+	intensity_gains []f64
 }
 
 struct AacAccessUnit {
+	ms_mode u32
 	ms_mask []bool
 mut:
 	spectra   [2]AacSpectrum
@@ -308,14 +312,15 @@ fn aac_ics(mut r Bits, rate int) !AacIcs {
 	}
 }
 
-fn aac_section_data(mut r Bits, info AacIcs) ![]int {
+fn aac_section_data(mut r Bits, info AacIcs, allow_intensity bool) ![]int {
 	len_bits := if info.sequence == .eight_short { 3 } else { 5 }
 	escape := (1 << len_bits) - 1
 	mut codebooks := []int{len: info.group_lengths.len * info.max_sfb}
 	for group in 0 .. info.group_lengths.len {
 		for band := 0; band < info.max_sfb; {
 			book := int(r.read(4)!)
-			if book > 11 && book != aac_noise_codebook {
+			if book > 11 && book != aac_noise_codebook && !(allow_intensity
+				&& aac_is_intensity(book)) {
 				return error('unsupported AAC section codebook ${book}')
 			}
 			mut length := 0
@@ -357,10 +362,20 @@ fn aac_huffman_symbol(mut r Bits, book int) !int {
 fn aac_scalefactors(mut r Bits, codebooks []int, gain int, window_size int) ![]f64 {
 	mut scales := []f64{len: codebooks.len}
 	mut factor := gain
+	mut position := 0
 	mut noise_energy := gain - 90
 	mut first_noise := true
 	for band, book in codebooks {
 		if book == 0 {
+			continue
+		}
+		if aac_is_intensity(book) {
+			position += aac_huffman_symbol(mut r, 0)! - 60
+			if position < -155 || position > 100 {
+				return error('unsupported AAC intensity position')
+			}
+			polarity := if book == aac_intensity_in_phase { 1.0 } else { -1.0 }
+			scales[band] = polarity * math.pow(0.5, f64(position) / 4.0)
 			continue
 		}
 		if book == aac_noise_codebook {
@@ -459,7 +474,7 @@ fn aac_access_unit(data []u8, config AacConfig) !AacAccessUnit {
 				if element == 1 {
 					unit = aac_channel_pair(mut r, config.rate)!
 				} else {
-					unit.spectra[0] = aac_channel_spectrum(mut r, config.rate, none)!
+					unit.spectra[0] = aac_channel_spectrum(mut r, config.rate, none, false)!
 				}
 				unit.audio_tag = tag
 				seen_audio = true
@@ -500,12 +515,13 @@ fn aac_access_unit(data []u8, config AacConfig) !AacAccessUnit {
 
 fn aac_channel_pair(mut r Bits, rate int) !AacAccessUnit {
 	mut common_info := ?AacIcs(none)
+	mut mode := u32(0)
 	mut ms_used := []bool{}
 	if r.read(1)! != 0 { // common_window
 		info := aac_ics(mut r, rate)!
 		common_info = info
 		// Mode 0 uses L/R, mode 1 signals each band's choice, mode 2 uses M/S throughout.
-		mode := r.read(2)!
+		mode = r.read(2)!
 		if mode == 3 {
 			return error('reserved AAC mid/side mask mode')
 		}
@@ -516,10 +532,11 @@ fn aac_channel_pair(mut r Bits, rate int) !AacAccessUnit {
 		}
 	}
 	mut unit := AacAccessUnit{
+		ms_mode: mode
 		ms_mask: ms_used
 	}
-	unit.spectra[0] = aac_channel_spectrum(mut r, rate, common_info)!
-	unit.spectra[1] = aac_channel_spectrum(mut r, rate, common_info)!
+	unit.spectra[0] = aac_channel_spectrum(mut r, rate, common_info, false)!
+	unit.spectra[1] = aac_channel_spectrum(mut r, rate, common_info, common_info != none)!
 	if info := common_info {
 		if ms_used.len != 0 {
 			unit.apply_mid_side(info, ms_used)
@@ -529,12 +546,14 @@ fn aac_channel_pair(mut r Bits, rate int) !AacAccessUnit {
 }
 
 fn (mut unit AacAccessUnit) apply_mid_side(info AacIcs, mask []bool) {
+	intensity := unit.spectra[1].intensity_gains
 	mut group_base := 0
 	for group, length in info.group_lengths {
 		for band in 0 .. info.max_sfb {
 			index := group * info.max_sfb + band
 			if !mask[index] || unit.spectra[0].pns.gain_at(index) > 0
-				|| unit.spectra[1].pns.gain_at(index) > 0 {
+				|| unit.spectra[1].pns.gain_at(index) > 0
+				|| (index < intensity.len && intensity[index] != 0) {
 				continue
 			}
 			start, end := info.band_offsets[band], info.band_offsets[band + 1]
@@ -551,10 +570,10 @@ fn (mut unit AacAccessUnit) apply_mid_side(info AacIcs, mask []bool) {
 	}
 }
 
-fn aac_channel_spectrum(mut r Bits, rate int, common_info ?AacIcs) !AacSpectrum {
+fn aac_channel_spectrum(mut r Bits, rate int, common_info ?AacIcs, allow_intensity bool) !AacSpectrum {
 	gain := int(r.read(8)!)
 	info := common_info or { aac_ics(mut r, rate)! }
-	codebooks := aac_section_data(mut r, info)!
+	codebooks := aac_section_data(mut r, info, allow_intensity)!
 	scales := aac_scalefactors(mut r, codebooks, gain, info.window_size)!
 	mut pulses := if r.read(1)! != 0 {
 		aac_read_pulses(mut r, info, codebooks)!
@@ -568,7 +587,11 @@ fn aac_channel_spectrum(mut r Bits, rate int, common_info ?AacIcs) !AacSpectrum 
 	mut spectrum := AacSpectrum{
 		sequence:    info.sequence
 		kbd:         info.kbd
+		info:        info
 		tns_filters: tns_filters
+	}
+	if aac_intensity_in_phase in codebooks || aac_intensity_out_of_phase in codebooks {
+		spectrum.intensity_gains = []f64{len: codebooks.len}
 	}
 	mut noise_gains := if aac_noise_codebook in codebooks {
 		[]f64{len: codebooks.len}
@@ -593,6 +616,10 @@ fn aac_channel_spectrum(mut r Bits, rate int, common_info ?AacIcs) !AacSpectrum 
 				noise_gains[index] = scales[index]
 				continue
 			}
+			if aac_is_intensity(book) {
+				spectrum.intensity_gains[index] = scales[index]
+				continue
+			}
 			count := if book <= 4 { 4 } else { 2 }
 			for window in group_base .. group_base + length {
 				base := window * info.window_size
@@ -614,7 +641,6 @@ fn aac_channel_spectrum(mut r Bits, rate int, common_info ?AacIcs) !AacSpectrum 
 		group_base += length
 	}
 	spectrum.pns = AacPnsBands{
-		info:  info
 		gains: noise_gains
 	}
 	return spectrum

@@ -41,6 +41,9 @@ fn aac_read_pulses(mut r Bits, info AacIcs, codebooks []int) !AacPulses {
 		if codebooks[band] == aac_noise_codebook {
 			return error('unsupported AAC pulse target in a PNS band')
 		}
+		if aac_is_intensity(codebooks[band]) {
+			return error('unsupported AAC pulse target in an intensity band')
+		}
 		pulses << AacPulse{
 			bin:       bin
 			amplitude: amplitude
