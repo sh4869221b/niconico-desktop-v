@@ -23,9 +23,10 @@ struct Sps {
 }
 
 struct Pps {
-	id              u32
-	initial_qp      int
-	deblocking_flag bool
+	id               u32
+	initial_qp       int
+	chroma_qp_offset int
+	deblocking_flag  bool
 }
 
 fn nal_rbsp(nal []u8, nal_type u8) ![]u8 {
@@ -79,8 +80,11 @@ fn avc_sps(nal []u8, compatibility u8, level u8) !Sps {
 		return error('unsupported AVC picture dimensions or interlace')
 	}
 	r.read(1)! // direct_8x8_inference_flag applies to inter prediction.
-	if r.read(1)! != 0 || r.read(1)! != 0 {
-		return error('unsupported AVC cropping or VUI')
+	if r.read(1)! != 0 {
+		return error('unsupported AVC cropping')
+	}
+	if r.read(1)! != 0 {
+		avc_vui(mut r)!
 	}
 	r.trailing_rbsp()!
 	return Sps{
@@ -89,6 +93,53 @@ fn avc_sps(nal []u8, compatibility u8, level u8) !Sps {
 		poc_bits:   poc_bits
 		mb_width:   int(width)
 		mb_height:  int(height)
+	}
+}
+
+// Annex E.1.1 metadata does not change the reconstructed sample planes.
+fn avc_vui(mut r Bits) ! {
+	if r.read(1)! != 0 {
+		aspect := r.read(8)!
+		if aspect == 255 {
+			r.read(32)! // extended sample aspect ratio
+		}
+	}
+	if r.read(1)! != 0 {
+		r.read(1)! // overscan
+	}
+	if r.read(1)! != 0 {
+		r.read(4)! // video format and full range flag
+		if r.read(1)! != 0 {
+			r.read(24)! // colour primaries, transfer function and matrix
+		}
+	}
+	if r.read(1)! != 0 {
+		if r.ue()! > 5 || r.ue()! > 5 {
+			return error('invalid AVC VUI chroma sample location')
+		}
+	}
+	if r.read(1)! != 0 {
+		if r.read(32)! == 0 || r.read(32)! == 0 {
+			return error('invalid AVC VUI timing')
+		}
+		r.read(1)! // fixed_frame_rate_flag
+	}
+	if r.read(1)! != 0 || r.read(1)! != 0 {
+		return error('unsupported AVC VUI HRD parameters')
+	}
+	r.read(1)! // pic_struct_present_flag
+	if r.read(1)! != 0 {
+		r.read(1)! // motion vectors over picture boundaries
+		for _ in 0 .. 4 {
+			if r.ue()! > 16 {
+				return error('invalid AVC VUI restriction')
+			}
+		}
+		reorder := r.ue()!
+		buffer := r.ue()!
+		if buffer > 16 || reorder > buffer {
+			return error('invalid AVC VUI buffering restriction')
+		}
 	}
 }
 
@@ -110,14 +161,16 @@ fn avc_pps(nal []u8, sps Sps) !Pps {
 		return error('invalid AVC quantization parameters')
 	}
 	deblocking := r.read(1)! != 0
-	if r.read(2)! != 0 {
-		return error('unsupported AVC intra constraints or redundant pictures')
+	r.read(1)! // constrained_intra_pred_flag has no effect in an all-intra slice.
+	if r.read(1)! != 0 {
+		return error('unsupported AVC redundant pictures')
 	}
 	r.trailing_rbsp()!
 	return Pps{
-		id:              id
-		initial_qp:      26 + qp
-		deblocking_flag: deblocking
+		id:               id
+		initial_qp:       26 + qp
+		chroma_qp_offset: chroma_qp
+		deblocking_flag:  deblocking
 	}
 }
 
@@ -150,7 +203,7 @@ fn avc_config(data []u8) !(int, Sps, Pps) {
 	return int(length & 3) + 1, sps, pps
 }
 
-fn avc_slice_header(mut r Bits, sps Sps, pps Pps) ! {
+fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !int {
 	first_mb := r.ue()!
 	slice_type := r.ue()!
 	if first_mb != 0 || slice_type !in [u32(2), 7] || r.ue()! != pps.id
@@ -166,6 +219,7 @@ fn avc_slice_header(mut r Bits, sps Sps, pps Pps) ! {
 	if !pps.deblocking_flag || r.ue()! != 1 {
 		return error('AVC deblocking must be disabled for this decoder')
 	}
+	return qp
 }
 
 fn pcm_plane(mut r Bits, mut plane []u8, mb_x int, mb_y int, edge int, stride int) {
@@ -186,7 +240,7 @@ fn check_sample(track Track, sample Sample, codec Codec) ! {
 }
 
 // decode_avc decodes one progressive Baseline, 8-bit 4:2:0 IDR access unit
-// containing one I_PCM-only slice with deblocking disabled.
+// containing one slice of I_PCM and/or I_16x16 macroblocks with deblocking disabled.
 pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 	check_sample(track, sample, .avc)!
 	if !sample.sync || sample.data.len > max_avc_sample {
@@ -206,37 +260,42 @@ pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 	mut r := Bits{
 		data: nal_rbsp(sample.data[length_size..], 5)!
 	}
-	avc_slice_header(mut r, sps, pps)!
+	mut qp := avc_slice_header(mut r, sps, pps)!
 	blocks := sps.mb_width * sps.mb_height
-	if r.data.len - r.pos / 8 < blocks * 384 {
-		return error('truncated AVC I_PCM picture')
+	// A compressed macroblock needs at least 6 bits for its header and DC token.
+	minimum_bits := if blocks <= max_avc_intra_macroblocks { 6 } else { 384 * 8 }
+	if r.data.len * 8 - r.pos < blocks * minimum_bits {
+		return error('truncated AVC picture or compressed picture exceeds macroblock limit')
 	}
-	width := sps.mb_width * 16
-	height := sps.mb_height * 16
-	mut y := []u8{len: blocks * 256}
-	mut cb := []u8{len: blocks * 64}
-	mut cr := []u8{len: blocks * 64}
+	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
+	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
+	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
 	for row in 0 .. sps.mb_height {
 		for col in 0 .. sps.mb_width {
-			if r.ue()! != 25 {
-				return error('only AVC I_PCM macroblocks are supported')
+			mb_type := r.ue()!
+			if mb_type == 25 {
+				r.zero_align()!
+				if r.data.len - r.pos / 8 < 384 {
+					return error('truncated AVC I_PCM macroblock')
+				}
+				y.decode_pcm(mut r, col, row)
+				cb.decode_pcm(mut r, col, row)
+				cr.decode_pcm(mut r, col, row)
+			} else if mb_type >= 1 && mb_type <= 24 && blocks <= max_avc_intra_macroblocks {
+				qp = avc_intra16(mut r, mb_type, col, row, pps.chroma_qp_offset, qp, mut
+					y, mut cb, mut cr)!
+			} else {
+				return error('unsupported AVC macroblock type or compressed picture size')
 			}
-			r.zero_align()!
-			if r.data.len - r.pos / 8 < 384 {
-				return error('truncated AVC I_PCM macroblock')
-			}
-			pcm_plane(mut r, mut y, col, row, 16, width)
-			pcm_plane(mut r, mut cb, col, row, 8, width / 2)
-			pcm_plane(mut r, mut cr, col, row, 8, width / 2)
 		}
 	}
 	r.trailing_rbsp()!
 	return VideoFrame{
-		width:     width
-		height:    height
-		y:         y
-		cb:        cb
-		cr:        cr
+		width:     y.stride
+		height:    sps.mb_height * 16
+		y:         y.pixels
+		cb:        cb.pixels
+		cr:        cr.pixels
 		pts:       sample.pts
 		timescale: sample.timescale
 	}
