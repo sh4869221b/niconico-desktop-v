@@ -42,18 +42,23 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libegl-dev libgl-dev
+          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev
 
       - name: Set up Windows x64 GCC
         if: runner.os == 'Windows'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $gcc = Get-Command gcc -CommandType Application -ErrorAction Stop
-          $target = & $gcc.Source -dumpmachine
+          $mingw = 'C:\mingw64\bin'
+          $gcc = Join-Path $mingw 'gcc.exe'
+          if (-not (Test-Path -LiteralPath $gcc -PathType Leaf)) {
+            throw 'The hosted runner did not provide MinGW-w64 at C:\mingw64\bin'
+          }
+          $target = & $gcc -dumpmachine
           if ($target -ne 'x86_64-w64-mingw32') {
             throw "Expected the hosted runner's x64 MinGW GCC, got $target"
           }
-          & $gcc.Source --version
+          & $gcc --version
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
 
       - name: Verify V distribution and check out official UI
         env:
