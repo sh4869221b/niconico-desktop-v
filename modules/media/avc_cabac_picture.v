@@ -78,7 +78,7 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 			AvcCabacIntraKind.i16
 		} else {
 			AvcCabacIntraKind.nxn
-		}, pps, false, n, x, row, qp, previous_delta, mut modes, mut y, mut cb, mut cr)!
+		}, pps, .i, n, x, row, qp, previous_delta, mut modes, mut y, mut cb, mut cr)!
 		qp = next_qp
 		previous_delta = delta
 		states[pos] = state
@@ -172,7 +172,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			}
 			neighbors := AvcCabacINeighbors{n.left.AvcCabacIState, n.above.AvcCabacIState}
 			state, next_qp, delta := avc_cabac_apply_intra(mut a, mut models, mb.intra_kind,
-				pps, true, neighbors, x, row, qp, previous_delta, mut modes, mut y, mut
+				pps, .p, neighbors, x, row, qp, previous_delta, mut modes, mut y, mut
 				cb, mut cr)!
 			qp = next_qp
 			previous_delta = delta
@@ -277,13 +277,13 @@ fn (mut plane AvcPlane) add_cabac_inter_luma(x int, row int, mb AvcCabacInterRes
 	}
 }
 
-// The two slice types share prediction and reconstruction. I16's type
+// I, P and B slices share prediction and reconstruction. I16's type
 // suffix uses slice-specific contexts in avc_cabac_i16_macroblock.
 fn avc_cabac_apply_intra(mut a AvcCabac, mut models AvcCabacModels, kind AvcCabacIntraKind,
-	pps Pps, p_slice bool, n AvcCabacINeighbors, x int, row int, qp int, previous_delta int,
+	pps Pps, slice AvcCabacIntraSlice, n AvcCabacINeighbors, x int, row int, qp int, previous_delta int,
 	mut modes []u8, mut y AvcPlane, mut cb AvcPlane, mut cr AvcPlane) !(AvcCabacIState, int, int) {
 	if kind == .i16 {
-		mb := avc_cabac_i16_macroblock(mut a, mut models, n, previous_delta, p_slice)!
+		mb := avc_cabac_i16_macroblock(mut a, mut models, n, previous_delta, slice)!
 		next_qp := avc_qp_after_delta(qp, mb.qp_delta)
 		mb.reconstruct(x, row, next_qp, avc_chroma_qp(next_qp, pps.chroma_qp_offset), mut
 			y, mut cb, mut cr)!

@@ -68,12 +68,11 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference) !Avc
 
 fn avc_cabac_b_models(qp int) AvcCabacModels {
 	mut models := avc_cabac_p_models(qp)
-	// Table 9-14, cabac_init_idc 0, ctxIdx 27–32 for explicit B types.
+	// Table 9-14, cabac_init_idc 0, ctxIdx 27–35 for B mb_type.
 	for i, pair in [[26, 67]!, [16, 90]!, [9, 104]!, [-46, 127]!,
-		[-20, 104]!]! {
+		[-20, 104]!, [1, 67]!, [-13, 78]!, [-11, 65]!, [1, 62]!]! {
 		models.contexts[27 + i] = avc_cabac_context(i8(pair[0]), i8(pair[1]), qp)
 	}
-	models.contexts[32] = avc_cabac_context(1, 67, qp)
 	// Table 9-14, cabac_init_idc 0, B sub_mb_type contexts.
 	for i, pair in [[-6, 86]!, [-17, 95]!, [-6, 61]!, [9, 45]!]! {
 		models.contexts[36 + i] = avc_cabac_context(i8(pair[0]), i8(pair[1]), qp)
@@ -89,6 +88,8 @@ enum AvcCabacBMode {
 	direct
 	split
 	sub8
+	intra_nxn
+	intra_i16
 }
 
 fn (mode AvcCabacBMode) uses(list int) bool {
@@ -97,6 +98,14 @@ fn (mode AvcCabacBMode) uses(list int) bool {
 
 fn (mode AvcCabacBMode) is_direct() bool {
 	return mode == .skip || mode == .direct
+}
+
+fn (mode AvcCabacBMode) intra_kind() AvcCabacIntraKind {
+	return match mode {
+		.intra_nxn { .nxn }
+		.intra_i16 { .i16 }
+		else { .none }
+	}
 }
 
 struct AvcCabacBState {
@@ -114,7 +123,7 @@ fn (state AvcCabacBState) type_neighbor() bool {
 
 struct AvcCabacBType {
 	mode AvcCabacBMode
-	code int // Table 7-14, or -1 for B_Skip.
+	code int // Table 7-14, first I16 code before its suffix, or -1 for B_Skip.
 }
 
 fn (mut models AvcCabacModels) b_mode(mut a AvcCabac, mut skip AvcCabacSkipContexts,
@@ -142,7 +151,14 @@ fn (mut models AvcCabacModels) b_mode(mut a AvcCabac, mut skip AvcCabacSkipConte
 			return AvcCabacBType{.bi, 3}
 		}
 		13 {
-			return error('High AVC CABAC B intra macroblock is unsupported at macroblock ${pos}')
+			// The B prefix reuses context 32 for the first intra bin.
+			if models.bin(mut a, 32)! == 0 {
+				return AvcCabacBType{.intra_nxn, 23}
+			}
+			if a.terminate()! == 1 {
+				return error('High AVC CABAC B I_PCM is unsupported at macroblock ${pos}')
+			}
+			return AvcCabacBType{.intra_i16, 24}
 		}
 		14 {
 			return AvcCabacBType{.split, 11}
@@ -446,6 +462,8 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		needs_implicit_weights: pps.weighted_bipred == 2
 	}
 	mut states := []AvcCabacBState{len: blocks}
+	mut modes := []u8{len: blocks * 16, init: avc_intra4_dc}
+	mut filter_intra := []bool{len: blocks}
 	mut filter_qps := []u8{len: blocks}
 	mut filter_transforms := []bool{len: blocks}
 	mut qp := slice.qp
@@ -457,38 +475,58 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		above := if row > 0 { states[pos - sps.mb_width] } else { AvcCabacBState{} }
 		mb_type := models.b_mode(mut a, mut skip, left, above, pos)!
 		mode := mb_type.mode
-		partitions := models.b_partitions(mut a, mb_type, pos, sps.mb_width)!
-		// A change in direct inference would affect transform signalling.
-		collocated := if partitions.has_direct {
-			avc_b_direct_colocated(slice, sps, reference, pos)!
+		neighbors := AvcCabacINeighbors{left.AvcCabacIState, above.AvcCabacIState}
+		intra := mode.intra_kind()
+		if intra != .none {
+			if pps.constrained_intra {
+				return error('High AVC CABAC constrained intra prediction in B is unsupported at macroblock ${pos}')
+			}
+			state, next_qp, delta := avc_cabac_apply_intra(mut a, mut models, intra, pps,
+				.b, neighbors, x, row, qp, previous_delta, mut modes, mut y, mut cb, mut
+				cr)!
+			qp = next_qp
+			previous_delta = delta
+			states[pos] = AvcCabacBState{
+				AvcCabacIState: state
+				mode:           mode
+			}
+			filter_intra[pos] = true
+			// Intra is spatially available in both grids, with no reference.
+			avc_b_store_motion(mode, avc_p_partition(pos, sps.mb_width, 0, 0), [2]AvcMotion{}, mut
+				motion)
 		} else {
-			u8(0)
-		}
-		mvds := models.b_mvd(mut a, partitions, mut deltas)!
+			partitions := models.b_partitions(mut a, mb_type, pos, sps.mb_width)!
+			// A change in direct inference would affect transform signalling.
+			collocated := if partitions.has_direct {
+				avc_b_direct_colocated(slice, sps, reference, pos)!
+			} else {
+				u8(0)
+			}
+			mvds := models.b_mvd(mut a, partitions, mut deltas)!
 
-		res := if mode == .skip {
-			AvcCabacInterResidual{}
-		} else {
-			models.inter_residual(mut a, pps.transform8x8, AvcCabacINeighbors{left.AvcCabacIState, above.AvcCabacIState},
-				previous_delta) or {
-				return error('High AVC CABAC B residual at macroblock ${pos}: ${err.msg()}')
+			res := if mode == .skip {
+				AvcCabacInterResidual{}
+			} else {
+				models.inter_residual(mut a, pps.transform8x8, neighbors, previous_delta) or {
+					return error('High AVC CABAC B residual at macroblock ${pos}: ${err.msg()}')
+				}
+			}
+			qp = avc_qp_after_delta(qp, res.qp_delta)
+			previous_delta = res.qp_delta
+			predictions := avc_b_partition_predictions(partitions, pos, sps.mb_width,
+				collocated, mvds, mut motion)
+			for index in 0 .. partitions.count {
+				blend.predict(anchors, partitions.parts[index].geometry, predictions[index],
+					sps.motion, mut y, mut cb, mut cr)!
+			}
+			res.reconstruct(x, row, qp, pps.chroma_qp_offset, mut y, mut cb, mut cr)!
+			states[pos] = AvcCabacBState{
+				AvcCabacIState: res.state()
+				mode:           mode
 			}
 		}
-		qp = avc_qp_after_delta(qp, res.qp_delta)
-		previous_delta = res.qp_delta
-		predictions := avc_b_partition_predictions(partitions, pos, sps.mb_width, collocated,
-			mvds, mut motion)
-		for index in 0 .. partitions.count {
-			blend.predict(anchors, partitions.parts[index].geometry, predictions[index],
-				sps.motion, mut y, mut cb, mut cr)!
-		}
-		res.reconstruct(x, row, qp, pps.chroma_qp_offset, mut y, mut cb, mut cr)!
-		states[pos] = AvcCabacBState{
-			AvcCabacIState: res.state()
-			mode:           mode
-		}
 		filter_qps[pos] = u8(qp)
-		filter_transforms[pos] = res.transform8x8
+		filter_transforms[pos] = states[pos].transform8x8
 		a.end_macroblock(pos + 1 == blocks)!
 	}
 	if slice.deblock.enabled {
@@ -496,6 +534,7 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			width:        sps.mb_width
 			height:       sps.mb_height
 			qps:          filter_qps
+			intra_mbs:    filter_intra
 			transform8x8: filter_transforms
 			luma_counts:  y.counts
 			motion_cells: motion[0].cells

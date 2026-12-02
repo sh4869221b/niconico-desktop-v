@@ -92,7 +92,7 @@ fn avc_i8_idr_counts(decoder AvcDecoder, sample Sample) ![3]int {
 		if models.bin(mut entropy, 3 + int(neighbors.left.i16) + int(neighbors.above.i16))! != 0 {
 			assert entropy.terminate()! == 0
 			mb := avc_cabac_i16_macroblock(mut entropy, mut models, neighbors, delta,
-				false)!
+				.i)!
 			delta = mb.qp_delta
 			states[index] = mb.state()
 			counts[2]++

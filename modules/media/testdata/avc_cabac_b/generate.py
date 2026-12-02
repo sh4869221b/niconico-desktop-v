@@ -311,6 +311,33 @@ def generate_sub8(frames, scratch, dest, name, tiles, spatial=False):
     write_references(output, 4 if spatial else 3)
 
 
+def generate_intra(frames, scratch, dest, later, control_packets):
+    # Introduce new texture only in the middle picture. A diagonal ramp
+    # selects I4 or I16 depending on allowed partitions. A checkerboard
+    # elsewhere selects I8 when the encoder can choose it.
+    for name, partitions in (("intra-nxn", "i4x4,i8x8"), ("intra-i16", "none")):
+        patched = bytearray(frames)
+        for offset, width, _, subsampling in PLANES:
+            edge = 16 // subsampling
+            for y in range(edge):
+                for x in range(edge, 2 * edge):
+                    index = FRAME_SIZE + offset + y * width + x
+                    patched[index] = 35 + (x * 3 + y * 7 + offset) % 181
+            if name == "intra-nxn":
+                for y in range(2 * edge, 3 * edge):
+                    for x in range(6 * edge, 7 * edge):
+                        index = FRAME_SIZE + offset + y * width + x
+                        patched[index] = 64 + 96 * ((x // 4 + y // 4) % 2)
+
+        source, output = scratch / (name + "-source.mp4"), dest / (name + ".mp4")
+        suffix = f":partitions={partitions}:pbratio=8:zones=8,8,q=0/10,10,q=31"
+        encode_final(patched + later, source, suffix)
+        packets = select_gop(source, output, 4)
+        assert packets[:2] == control_packets[:2] and packets[3] == control_packets[3]
+        assert packets[2] != control_packets[2]
+        write_references(output, 4)
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nico-avc-b-") as tmp:
@@ -350,6 +377,7 @@ def generate(dest):
         generate_sub8(frames, scratch, dest, "sub8-explicit-4x4", ((16, 0),))
         generate_sub8(frames, scratch, dest, "sub8-explicit-8x8", ((48, 0),))
         generate_sub8(frames, scratch, dest, "sub8-spatial", ((0, 0), (16, 0)), spatial=True)
+        generate_intra(frames, scratch, dest, later, control_packets)
 
 
 if __name__ == "__main__":

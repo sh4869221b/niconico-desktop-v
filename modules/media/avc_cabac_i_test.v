@@ -72,7 +72,7 @@ fn cabac_i16_verify_syntax(decoder AvcDecoder, samples []Sample, fixture CabacI1
 	mut models := avc_cabac_i_models(slice.qp)
 	assert models.bin(mut a, 3)! == 1
 	assert a.terminate()! == 0 // Compressed I16, not I_PCM.
-	mb := avc_cabac_i16_macroblock(mut a, mut models, AvcCabacINeighbors{}, 0, false)!
+	mb := avc_cabac_i16_macroblock(mut a, mut models, AvcCabacINeighbors{}, 0, .i)!
 	assert mb.luma_dc.values[0] == fixture.idr_dc[0]
 	assert mb.luma_dc.count == 1
 	assert mb.chroma.cb_dc.values[0] == fixture.idr_dc[1]
@@ -260,7 +260,7 @@ fn cabac_ac_verify_native_syntax(track Track, samples []Sample, fixture CabacAcF
 		mb := avc_cabac_i16_macroblock(mut entropy, mut models, AvcCabacINeighbors{
 			left:  if fixture.width == 32 { i_state } else { AvcCabacIState{} }
 			above: if fixture.height == 32 { i_state } else { AvcCabacIState{} }
-		}, 0, false)!
+		}, 0, .i)!
 		mode := if i == 1 && fixture.height == 32 {
 			AvcPrediction.vertical
 		} else {
