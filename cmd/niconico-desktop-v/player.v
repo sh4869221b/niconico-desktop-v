@@ -180,8 +180,9 @@ fn (mut view PlayerView) draw(window &ui.Window) {
 				if clip := result.clip {
 					view.clip = clip
 					view.move_playback(clip, 0, true)
-					announce_watch_start(view.watch_ticket)
+					view.finish_watch(true)
 				} else {
+					view.finish_watch(false)
 					mut status := window.get_or_panic[ui.Label]('player-status')
 					status.set_text('合成 HLS の復号に失敗しました。')
 				}
@@ -205,6 +206,7 @@ fn (mut view PlayerView) draw(window &ui.Window) {
 
 fn (mut view PlayerView) select_video(window &ui.Window, item PlayerSelection) {
 	view.audio.stop()
+	view.finish_watch(false)
 	view.generation++
 	view.watch_ticket = item.watch_ticket
 	view.clip = none
@@ -221,17 +223,19 @@ fn (mut view PlayerView) select_video(window &ui.Window, item PlayerSelection) {
 	heading.set_text(item.title)
 	mut status := window.get_or_panic[ui.Label]('player-status')
 	if !item.fixture {
+		view.finish_watch(false)
 		status.set_text('一般動画の再生は未対応です。')
 		return
 	}
 	match item.id {
 		'demo-001' {
 			video, audio := decode_player_demo() or {
+				view.finish_watch(false)
 				status.set_text('合成データの復号に失敗しました。')
 				return
 			}
 			view.frame = video
-			announce_watch_start(view.watch_ticket)
+			view.finish_watch(true)
 			status.set_text('静止画テスト • 16×16 / 無音 ${audio.pcm.len} サンプル')
 		}
 		'demo-005', 'demo-006' {
@@ -240,6 +244,7 @@ fn (mut view PlayerView) select_video(window &ui.Window, item PlayerSelection) {
 			view.start_decode()
 		}
 		else {
+			view.finish_watch(false)
 			status.set_text('合成データ • この項目に再生用のサンプルはありません。')
 		}
 	}

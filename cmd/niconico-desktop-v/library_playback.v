@@ -1,33 +1,45 @@
 module main
 
 import app
-import time
 import ui
 
 const watch_started_marker = 'niconico-watch-started '
-const watch_start_timeout = u64(9 * time.second)
+const watch_skipped_marker = 'niconico-watch-skipped '
+
+enum WatchOutcome {
+	pending
+	started
+	skipped
+}
 
 struct WatchRequest {
-	ticket   u64
-	video    app.Video
-	deadline u64
+	ticket u64
+	video  app.Video
 }
 
-fn announce_watch_start(ticket u64) {
-	if ticket != 0 {
-		println(watch_started_marker + ticket.str())
-		flush_stdout()
+fn (mut view PlayerView) finish_watch(started bool) {
+	if view.watch_ticket == 0 {
+		return
 	}
+	marker := if started { watch_started_marker } else { watch_skipped_marker }
+	println(marker + view.watch_ticket.str())
+	flush_stdout()
+	view.watch_ticket = 0
 }
 
-fn accept_watch_reply(previous string, chunk string, ticket u64) (string, bool) {
+fn accept_watch_reply(previous string, chunk string, ticket u64) (string, WatchOutcome) {
 	mut pending := previous + chunk
-	expected := watch_started_marker + ticket.str()
-	mut accepted := false
+	started := watch_started_marker + ticket.str()
+	skipped := watch_skipped_marker + ticket.str()
+	mut outcome := WatchOutcome.pending
 	for {
 		end := pending.index('\n') or { break }
-		if pending[..end].trim_right('\r') == expected {
-			accepted = true
+		if outcome == .pending {
+			outcome = match pending[..end].trim_right('\r') {
+				started { .started }
+				skipped { .skipped }
+				else { .pending }
+			}
 		}
 		pending = pending[end + 1..]
 	}
@@ -35,28 +47,30 @@ fn accept_watch_reply(previous string, chunk string, ticket u64) (string, bool) 
 	if pending.len > 64 {
 		pending = ''
 	}
-	return pending, accepted
+	return pending, outcome
 }
 
-fn (mut controller PlayerController) watch_started(ticket u64) bool {
+fn (mut controller PlayerController) watch_outcome(ticket u64) WatchOutcome {
 	if controller.child == unsafe { nil } || controller.child.pid <= 0 {
-		return false
+		return .skipped
 	}
-	pending, accepted := accept_watch_reply(controller.watch_reply, controller.child.stdout_read(),
+	pending, outcome := accept_watch_reply(controller.watch_reply, controller.child.stdout_read(),
 		ticket)
 	controller.watch_reply = pending
-	return accepted
+	return outcome
 }
 
 fn (mut desktop Desktop) poll_watch_start() bool {
 	request := desktop.watch_request or { return false }
-	if desktop.player.watch_started(request.ticket) {
+	// A slow but valid decode still starts playback. The player settles the
+	// ticket on completion or supersession, and exit ends an unfinished request.
+	outcome := desktop.player.watch_outcome(request.ticket)
+	if outcome != .pending || !desktop.player.is_open() {
 		desktop.watch_request = none
+	}
+	if outcome == .started {
 		desktop.record_selection(request.video)
 		return true
-	}
-	if time.sys_mono_now() >= request.deadline || !desktop.player.is_open() {
-		desktop.watch_request = none
 	}
 	return false
 }
@@ -73,9 +87,8 @@ fn (mut desktop Desktop) watch_ticket(video app.Video, explicit bool) u64 {
 fn (mut desktop Desktop) request_watch_start(ticket u64, video app.Video) {
 	if ticket != 0 {
 		desktop.watch_request = WatchRequest{
-			ticket:   ticket
-			video:    video
-			deadline: time.sys_mono_now() + watch_start_timeout
+			ticket: ticket
+			video:  video
 		}
 	}
 }
