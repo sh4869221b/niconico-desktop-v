@@ -1,6 +1,6 @@
 # ニコニコ公開メタデータ
 
-`Client` は匿名の読み取り専用クライアントです。呼び出しは同期なので、UI からはワーカーで実行します。タイトル、説明、タグ、公開日時、サムネイル URL と取得できる件数を V の型で返します。既定のデスクトップ UI は公式検索の `search_snapshot` と `snapshot_video` を使います。 [公開サービスの対応範囲](../../docs/public-service-contract.md)本文は表示用テキストとして扱い、HTML として実行しません。
+`Client` は匿名の読み取り専用クライアントです。呼び出しは同期なので、UI からはワーカーで実行します。タイトル、説明、タグ、公開日時、サムネイル URL と取得できる件数を V の型で返します。既定のデスクトップ UI は公式検索の `search_snapshot` と `snapshot_video` を使い、概要をプレーンテキストで表示します。 [公開サービスの対応範囲](../../docs/public-service-contract.md)
 
 | 公開メソッド | 取得元と契約 |
 | --- | --- |
@@ -59,7 +59,7 @@ fn find_videos(text string, mode niconico.SearchMode, offset int) !niconico.Sear
 
 ## 検証
 
-V 0.5.2 `26dcf9e474007a845354d4c428431639796864dd` を使用しました。
+現行の CI と匿名スモークには V 0.5.2 `7647ce1c6fad63b5578bc07883139906de74b2f8` を使用します。
 
 ```sh
 v test modules/niconico
