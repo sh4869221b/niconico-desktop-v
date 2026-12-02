@@ -12,29 +12,43 @@ struct AvcPredWeights {
 	cr AvcPredWeight
 }
 
-// H.264 7.3.3.2 and 7.4.3.2: 4:2:0, P slice, list 0 index 0.
-fn avc_pred_weight_table(mut r Bits) !AvcPredWeights {
+struct AvcPredWeightTable {
+mut:
+	entries [max_avc_cabac_references]AvcPredWeights = [AvcPredWeights{},
+	AvcPredWeights{}]!
+}
+
+// H.264 7.3.3.2 and 7.4.3.2: 4:2:0, one weight entry per active list-0 slot.
+fn avc_pred_weight_table(mut r Bits, active_refs int) !AvcPredWeightTable {
 	luma_denom := r.ue()!
 	chroma_denom := r.ue()!
 	if luma_denom > 7 || chroma_denom > 7 {
 		return error('invalid AVC prediction weight denominator')
 	}
+	mut weights := AvcPredWeightTable{}
+	for index in 0 .. active_refs {
+		weights.entries[index] = avc_pred_weight_entry(mut r, int(luma_denom), int(chroma_denom))!
+	}
+	return weights
+}
+
+fn avc_pred_weight_entry(mut r Bits, luma_denom int, chroma_denom int) !AvcPredWeights {
 	y := if r.read(1)! == 1 {
-		avc_read_pred_weight(mut r, int(luma_denom))!
+		avc_read_pred_weight(mut r, luma_denom)!
 	} else {
 		AvcPredWeight{
-			denom:  int(luma_denom)
+			denom:  luma_denom
 			factor: 1 << luma_denom
 		}
 	}
 	mut cb := AvcPredWeight{
-		denom:  int(chroma_denom)
+		denom:  chroma_denom
 		factor: 1 << chroma_denom
 	}
 	mut cr := cb
 	if r.read(1)! == 1 {
-		cb = avc_read_pred_weight(mut r, int(chroma_denom))!
-		cr = avc_read_pred_weight(mut r, int(chroma_denom))!
+		cb = avc_read_pred_weight(mut r, chroma_denom)!
+		cr = avc_read_pred_weight(mut r, chroma_denom)!
 	}
 	return AvcPredWeights{y, cb, cr}
 }

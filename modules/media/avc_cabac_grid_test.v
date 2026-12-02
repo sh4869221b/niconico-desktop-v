@@ -227,7 +227,8 @@ fn cabac_grid_verify_syntax(decoder AvcDecoder, samples []Sample) ! {
 	for idx in 1 .. samples.len {
 		nal := avc_sample_nal(samples[idx], decoder.length_size)!
 		mut p_header := avc_cabac_vcl_reader(nal)!
-		qp, _, _, _ := avc_p_header(mut p_header, decoder.sps, decoder.pps, u32(idx))!
+		p_slice := avc_p_header(mut p_header, decoder.sps, decoder.pps, u32(idx))!
+		qp := p_slice.qp
 		mut bins := avc_cabac_start(p_header, avc_cabac_single_slice_budget(nal.len, 4)!)!
 		mut prob := avc_cabac_p_models(qp)
 		mut history := [4]AvcCabacPState{}
@@ -236,7 +237,7 @@ fn cabac_grid_verify_syntax(decoder AvcDecoder, samples []Sample) ! {
 			left := if pos % 2 != 0 { history[pos - 1] } else { AvcCabacPState{} }
 			above := if pos >= 2 { history[pos - 2] } else { AvcCabacPState{} }
 			mb := avc_cabac_p_macroblock(mut bins, mut prob, decoder.pps.transform8x8,
-				AvcCabacPNeighbors{left, above}, 0, pos, mut deltas)!
+				AvcCabacPNeighbors{left, above}, 0, pos, mut deltas, 1)!
 			assert mb.skipped == (idx == 3 || (idx == 2 && pos != 0))
 			if !mb.skipped {
 				assert mb.pattern == 15 && mb.luma_flags != 0 && mb.chroma_pattern == 2

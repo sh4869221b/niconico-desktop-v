@@ -335,14 +335,16 @@ fn test_cabac_reads_real_libx264_p_and_b_skip_and_termination() ! {
 	track := init.tracks[0]
 	assert track.config[1] == 100 // High.
 	assert track.config[4] & 3 == 3
-	if _ := new_avc_decoder(track) {
-		assert false, 'accepted a reordered High B fixture in the single-reference I/P decoder'
-	} else {
-		assert err.msg() == 'AVC inter decoding needs one active short-term reference'
-	}
 	samples := demux_fragment(init, data[moofs[0].start..])!
 	assert samples.len == 4
 	assert samples[1].pts > samples[2].pts
+	mut decoder := new_avc_decoder(track)!
+	assert decoder.sps.max_refs == 2
+	if _ := decoder.decode(samples[0]) {
+		assert false, 'accepted nonzero CABAC padding on the fixture IDR'
+	} else {
+		assert err.msg() == 'nonzero codec alignment padding'
+	}
 	for i, sample in samples[1..] {
 		b_picture := i > 0
 		nal := avc_sample_nal(sample, 4)!

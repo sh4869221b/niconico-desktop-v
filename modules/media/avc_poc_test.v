@@ -135,7 +135,7 @@ fn test_avc_poc0_baseline_wrap_and_idr_seek() ! {
 	avc_poc_test_compare(decoder.decode(samples[19])!, visible[19 * 384..], 16, 16)
 }
 
-fn test_avc_poc0_high_weighted_and_native_multiref_gate() ! {
+fn test_avc_poc0_high_weighted_and_native_tail_gate() ! {
 	dir := os.getenv('NICO_AVC_POC0_TESTDATA')
 	if dir == '' {
 		return
@@ -170,12 +170,13 @@ fn test_avc_poc0_high_weighted_and_native_multiref_gate() ! {
 			assert reference.poc == AvcPoc0{u32(tops[i]), 0, tops[i], bottoms[i]}
 		}
 	}
-	track, _ := avc_poc_test_load(dir, 'native_two_slots', 2)!
-	_, sps, _ := avc_config(track.config, true)!
-	assert sps.poc_bits == 4 && sps.max_refs == 2
-	if _ := new_avc_decoder(track) {
-		assert false, 'accepted native x264 POC 0 with two reference slots'
+	track, native := avc_poc_test_load(dir, 'native_two_slots', 2)!
+	mut decoder := new_avc_decoder(track)!
+	assert decoder.sps.poc_bits == 4 && decoder.sps.max_refs == 2
+	if _ := decoder.decode(native[0]) {
+		assert false, 'accepted nonzero padding on a native x264 POC 0 IDR'
 	} else {
-		assert err.msg() == 'AVC inter decoding needs one active short-term reference'
+		assert err.msg() == 'nonzero codec alignment padding'
 	}
+	assert decoder.reference == none
 }

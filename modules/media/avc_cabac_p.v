@@ -328,6 +328,7 @@ struct AvcCabacPMacroblock {
 struct AvcCabacMotionPart {
 	geometry AvcPartition
 	mvd      AvcMotion
+	ref_idx  u8
 }
 
 struct AvcCabacPState {
@@ -392,8 +393,19 @@ fn (mut models AvcCabacModels) p_partitions(mut a AvcCabac, pos int, width int, 
 	return geometry, count, all_8x8
 }
 
+// Table 9-34, 9.3.3.1.1.6. Even for only two slots, index 1 ends with a zero bin.
+fn (mut models AvcCabacModels) ref_index(mut a AvcCabac, left u8, above u8) !u8 {
+	if models.bin(mut a, 54 + int(left > 0) + 2 * int(above > 0))! == 0 {
+		return 0
+	}
+	if models.bin(mut a, 58)! != 0 {
+		return error('High AVC CABAC reference index exceeds the two active references')
+	}
+	return 1
+}
+
 fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x8 bool,
-	n AvcCabacPNeighbors, previous_delta int, pos int, mut deltas AvcMotionGrid) !AvcCabacPMacroblock {
+	n AvcCabacPNeighbors, previous_delta int, pos int, mut deltas AvcMotionGrid, active_refs int) !AvcCabacPMacroblock {
 	left_coded := n.left.pattern.present && !n.left.skipped
 	above_coded := n.above.pattern.present && !n.above.skipped
 	width := deltas.stride / 4
@@ -427,10 +439,26 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 	mb_type := if split { u32(2 - last_bin) } else { u32(3 * last_bin) }
 	// Four regions with at most four partitions each cap the geometry at 16.
 	geometry, count, transform_allowed := models.p_partitions(mut a, pos, width, mb_type)!
+	if active_refs == 2 {
+		// All parent reference indices precede every MVD. Each 8x8 parent
+		// supplies the same index to all of its subpartitions.
+		ref_groups := if mb_type == 3 { 4 } else { count }
+		for index in 0 .. ref_groups {
+			parent := if mb_type == 3 {
+				avc_p_subpartition(pos, width, index, 8, 8, 0)
+			} else {
+				geometry[index]
+			}
+			x, y := parent.x / 4, parent.y / 4
+			ref_idx := models.ref_index(mut a, deltas.at(x - 1, y).ref_idx, deltas.at(x,
+				y - 1).ref_idx)!
+			deltas.store_cell(parent, AvcMotionCell{ ref_idx: ref_idx })
+		}
+	}
 	for index in 0 .. count {
-		// The active list has one entry, so ref_idx_l0 is inferred zero.
 		part := geometry[index]
 		x, y := part.x / 4, part.y / 4
+		ref_idx := deltas.at(x, y).ref_idx
 		left := deltas.at(x - 1, y).vector
 		above := deltas.at(x, y - 1).vector
 		mvd := AvcMotion{
@@ -439,8 +467,8 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 		}
 		// The first partition can supply the second partition's A or B.
 		// Skipped and unavailable partitions remain zero in this syntax grid.
-		deltas.store(part, mvd)
-		parts[index] = AvcCabacMotionPart{part, mvd}
+		deltas.store_cell(part, AvcMotionCell{ vector: mvd, ready: true, ref_idx: ref_idx })
+		parts[index] = AvcCabacMotionPart{part, mvd, ref_idx}
 	}
 	pattern, chroma_pattern := models.patterns(mut a, n.left.pattern, n.above.pattern)!
 	// 7.3.5 and Eq. 9-20. A smaller subpartition or zero luma pattern

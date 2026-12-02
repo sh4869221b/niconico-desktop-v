@@ -1,7 +1,7 @@
 module media
 
 // AvcDecoder decodes a single AVC track in decode order. Each successful access
-// unit becomes the one short-term reference. Return frames have independent planes.
+// unit advances its short-term reference window. Return frames have independent planes.
 pub struct AvcDecoder {
 	track       Track
 	length_size int
@@ -13,6 +13,7 @@ mut:
 
 struct AvcReference {
 	frame      VideoFrame
+	older      ?VideoFrame
 	next_frame u32
 	poc        AvcPoc0
 }
@@ -25,16 +26,19 @@ struct AvcDecodedPicture {
 const max_avc_cabac_mb_width = 40
 const max_avc_cabac_mb_height = 23
 const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_height
+const max_avc_cabac_references = 2
 
 // new_avc_decoder opens the bounded Baseline I/P or up-to-40x23-macroblock High
-// CABAC I4/I8/I16/I_PCM/P subset. Both use one short-term reference and POC type 0 or 2.
+// CABAC I4/I8/I16/I_PCM/P subset. High admits two short-term references; Baseline
+// admits one. Both use POC type 0 or 2.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	if track.codec != .avc || track.id == 0 || track.timescale == 0 {
 		return error('invalid AVC track')
 	}
 	length_size, sps, pps := avc_config(track.config, true)!
-	if sps.max_refs != 1 || pps.l0_default != 0 {
-		return error('AVC inter decoding needs one active short-term reference')
+	max_refs := if pps.cabac { u32(max_avc_cabac_references) } else { u32(1) }
+	if sps.max_refs == 0 || sps.max_refs > max_refs || pps.l0_default >= sps.max_refs {
+		return error('AVC sequence exceeds the supported short-term reference budget')
 	}
 	if pps.cabac {
 		if sps.mb_width > max_avc_cabac_mb_width || sps.mb_height > max_avc_cabac_mb_height
@@ -65,6 +69,7 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	check_sample(decoder.track, sample, .avc)!
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut number := u32(0)
+	mut older := ?VideoFrame(none)
 	picture := match nal[0] & 0x1f {
 		5 {
 			if decoder.pps.cabac {
@@ -79,6 +84,11 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 			}
 
 			number = reference.next_frame
+			if decoder.sps.max_refs == 2 {
+				// Consecutive short-term frame_nums preserve descending PicNum
+				// order across wrap; the former newest remains the second entry.
+				older = reference.frame
+			}
 			if decoder.pps.cabac {
 				avc_cabac_p_picture(nal, sample, decoder.sps, decoder.pps, reference)!
 			} else {
@@ -106,6 +116,7 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	// Commit the pixels, frame number and POC together after validating the full slice.
 	decoder.reference = AvcReference{
 		frame:      reference_frame
+		older:      older
 		next_frame: (number + 1) % (u32(1) << decoder.sps.frame_bits)
 		poc:        picture.poc
 	}
@@ -141,8 +152,16 @@ fn avc_crop_plane(source []u8, stride int, left int, top int, width int, height 
 	return packed
 }
 
+struct AvcPSliceHeader {
+	qp          int
+	deblock     AvcDeblock
+	weights     AvcPredWeightTable
+	poc         AvcPoc0Syntax
+	active_refs int
+}
+
 // 7.3.3: frame_num and POC precede the reference-list syntax.
-fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock, AvcPredWeights, AvcPoc0Syntax) {
+fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !AvcPSliceHeader {
 	first_mb := r.ue()!
 	slice_type := r.ue()!
 	if first_mb != 0 || slice_type !in [u32(0), 5] || r.ue()! != pps.id {
@@ -152,13 +171,19 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock,
 		return error('AVC P frame_num does not follow its reference')
 	}
 	poc := avc_poc0_header(mut r, sps, pps)!
-	if r.read(1)! != 0 && r.ue()! != 0 {
-		return error('AVC P slice must use one active reference')
+	active_minus1 := if r.read(1)! != 0 { r.ue()! } else { pps.l0_default }
+	if active_minus1 >= sps.max_refs || active_minus1 >= u32(max_avc_cabac_references) {
+		return error('AVC P active reference count exceeds the sequence budget')
 	}
+	active_refs := int(active_minus1) + 1
 	if r.read(1)! != 0 {
 		return error('AVC reference list modifications are unsupported')
 	}
-	weights := if pps.weighted_pred { avc_pred_weight_table(mut r)! } else { AvcPredWeights{} }
+	weights := if pps.weighted_pred {
+		avc_pred_weight_table(mut r, active_refs)!
+	} else {
+		AvcPredWeightTable{}
+	}
 	if r.read(1)! != 0 {
 		return error('AVC adaptive reference marking is unsupported')
 	}
@@ -167,7 +192,7 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock,
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
-	return qp, deblock, weights, poc
+	return AvcPSliceHeader{qp, deblock, weights, poc, active_refs}
 }
 
 struct AvcMotion {
@@ -207,13 +232,14 @@ fn avc_p_subpartition(mb int, mb_width int, region int, width int, height int, i
 }
 
 struct AvcMotionCell {
-	vector AvcMotion
-	ready  bool
-	intra  bool
+	vector  AvcMotion
+	ready   bool
+	intra   bool
+	ref_idx u8
 }
 
-fn (cell AvcMotionCell) has_ref0() bool {
-	return cell.ready && !cell.intra
+fn (cell AvcMotionCell) has_ref(index u8) bool {
+	return cell.ready && !cell.intra && cell.ref_idx == index
 }
 
 struct AvcMotionGrid {
@@ -261,18 +287,21 @@ fn avc_median(a int, b int, c int) int {
 }
 
 // 6.4.11.7, 8.4.1.1 and 8.4.1.3. Available intra cells have refIdx=-1.
-fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool) AvcMotion {
+fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool, ref_idx u8) AvcMotion {
 	x := part.x / 4
 	y := part.y / 4
 	a := grid.at(x - 1, y)
 	b := grid.at(x, y - 1)
-	if skipped && (!a.ready || !b.ready || (a.has_ref0() && a.vector == AvcMotion{})
-		|| (b.has_ref0() && b.vector == AvcMotion{})) {
+	if skipped && (!a.ready || !b.ready || (a.has_ref(0) && a.vector == AvcMotion{})
+		|| (b.has_ref(0) && b.vector == AvcMotion{})) {
 		return AvcMotion{}
 	}
 	mut c := grid.at(x + part.width / 4, y - 1)
 	if !c.ready {
 		c = grid.at(x - 1, y - 1)
+	}
+	if !b.ready && !c.ready && a.ready {
+		return a.vector
 	}
 
 	preferred := if part.width == 16 && part.height == 8 { // 16x8: B for the top, A for the bottom.
@@ -282,14 +311,14 @@ fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool) AvcMotion {
 	} else {
 		AvcMotionCell{}
 	}
-	if preferred.has_ref0() {
+	if preferred.has_ref(ref_idx) {
 		return preferred.vector
 	}
-	if int(a.has_ref0()) + int(b.has_ref0()) + int(c.has_ref0()) == 1 {
-		if a.has_ref0() {
+	if int(a.has_ref(ref_idx)) + int(b.has_ref(ref_idx)) + int(c.has_ref(ref_idx)) == 1 {
+		if a.has_ref(ref_idx) {
 			return a.vector
 		}
-		if b.has_ref0() {
+		if b.has_ref(ref_idx) {
 			return b.vector
 		}
 		return c.vector
@@ -353,9 +382,10 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 	mut r := Bits{
 		data: nal_rbsp(nal, 1)!
 	}
-	slice_qp, deblock, _, order := avc_p_header(mut r, sps, pps, reference.next_frame)!
-	poc := order.derive(sps.poc_bits, reference.poc, false)!
-	mut qp := slice_qp
+	slice := avc_p_header(mut r, sps, pps, reference.next_frame)!
+	poc := slice.poc.derive(sps.poc_bits, reference.poc, false)!
+	deblock := slice.deblock
+	mut qp := slice.qp
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
 	previous := reference.frame
@@ -377,7 +407,7 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		}
 		for _ in 0 .. int(skip) {
 			part := avc_p_partition(pos, sps.mb_width, 0, 0)
-			motion := motion_grid.predict(part, true)
+			motion := motion_grid.predict(part, true, 0)
 			avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
 				cb.pixels, mut cr.pixels)!
 			motion_grid.store(part, motion)
@@ -396,7 +426,7 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		partitions := if mb_type == 0 { 1 } else { 2 }
 		for index in 0 .. partitions {
 			part := avc_p_partition(pos, sps.mb_width, mb_type, index)
-			predictor := motion_grid.predict(part, false)
+			predictor := motion_grid.predict(part, false, 0)
 			motion := avc_motion_explicit(mut r, predictor)!
 			avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
 				cb.pixels, mut cr.pixels)!

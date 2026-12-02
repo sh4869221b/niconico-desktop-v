@@ -328,7 +328,9 @@ fn (f CabacSubFixture) verify_p(decoder AvcDecoder, sample Sample, frame int) ! 
 	count := width * height
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(nal)!
-	qp, filter, _, _ := avc_p_header(mut header, decoder.sps, decoder.pps, u32(frame))!
+	p_slice := avc_p_header(mut header, decoder.sps, decoder.pps, u32(frame))!
+	qp := p_slice.qp
+	filter := p_slice.deblock
 	assert qp == f.qp && filter == AvcDeblock{true, f.offset, f.offset}
 	assert decoder.pps.transform8x8
 	mut entropy := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, count)!)!
@@ -346,7 +348,7 @@ fn (f CabacSubFixture) verify_p(decoder AvcDecoder, sample Sample, frame int) ! 
 		left := if pos % width > 0 { states[pos - 1] } else { AvcCabacPState{} }
 		above := if pos >= width { states[pos - width] } else { AvcCabacPState{} }
 		mb := avc_cabac_p_macroblock(mut entropy, mut models, decoder.pps.transform8x8,
-			AvcCabacPNeighbors{left, above}, previous_delta, pos, mut deltas)!
+			AvcCabacPNeighbors{left, above}, previous_delta, pos, mut deltas, 1)!
 		skip += int(mb.skipped)
 		chroma += int(mb.chroma_pattern != 0)
 		if mb.mb_type == 3 && mb.pattern != 0 {
@@ -360,7 +362,7 @@ fn (f CabacSubFixture) verify_p(decoder AvcDecoder, sample Sample, frame int) ! 
 				regions[shape]++
 			}
 			if count == 1 {
-				prediction := motion.predict(part, mb.skipped)
+				prediction := motion.predict(part, mb.skipped, 0)
 				mv := AvcMotion{prediction.x + piece.mvd.x, prediction.y + piece.mvd.y}
 				expected := if f.name == 'edge_y4' && part.y == 0 {
 					AvcMotion{0, 8}
@@ -414,7 +416,7 @@ fn test_cabac_p8x8_motion_with_unavailable_future_c() ! {
 	mut deltas := avc_motion_grid(1, 1)
 	mut motion := avc_motion_grid(1, 1)
 	mb := avc_cabac_p_macroblock(mut entropy, mut models, true, AvcCabacPNeighbors{},
-		0, 0, mut deltas)!
+		0, 0, mut deltas, 1)!
 	assert mb.mb_type == 3 && mb.part_count == 9 && mb.pattern == 0
 	expected := [AvcMotion{-3, 33}, AvcMotion{-1, 31}, AvcMotion{6, 29},
 		AvcMotion{-4, 36}, AvcMotion{-2, 32}, AvcMotion{0, 36},
@@ -424,7 +426,7 @@ fn test_cabac_p8x8_motion_with_unavailable_future_c() ! {
 			assert part.geometry == AvcPartition{4, 12, 4, 4}
 			assert !motion.at(2, 2).ready && motion.at(0, 2).ready // C is future, D is available.
 		}
-		prediction := motion.predict(part.geometry, false)
+		prediction := motion.predict(part.geometry, false, 0)
 		mv := AvcMotion{prediction.x + part.mvd.x, prediction.y + part.mvd.y}
 		assert mv == expected[i]
 		motion.store(part.geometry, mv)
@@ -438,7 +440,7 @@ fn test_cabac_p8x8_sixteen_4x4_partitions_fill_macroblock() ! {
 	mut models := avc_cabac_p_models(24)
 	mut deltas := avc_motion_grid(1, 1)
 	mb := avc_cabac_p_macroblock(mut entropy, mut models, true, AvcCabacPNeighbors{},
-		0, 0, mut deltas)!
+		0, 0, mut deltas, 1)!
 	assert mb.mb_type == 3 && mb.part_count == 16
 	assert deltas.cells.all(it.ready && it.vector == AvcMotion{})
 	for i, piece in mb.parts {
@@ -456,7 +458,7 @@ fn test_cabac_p8x8_rejects_truncated_type_and_8x8_residual() ! {
 		mut models := avc_cabac_p_models(24)
 		mut deltas := avc_motion_grid(1, 1)
 		message := if _ := avc_cabac_p_macroblock(mut entropy, mut models, true, AvcCabacPNeighbors{},
-			0, 0, mut deltas)
+			0, 0, mut deltas, 1)
 		{
 			return error('accepted a truncated P_8x8 picture')
 		} else {

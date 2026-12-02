@@ -125,18 +125,25 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		return error('High AVC CABAC requires a reference P picture')
 	}
 	mut header := avc_cabac_vcl_reader(nal)!
-	slice_qp, deblock, weights, order := avc_p_header(mut header, sps, pps, reference.next_frame)!
-	poc := order.derive(sps.poc_bits, reference.poc, false)!
-	previous := reference.frame
+	slice := avc_p_header(mut header, sps, pps, reference.next_frame)!
+	poc := slice.poc.derive(sps.poc_bits, reference.poc, false)!
+	deblock := slice.deblock
+	mut refs := [reference.frame, VideoFrame{}]!
+	if slice.active_refs == 2 {
+		refs[1] = reference.older or { return error('AVC P active reference list is incomplete') }
+	}
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
-	if previous.width != width || previous.height != height || previous.y.len != width * height
-		|| previous.cb.len != width * height / 4 || previous.cr.len != width * height / 4 {
-		return error('invalid stored AVC reference plane geometry')
+	for index in 0 .. slice.active_refs {
+		previous := refs[index]
+		if previous.width != width || previous.height != height || previous.y.len != width * height
+			|| previous.cb.len != width * height / 4 || previous.cr.len != width * height / 4 {
+			return error('invalid stored AVC reference plane geometry')
+		}
 	}
 	blocks := sps.mb_width * sps.mb_height
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
-	mut models := avc_cabac_p_models(slice_qp)
+	mut models := avc_cabac_p_models(slice.qp)
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
 	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
 	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
@@ -147,7 +154,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut filter_intra := []bool{len: blocks}
 	mut deltas := avc_motion_grid(sps.mb_width, sps.mb_height)
 	mut motion_grid := avc_motion_grid(sps.mb_width, sps.mb_height)
-	mut qp := slice_qp
+	mut qp := slice.qp
 	mut previous_delta := 0
 	for pos in 0 .. blocks {
 		x := pos % sps.mb_width
@@ -157,7 +164,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			above: if row > 0 { states[pos - sps.mb_width] } else { AvcCabacPState{} }
 		}
 		mb := avc_cabac_p_macroblock(mut a, mut models, pps.transform8x8, n, previous_delta,
-			pos, mut deltas)!
+			pos, mut deltas, slice.active_refs)!
 		if mb.intra_kind != .none {
 			if pps.constrained_intra {
 				return error('High AVC CABAC constrained intra prediction in P is unsupported')
@@ -184,15 +191,20 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			for index in 0 .. mb.part_count {
 				part := mb.parts[index].geometry
 				mvd := mb.parts[index].mvd
-				predictor := motion_grid.predict(part, mb.skipped)
+				ref_idx := mb.parts[index].ref_idx
+				predictor := motion_grid.predict(part, mb.skipped, ref_idx)
 				motion := AvcMotion{
 					x: predictor.x + mvd.x
 					y: predictor.y + mvd.y
 				}
-				avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
+				avc_predict_partition(refs[ref_idx], part, motion, sps.motion, mut y.pixels, mut
 					cb.pixels, mut cr.pixels)!
-				weights.apply(part, mut y, mut cb, mut cr)
-				motion_grid.store(part, motion)
+				slice.weights.entries[ref_idx].apply(part, mut y, mut cb, mut cr)
+				motion_grid.store_cell(part, AvcMotionCell{
+					vector:  motion
+					ready:   true
+					ref_idx: ref_idx
+				})
 			}
 			y.add_cabac_p_luma(x, row, mb, qp)!
 			cb.add_cabac_chroma(x, row, mb.chroma.cb_dc, mb.chroma.cb_ac, chroma_qp)!

@@ -24,7 +24,9 @@ fn avc_inter8_syntax(decoder AvcDecoder, sample Sample, frame_num u32) !AvcInter
 	count := width * height
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(nal)!
-	qp, filter, _, _ := avc_p_header(mut header, decoder.sps, decoder.pps, frame_num)!
+	p_slice := avc_p_header(mut header, decoder.sps, decoder.pps, frame_num)!
+	qp := p_slice.qp
+	filter := p_slice.deblock
 	mut entropy := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, count)!)!
 	mut models := avc_cabac_p_models(qp)
 	mut deltas := avc_motion_grid(width, height)
@@ -38,7 +40,7 @@ fn avc_inter8_syntax(decoder AvcDecoder, sample Sample, frame_num u32) !AvcInter
 		left := if pos % width != 0 { states[pos - 1] } else { AvcCabacPState{} }
 		above := if pos >= width { states[pos - width] } else { AvcCabacPState{} }
 		mb := avc_cabac_p_macroblock(mut entropy, mut models, decoder.pps.transform8x8,
-			AvcCabacPNeighbors{left, above}, previous_delta, pos, mut deltas)!
+			AvcCabacPNeighbors{left, above}, previous_delta, pos, mut deltas, 1)!
 		if mb.transform8x8 {
 			syntax.positions << pos
 			syntax.contexts[int(left.transform8x8) + int(above.transform8x8)]++

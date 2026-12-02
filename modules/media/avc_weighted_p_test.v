@@ -30,7 +30,8 @@ fn test_avc_weighted_p_validates_pps_flags() ! {
 
 fn test_avc_weighted_p_checks_table_ranges_and_truncation() ! {
 	mut inferred := avc_weighted_test_bits('0001000000100000') // denom 7, 7; flags 0, 0
-	assert avc_pred_weight_table(mut inferred)! == AvcPredWeights{
+	table := avc_pred_weight_table(mut inferred, 1)!
+	assert table.entries[0] == AvcPredWeights{
 		y:  AvcPredWeight{7, 128, 0}
 		cb: AvcPredWeight{7, 128, 0}
 		cr: AvcPredWeight{7, 128, 0}
@@ -38,10 +39,11 @@ fn test_avc_weighted_p_checks_table_ranges_and_truncation() ! {
 	assert inferred.pos == 16
 	// Luma denominator 7, explicit -128 and +127, chroma denominator 0 and default weights.
 	mut limits := avc_weighted_test_bits('000100011000000001000000010000000111111100')
-	assert avc_pred_weight_table(mut limits)! == AvcPredWeights{y: AvcPredWeight{7, -128, 127}}
+	limit_table := avc_pred_weight_table(mut limits, 1)!
+	assert limit_table.entries[0] == AvcPredWeights{y: AvcPredWeight{7, -128, 127}}
 	for bits in ['0001001100', '1000100100'] { // either denominator is 8
 		mut invalid := avc_weighted_test_bits(bits)
-		if _ := avc_pred_weight_table(mut invalid) {
+		if _ := avc_pred_weight_table(mut invalid, 1) {
 			assert false, 'accepted denominator 8'
 		} else {
 			assert err.msg() == 'invalid AVC prediction weight denominator'
@@ -50,7 +52,7 @@ fn test_avc_weighted_p_checks_table_ranges_and_truncation() ! {
 	for value in ['00000000100000000', '00000000100000011'] { // se(128), se(-129)
 		for bits in ['111' + value + '10', '1111' + value + '0', '1101111' + value] {
 			mut invalid := avc_weighted_test_bits(bits)
-			if _ := avc_pred_weight_table(mut invalid) {
+			if _ := avc_pred_weight_table(mut invalid, 1) {
 				assert false, 'accepted out-of-range signed weight or offset'
 			} else {
 				assert err.msg() == 'invalid signed AVC prediction weight or offset'
@@ -59,7 +61,7 @@ fn test_avc_weighted_p_checks_table_ranges_and_truncation() ! {
 	}
 	mut truncated := avc_weighted_test_bits('01101111') // first bit ignored. Cr offset is absent.
 	truncated.pos = 1
-	if _ := avc_pred_weight_table(mut truncated) {
+	if _ := avc_pred_weight_table(mut truncated, 1) {
 		assert false, 'accepted a truncated Cr offset'
 	} else {
 		assert err.msg() == 'truncated or invalid codec bit field'
@@ -136,7 +138,10 @@ fn avc_weighted_test_syntax(decoder AvcDecoder, sample Sample, frame u32, expect
 	expected_weights AvcPredWeights, pan bool) ! {
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(nal)!
-	qp, filter, weights, _ := avc_p_header(mut header, decoder.sps, decoder.pps, frame)!
+	p_slice := avc_p_header(mut header, decoder.sps, decoder.pps, frame)!
+	qp := p_slice.qp
+	filter := p_slice.deblock
+	weights := p_slice.weights.entries[0]
 	assert qp == expected_qp && filter == AvcDeblock{true, 0, 0}
 	assert weights == expected_weights
 	mut entropy := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, 920)!)!
@@ -150,7 +155,7 @@ fn avc_weighted_test_syntax(decoder AvcDecoder, sample Sample, frame u32, expect
 		left := if pos % 40 > 0 { states[pos - 1] } else { AvcCabacPState{} }
 		above := if pos >= 40 { states[pos - 40] } else { AvcCabacPState{} }
 		mb := avc_cabac_p_macroblock(mut entropy, mut models, decoder.pps.transform8x8,
-			AvcCabacPNeighbors{left, above}, previous_delta, pos, mut deltas)!
+			AvcCabacPNeighbors{left, above}, previous_delta, pos, mut deltas, 1)!
 		if !mb.skipped {
 			assert pan && mb.mb_type == 0 && mb.intra_kind == .none
 			non_skip++
@@ -248,6 +253,6 @@ fn test_avc_weighted_p_keeps_strict_tail_and_default_stream_gates() ! {
 	if _ := new_avc_decoder(default_track) {
 		assert false, 'accepted default x264 multiref/POC0 stream'
 	} else {
-		assert err.msg() == 'AVC inter decoding needs one active short-term reference'
+		assert err.msg() == 'AVC sequence exceeds the supported short-term reference budget'
 	}
 }

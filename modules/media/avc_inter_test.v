@@ -201,7 +201,7 @@ fn test_avc_inter_rejects_formats_outside_the_subset() ! {
 		'1'), 'invalid AVC deblocking offsets') // Alpha div2=+7.
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, deblock_header + '011' + '1' +
 		'0001111'), 'invalid AVC deblocking offsets') // idc=2, beta div2=-7.
-	expect_inter_error(mut decoder, inter_sample(template, 0x41, '11100011010'), 'AVC P slice must use one active reference')
+	expect_inter_error(mut decoder, inter_sample(template, 0x41, '11100011010'), 'AVC P active reference count exceeds the sequence budget')
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, '111000101'), 'AVC reference list modifications are unsupported')
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, '1110001001'), 'AVC adaptive reference marking is unsupported')
 	expect_inter_error(mut decoder, inter_sample(template, 0x01, header), 'unsupported or invalid AVC NAL unit')
@@ -278,29 +278,29 @@ fn test_avc_inter_motion_predicts_from_available_neighbors() {
 	top := avc_p_partition(1, 3, 0, 0)
 	// In the rightmost column, C falls back to upper-left. Both components
 	// of the result are medians, with no dependence on the current vector.
-	assert grid.predict(right, false) == AvcMotion{
+	assert grid.predict(right, false, 0) == AvcMotion{
 		x: 8
 		y: 56
 	}
-	assert grid.predict(right, true) == AvcMotion{
+	assert grid.predict(right, true, 0) == AvcMotion{
 		x: 8
 		y: 56
 	}
-	assert grid.predict(left, false) == AvcMotion{
+	assert grid.predict(left, false, 0) == AvcMotion{
 		x: 8
 		y: 16
 	}
-	assert grid.predict(left, true) == AvcMotion{} // no left
+	assert grid.predict(left, true, 0) == AvcMotion{} // no left
 	// For a top-row macroblock, the only candidate is A.
 	mut top_grid := avc_motion_grid(3, 1)
 	top_grid.store(avc_p_partition(0, 3, 0, 0), vectors[0])
-	assert top_grid.predict(top, false) == vectors[0]
-	assert top_grid.predict(top, true) == AvcMotion{}
+	assert top_grid.predict(top, false, 0) == vectors[0]
+	assert top_grid.predict(top, true, 0) == AvcMotion{}
 	mut one_column := avc_motion_grid(1, 2)
 	one_column.store(avc_p_partition(0, 1, 0, 0), vectors[0])
-	assert one_column.predict(avc_p_partition(1, 1, 0, 0), false) == vectors[0] // only B
+	assert one_column.predict(avc_p_partition(1, 1, 0, 0), false, 0) == vectors[0] // only B
 	grid.store(avc_p_partition(4, 3, 0, 0), AvcMotion{})
-	assert grid.predict(right, true) == AvcMotion{}
+	assert grid.predict(right, true, 0) == AvcMotion{}
 }
 
 fn test_avc_inter_partition_motion_prefers_the_directional_neighbor() {
@@ -323,26 +323,26 @@ fn test_avc_inter_partition_motion_prefers_the_directional_neighbor() {
 	grid.store(avc_p_partition(3, 3, 1, 0), AvcMotion{ x: 1 })
 	grid.store(avc_p_partition(3, 3, 1, 1), a)
 	top := avc_p_partition(4, 3, 1, 0)
-	assert grid.predict(top, false) == b
+	assert grid.predict(top, false, 0) == b
 	grid.store(top, b)
-	assert grid.predict(avc_p_partition(4, 3, 1, 1), false) == a
-	assert grid.predict(avc_p_partition(4, 3, 2, 0), false) == AvcMotion{
+	assert grid.predict(avc_p_partition(4, 3, 1, 1), false, 0) == a
+	assert grid.predict(avc_p_partition(4, 3, 2, 0), false, 0) == AvcMotion{
 		x: 1
 	}
-	assert grid.predict(avc_p_partition(4, 3, 2, 1), false) == c
+	assert grid.predict(avc_p_partition(4, 3, 2, 1), false, 0) == c
 
 	// Right edge: C is outside the picture. D uses the upper MB's left half.
 	mut edge := avc_motion_grid(2, 2)
 	edge.store(avc_p_partition(1, 2, 2, 0), c)
 	edge.store(avc_p_partition(1, 2, 2, 1), b)
 	edge.store(avc_p_partition(3, 2, 2, 0), a)
-	assert edge.predict(avc_p_partition(3, 2, 2, 1), false) == c
+	assert edge.predict(avc_p_partition(3, 2, 2, 1), false, 0) == c
 
 	// At the left edge B belongs to the earlier partition of this same MB.
 	// C points into the next MB, so it remains unavailable until decoded.
 	mut first := avc_motion_grid(2, 1)
 	first.store(avc_p_partition(0, 2, 1, 0), AvcMotion{ x: -7, y: 3 })
-	assert first.predict(avc_p_partition(0, 2, 1, 1), false) == AvcMotion{
+	assert first.predict(avc_p_partition(0, 2, 1, 1), false, 0) == AvcMotion{
 		x: -7
 		y: 3
 	}
@@ -357,12 +357,12 @@ fn test_avc_inter_skip_uses_the_adjacent_parts_of_split_neighbors() {
 	left := avc_p_partition(3, 3, 2, 1)
 	grid.store(left, AvcMotion{ x: 4, y: 24 })
 	current := avc_p_partition(4, 3, 0, 0)
-	assert grid.predict(current, true) == AvcMotion{
+	assert grid.predict(current, true, 0) == AvcMotion{
 		x: 20
 		y: 24
 	}
 	grid.store(left, AvcMotion{})
-	assert grid.predict(current, true) == AvcMotion{}
+	assert grid.predict(current, true, 0) == AvcMotion{}
 }
 
 fn test_avc_inter_fractional_phases_match_reference() ! {
