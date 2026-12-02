@@ -13,8 +13,16 @@ pub struct AvcDecoder {
 	length_size int
 	sps         Sps
 	pps         Pps
+	options     AvcDecoderOptions
 mut:
 	reference ?AvcReference
+}
+
+pub struct AvcDecoderOptions {
+pub:
+	// In a compressed CABAC I/P slice, allow the x264 flush bit only at the last
+	// bit of the RBSP, after the terminating bin and the stop bit were validated.
+	allow_x264_cabac_padding_bit bool
 }
 
 struct AvcReference {
@@ -33,6 +41,11 @@ struct AvcDecodedPicture {
 // CABAC I4/I8/I16/I_PCM/P subset. High admits four short-term references; Baseline
 // admits one. Both use POC type 0 or 2.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
+	return new_avc_decoder_with_options(track, AvcDecoderOptions{})
+}
+
+// new_avc_decoder_with_options sets the decoder's access-unit policies explicitly.
+pub fn new_avc_decoder_with_options(track Track, options AvcDecoderOptions) !AvcDecoder {
 	if track.codec != .avc || track.id == 0 || track.timescale == 0 {
 		return error('invalid AVC track')
 	}
@@ -61,6 +74,7 @@ pub fn new_avc_decoder(track Track) !AvcDecoder {
 			motion: avc_inter_motion_policy(sps)!
 		}
 		pps:         pps
+		options:     options
 	}
 }
 
@@ -75,7 +89,7 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	picture := match nal[0] & 0x1f {
 		5 {
 			if decoder.pps.cabac {
-				avc_cabac_idr(nal, sample, decoder.sps, decoder.pps)!
+				avc_cabac_idr(nal, sample, decoder.sps, decoder.pps, decoder.options)!
 			} else {
 				avc_idr(nal, sample, decoder.sps, decoder.pps, true)!
 			}
@@ -96,7 +110,8 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 				retained[slot] = reference.frames[slot - 1]
 			}
 			if decoder.pps.cabac {
-				avc_cabac_p_picture(nal, sample, decoder.sps, decoder.pps, reference)!
+				avc_cabac_p_picture(nal, sample, decoder.sps, decoder.pps, reference,
+					decoder.options)!
 			} else {
 				avc_p_picture(nal, sample, decoder.sps, decoder.pps, reference)!
 			}

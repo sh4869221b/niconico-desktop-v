@@ -356,23 +356,6 @@ fn check_sample(track Track, sample Sample, codec Codec) ! {
 	}
 }
 
-fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
-	if sample.data.len > max_avc_sample {
-		return error('AVC sample exceeds size limit')
-	}
-	mut length := u32(0)
-	if sample.data.len < length_size {
-		return error('truncated AVC NAL length')
-	}
-	for byte in sample.data[..length_size] {
-		length = (length << 8) | u32(byte)
-	}
-	if length < 2 || length != u32(sample.data.len - length_size) {
-		return error('expected one complete AVC slice NAL')
-	}
-	return sample.data[length_size..]
-}
-
 // decode_avc decodes one progressive Baseline, 8-bit 4:2:0 IDR access unit
 // containing one slice of I_PCM, I_16x16 or Intra_4x4 macroblocks.
 pub fn decode_avc(track Track, sample Sample) !VideoFrame {

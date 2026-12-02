@@ -27,11 +27,12 @@ fn avc_cabac_context(m i8, n i8, slice_qp int) AvcCabacContext {
 
 struct AvcCabac {
 mut:
-	bits       Bits
-	range      int
-	offset     int
-	bins_left  int
-	terminated bool
+	bits                   Bits
+	range                  int
+	offset                 int
+	bins_left              int
+	terminated             bool
+	allow_x264_padding_bit bool
 }
 
 // The future CABAC slice-header parser can use this reader for ordinary VCL
@@ -184,7 +185,14 @@ fn (a AvcCabac) finish_slice() ! {
 		return error('missing AVC CABAC slice termination')
 	}
 	mut bits := a.bits
-	bits.zero_align()!
+	padding := (8 - bits.pos % 8) % 8
+	alignment := bits.read(padding)!
+	// x264 r3108 may set the low bit of the final CABAC byte. Limit the
+	// optional exception to that bit and to slices without a trailing word.
+	if alignment != 0 && !(a.allow_x264_padding_bit && alignment == 1
+		&& bits.pos == bits.data.len * 8) {
+		return error('nonzero codec alignment padding')
+	}
 	trailing := bits.data[bits.pos / 8..]
 	if trailing.len % 2 != 0 || trailing.any(it != 0) {
 		return error('invalid AVC CABAC trailing zero words')

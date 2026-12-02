@@ -232,4 +232,11 @@ fn test_cabac_tail_native_frame_index_pair_and_corruption() ! {
 	avc_expect_tail_rejection(mut shifted_decoder, Sample{ ...shifted[2], data: bad_word },
 		'invalid AVC CABAC trailing zero words')!
 	avc_expect_tail_picture(mut shifted_decoder, shifted[2], visible[2 * size..], coded[2 * coded_size..])!
+	mut compatible := new_avc_decoder_with_options(fixed_track, AvcDecoderOptions{
+		allow_x264_cabac_padding_bit: true
+	})!
+	for index, sample in fixed {
+		avc_expect_tail_picture(mut compatible, sample, visible[index * size..(index + 1) * size],
+			coded[index * coded_size..(index + 1) * coded_size])!
+	}
 }

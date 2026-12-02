@@ -32,7 +32,7 @@ fn (mut plane AvcPlane) add_cabac_chroma(x int, y int, coeffs AvcCoefficients, a
 	}
 }
 
-fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !AvcDecodedPicture {
+fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOptions) !AvcDecodedPicture {
 	if !sample.sync {
 		return error('AVC IDR needs a sync sample')
 	}
@@ -44,6 +44,7 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !AvcDecodedPicture {
 	poc := slice.poc.derive(sps.poc_bits, AvcPoc0{}, true)!
 	blocks := sps.mb_width * sps.mb_height
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
+	a.allow_x264_padding_bit = options.allow_x264_cabac_padding_bit
 	mut models := avc_cabac_i_models(slice.qp)
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
 	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
@@ -120,7 +121,7 @@ fn avc_cabac_pcm(sample Sample, a AvcCabac) !VideoFrame {
 	return avc_cabac_frame(sample, 16, 16, y.pixels, cb.pixels, cr.pixels)
 }
 
-fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !AvcDecodedPicture {
+fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference, options AvcDecoderOptions) !AvcDecodedPicture {
 	if nal[0] & 0x60 == 0 {
 		return error('High AVC CABAC requires a reference P picture')
 	}
@@ -142,6 +143,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	}
 	blocks := sps.mb_width * sps.mb_height
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
+	a.allow_x264_padding_bit = options.allow_x264_cabac_padding_bit
 	mut models := avc_cabac_p_models(slice.qp)
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
 	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)

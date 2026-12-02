@@ -253,9 +253,9 @@ fn test_avc_weighted_p_keeps_strict_tail_and_default_stream_gates() ! {
 	assert default_decoder.pps.l0_default == 2 && default_decoder.pps.weighted_pred
 	default_samples := demux_fragment(init, default_mp4[first_moof..])!
 	if _ := default_decoder.decode(default_samples[0]) {
-		assert false, 'accepted the default x264 sample with an extra NAL'
+		assert false, 'accepted nonzero default x264 CABAC padding in strict mode'
 	} else {
-		assert err.msg() == 'expected one complete AVC slice NAL'
+		assert err.msg() == 'nonzero codec alignment padding'
 	}
 	assert default_decoder.reference == none
 }
