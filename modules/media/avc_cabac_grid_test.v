@@ -196,26 +196,6 @@ fn test_cabac_native_grid_dc_flags_from_both_neighbors() ! {
 	}
 }
 
-fn test_cabac_rejects_a_fifth_macroblock_on_either_axis() ! {
-	// Uncropped 80x16 and 16x80 High/CABAC SPS/PPS from synthetic gray x264 input.
-	for config in [
-		'0164000affe100176764000aacb42f6022000003000200000300141e244d4001000668ee06cb22c0fdf8f800',
-		'0164000affe100176764000aacb4976022000003000200000300141e244d4001000668ee06cb22c0fdf8f800',
-	] {
-		if _ := new_avc_decoder(Track{
-			id:        1
-			codec:     .avc
-			timescale: 1200000
-			config:    hex.decode(config)!
-		})
-		{
-			assert false, 'accepted an unverified CABAC picture dimension'
-		} else {
-			assert err.msg() == 'High AVC CABAC picture exceeds the supported macroblock dimensions'
-		}
-	}
-}
-
 fn cabac_grid_verify_syntax(decoder AvcDecoder, samples []Sample) ! {
 	idr := avc_sample_nal(samples[0], decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(idr)!

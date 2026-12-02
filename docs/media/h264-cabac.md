@@ -13,13 +13,50 @@
 
 ## High CABAC IDR/P の画素復号
 
-`new_avc_decoder` が扱う High CABAC はプログレッシブ8ビット4:2:0、縦横それぞれ1〜4マクロブロック（16・32・48・64画素）、POC type 2、単一短期参照です。SPS/PPS と画像ごとのスライスは各1個、スケーリングはフラットです。IDR は `I_NxN` の4×4イントラ予測と `I_16x16` が混在する画像を扱います。`I_PCM` は16×16でデブロッキングが無効なときに受理します。P は `cabac_init_idc=0` で `P_L0_16x16`、`P_L0_L0_16x8`、`P_L0_L0_8x16`、`P_8x8`、`P_Skip` を扱います。圧縮 I/P は輝度・色差残差、可変 QP、デブロッキングの有効・無効に対応します。
+`new_avc_decoder` が扱う High CABAC はプログレッシブ8ビット4:2:0、最大40×23マクロブロック（符号化寸法640×368）、POC type 2、単一短期参照です。SPS/PPS と画像ごとのスライスは各1個、スケーリングはフラットです。IDR は `I_NxN` の4×4イントラ予測と `I_16x16` が混在する画像を扱います。`I_PCM` は16×16でデブロッキングが無効なときに受理します。P は `cabac_init_idc=0` で `P_L0_16x16`、`P_L0_L0_16x8`、`P_L0_L0_8x16`、`P_8x8`、`P_Skip` を扱います。圧縮 I/P は輝度・色差残差、可変 QP、デブロッキングの有効・無効に対応します。
 
 非スキップ P は MVD の符号と UEG3、CBP、4×4 の有意・最終位置、逆順の係数レベルと UEG0、バイパスの符号を復号します。I16 は輝度 DC の4×4 Hadamard 逆変換を使います。I/P の色差は Cb、Cr の順に2×2 DC を読み、CBP が2なら続けて Cb、Cr の4×4 AC を読みます。I/P の AC 走査は DC を除く15位置を扱い、各ブロックの逆変換で DC と組み合わせます。
 
 左・上のマクロブロック状態を予測と CABAC コンテキスト選択に使います。DC、AC、Cb、Cr の coded block flag は別々に持ちます。利用できない隣の coded block flag はイントラで1、インターで0です。MVD のコンテキストは再構成した動きベクトルに先立って構文の MVD から導きます。マクロブロック間で算術状態を保持し、最後の1個で terminate=1 と正常な末尾を確認してから参照を更新します。 [ITU-T H.264 V15 §7.3.5、§7.4.5、§8.3–8.5、§9.3.2–3](https://www.itu.int/rec/T-REC-H.264-202408-S/en)
 
-`Intra_8x8`、P のイントラ混在、B の画素復号、8×8変換、縦か横が5マクロブロック以上の画像、複数スライス・参照は対象外として拒否します。実配信は未検証です。IDR 専用の `decode_avc` は Baseline API です。
+`Intra_8x8`、P のイントラ混在、B の画素復号、8×8変換、寸法上限を超える画像、複数スライス・参照は対象外として拒否します。実配信は未検証です。IDR 専用の `decode_avc` は Baseline API です。
+
+### 640×360の表示と640×368の復号参照
+
+SPS のプログレッシブ4:2:0クロップ単位は輝度2×2、色差1×1サンプルです。各辺のオフセットを検証してから画素単位に変換します。デブロッキングと動き補償は符号化寸法のまま行い、独立した表示用平面を返すときにだけ切り出します。符号化寸法640×368の Y/Cb/Cr は1画像353,280バイト、表示寸法640×360では345,600バイトです。High の920マクロブロックと4 MiB NALで最大44,827,562ビンです。P では各14,720セルの動き格子を2本使用します。実際のプロセス最大RSSにはV GC、入力、出力、構文用作業領域も含まれます。 [ITU-T H.264 V15 §7.4.2.1.1、§8.4](https://www.itu.int/rec/T-REC-H.264-202408-S/en)
+
+libx264 r3108（FFmpeg 7.1.5）は High Level 3.0、30 fps、QP 24 で `motion_360p` を生成します。設定は `threads=1:ref=1:bframes=0:cabac=1:8x8dct=1:partitions=i4x4,p8x8,p4x4:weightp=0:deblock=0,0:keyint=90:scenecut=0:ipratio=1` です。SPS の下端オフセット4が8輝度行を隠します。IDRと11枚のPの VCL NAL を fMP4 往復でバイト照合し、FFmpeg と表示4,147,200サンプル、符号化領域4,239,360サンプルが一致しました。P8・P11には直前の復号画素を入力し、同じ画素を再現します。最終PはPフィルター無効対照と Y/Cb/Cr が2/186/186サンプル異なります。
+
+試験では IDR の非表示輝度行だけを置き換えると P1 の表示画素が変わります。途中切断したP1の拒否後に正常なP1を再試行して照合します。41×23と40×24マクロブロック、幅が `2^31−1` マクロブロック、クロップで空になる各軸、オフセット `2^31−2`、4 MiBを超えるサンプルを拒否します。Astra は飽和前の寸法検証と参照画像の所有権を確認し、4辺クロップの別対照（632×354・2画像）を独立に照合しました。
+
+基点では合成640×360入力をSPSのクロップで、非クロップ640×368対照を512マクロブロック上限で拒否しました。標準の `testsrc2=size=640x360:rate=30` をx264既定設定でHighにした場合、クロップ対応後はPPSの重み付き予測で拒否します。この対照は最大参照4、POC type 0、Bも使用します。単一参照・Bなし・重み付き予測なし・QP 24・`partitions=none` に制限した対照はIDRの `Intra_8x8` で拒否します。別の合成移動対照では3枚目のCABAC停止後に非ゼロ整列がありました（RBSPの末尾 `0x31`、停止ビット2107、後続 `0001`）。ビット列の末尾検証は厳格に行います。 [ITU-T H.264 V15](https://www.itu.int/rec/T-REC-H.264-202408-S/en)・[x264 r3108 の flush](https://github.com/mirror/x264/blob/31e19f9/common/cabac.c#L154-L165)
+
+```sh
+cabac_360p_dir="$(mktemp -d)"
+python3 -B modules/media/testdata/avc_cabac_360p/generate.py "$cabac_360p_dir"
+export NICO_AVC_CABAC_360P_TESTDATA="$cabac_360p_dir"
+v -prod -cc gcc -d media_reference test modules/media
+```
+
+同じMP4を25周、計300画像ずつ、AMD EPYC 9V74の論理CPU 1個に固定して5回測りました。V 0.5.1／GCC 14.2.0の `-prod` と既定GCを使用。整数位置・全タップが画像内の予測で1行ずつコピーする変更は、画素照合を保ったままV復号中央値を239.5から297.6 fpsへ改善しました。前処理のMP4読み込み・demuxと画素比較をV復号区間から除いています。FFmpeg CLIは同じ入力を1復号スレッドで `null` に出し、プロセス全体を測ります。RSS は Linux `wait4` の `ru_maxrss` です。
+
+| 5回の測定 | 区間内 fps 中央値（範囲） | プロセス全体 fps 中央値 | ピーク RSS の最大値 |
+| --- | ---: | ---: | ---: |
+| V 整数予測の画素別コピー | 239.5（215.2–243.1） | 239.2 | 5,936 KiB |
+| V 整数予測の行コピー | 297.6（283.5–316.9） | 297.1 | 5,988 KiB |
+| FFmpeg 7.1.5 CLI | — | 1,541.6 | 40,384 KiB |
+
+```sh
+build_dir="$(mktemp -d)"
+cpu=0  # 使用可能な論理CPUを指定
+VTEST_ONLY_FN='*test_cabac_native_360p_throughput' v -keepc -prod -cc gcc \
+  -d avc_360p_bench -o "$build_dir/avc_360p_bench" modules/media/avc_cabac_360p_test.v
+taskset -c "$cpu" /usr/bin/time -f '%e s, %M KiB' "$build_dir/avc_360p_bench"
+taskset -c "$cpu" /usr/bin/time -f '%e s, %M KiB' ffmpeg -nostdin -v error \
+  -threads 1 -stream_loop 24 -i "$cabac_360p_dir/motion_360p.mp4" -frames:v 300 -f null -
+```
+
+数値はこの合成系列の復号に限ります。HLS、描画、音声、実配信、720p、Windows実機での速度は未計測です。Linux の既定GC設定は維持します。Windows x64 は `avc_cabac_360p_test.v` を対応するMinGW-w64コマンドでクロスリンクし、Vのコード生成にのみ `-gc none` を使いました。
 
 ### `P_8x8` の8×8・8×4・4×8・4×4サブ分割
 
