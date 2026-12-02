@@ -86,8 +86,11 @@ fn (mut view PlayerView) refresh_comments(window &ui.Window, reset_scroll bool) 
 	for i in 0 .. view.comments.model.list_count() {
 		comment := view.comments.model.list_comment(i) or { continue }
 		label := display_line(comment.text, 15)
-		list.add_item(i.str(), '${f64(comment.position_ms) / 1000:4.2f}  ${label}')
+		// For a scrollable ListBox, zero lets the viewport clip the full text.
+		list.append_item(i.str(), '${f64(comment.position_ms) / 1000:4.2f}  ${label}', 0)
 	}
+	// Let the layout measure the completed list once instead of after each row.
+	list.adj_height = list.items.len * list.item_height
 	window.update_layout()
 	list.scrollview.set(offset, .btn_y)
 	if !view.comments.model.following() {
