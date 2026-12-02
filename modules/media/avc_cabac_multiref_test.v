@@ -113,7 +113,7 @@ fn test_avc_multiref_filter_with_equal_vectors_uses_picture_identity() {
 	}
 	assert aliased.strength(0, 1, 3, 4) == 0
 	// Spatial direct still sees the logical index of each co-located block.
-	assert avc_colocated_zero_masks(grid, 2, 1) == [u8(15), 0]
+	assert avc_colocated_zero_masks(grid, AvcMotionGrid{}, 2, 1) == [u8(15), 0]
 
 	AvcDeblock{
 		enabled: true
@@ -340,9 +340,9 @@ fn test_avc_cabac_multiref_native_360p() ! {
 				mut nonref := sample.data.clone()
 				nonref[4] &= 0x1f
 				avc_multiref_reject(mut decoder, Sample{ ...sample, data: nonref }, 'unsupported AVC non-reference slice header')!
-				// A reference NAL whose slice_type is B must still fail early.
+				// A truncated reference B header must fail before any DPB update.
 				b_slice := [u8(0), 0, 0, 2, 0x41, 0xa0]
-				avc_multiref_reject(mut decoder, Sample{ ...sample, data: b_slice }, 'unsupported AVC P slice header')!
+				avc_multiref_reject(mut decoder, Sample{ ...sample, data: b_slice }, 'truncated or invalid codec bit field')!
 			}
 			if i > 0 {
 				nal := avc_sample_nal(sample, decoder.length_size)!

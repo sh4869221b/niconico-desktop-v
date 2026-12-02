@@ -4,13 +4,16 @@ module media
 // co-located 4x4 indices are 0, 5, 10, 15 (the four outer corners).
 // Keep only the predicate used by spatial direct. Indices belong to
 // the co-located P slice's own list, and motion is after prediction.
-fn avc_colocated_zero_masks(motion AvcMotionGrid, mb_width int, mb_height int) []u8 {
+fn avc_colocated_zero_masks(l0 AvcMotionGrid, l1 AvcMotionGrid, mb_width int, mb_height int) []u8 {
 	mut masks := []u8{len: mb_width * mb_height}
 	for pos in 0 .. masks.len {
 		x := (pos % mb_width) * 4
 		y := (pos / mb_width) * 4
 		for region in 0 .. 4 {
-			cell := motion.at(x + 3 * (region % 2), y + 3 * (region / 2))
+			col_x := x + 3 * (region % 2)
+			col_y := y + 3 * (region / 2)
+			left := l0.at(col_x, col_y)
+			cell := if left.ready && !left.intra { left } else { l1.at(col_x, col_y) }
 			if cell.has_ref(0) && cell.vector.x >= -1 && cell.vector.x <= 1 && cell.vector.y >= -1
 				&& cell.vector.y <= 1 {
 				masks[pos] |= u8(1 << region)
@@ -66,8 +69,9 @@ fn avc_b_direct_colocated(slice AvcBSliceHeader, sps Sps, reference AvcReference
 	if !sps.direct_8x8 {
 		return error('High AVC CABAC B direct requires 8x8 inference at macroblock ${pos}')
 	}
-	if reference.col_zero.len != sps.mb_width * sps.mb_height {
+	masks := reference.col_zero[slice.reference_slots[1]]
+	if masks.len != sps.mb_width * sps.mb_height {
 		return error('High AVC CABAC B spatial direct needs validated co-located P metadata')
 	}
-	return reference.col_zero[pos]
+	return masks[pos]
 }

@@ -31,4 +31,4 @@ NICO_AVC_CABAC_MULTIREF_TESTDATA="$refs_dir" \
   v -prod -cc gcc -d media_reference test modules/media/avc_cabac_multiref_test.v
 ```
 
-現在は短期参照を最大4枚保持し、High CABAC Pの短期L0変更を扱います。5枚以上のDPB、長期参照・適応マーキング、参照B、表示順の並べ替え、フィールド画像、複数スライスは対象外です。既定のCABAC末尾検証は厳格です。ネイティブ2枚参照の画素照合はPOC type 2で実施しました。FFmpegとx264はオフラインで使用し、公開物はソース、試験、手順です。実配信は未検証です。 [4枚参照の照合と既定x264の停止条件](h264-cabac-fourref.md)
+現在は短期参照を最大4枚保持し、High CABAC Pの短期L0変更を扱います。5枚以上のDPB、長期参照・適応マーキング、表示順の並べ替え、フィールド画像、複数スライスは対象外です。既定のCABAC末尾検証は厳格です。ネイティブ2枚参照の画素照合はPOC type 2で実施しました。FFmpegとx264はオフラインで使用し、公開物はソース、試験、手順です。実配信は未検証です。 [4枚参照の照合と既定x264の停止条件](h264-cabac-fourref.md)

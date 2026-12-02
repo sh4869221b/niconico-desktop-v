@@ -1,16 +1,21 @@
 module media
 
 struct AvcBSliceHeader {
-	qp             int
-	deblock        AvcDeblock
-	poc            AvcPoc0
-	spatial_direct bool
+	qp              int
+	deblock         AvcDeblock
+	poc             AvcPoc0
+	spatial_direct  bool
+	reference_slots [2]int
 }
 
 // 7.3.3 and 8.2.4.2.3. This subset uses the default lists and activates
-// exactly one reference from each, with one retained anchor on each side.
-fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference) !AvcBSliceHeader {
+// exactly one reference from each, with selected anchors on either side.
+fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
+	is_reference bool) !AvcBSliceHeader {
 	if r.ue()! != 0 || r.ue()! !in [u32(1), 6] || r.ue()! != pps.id {
+		if is_reference {
+			return error('unsupported AVC reference B slice header')
+		}
 		return error('unsupported AVC non-reference slice header')
 	}
 	if sps.poc_bits == 0 {
@@ -28,19 +33,20 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference) !Avc
 	if max_reorder == 0 {
 		return error('AVC sequence VUI excludes picture reordering')
 	}
-	if reference.count != 2 {
+	if !is_reference && !reference.latest_b && reference.count != 2 {
 		return error('High AVC B picture requires exactly two decoded reference anchors')
 	}
 	if r.read(sps.frame_bits)! != reference.next_frame {
 		return error('AVC B frame_num does not follow its reference anchors')
 	}
 	syntax := avc_poc0_header(mut r, sps, pps)!
-	future := reference.pocs[0]
-	past := reference.pocs[1]
-	poc := syntax.derive_fields(sps.poc_bits, future)!
-	if past.last_field() >= poc.first_field() || poc.last_field() >= future.first_field() {
-		return error('AVC B picture order does not lie strictly between its anchors')
+	poc := syntax.derive_fields(sps.poc_bits, reference.pocs[0])!
+	// Only the later leaf is supported. An earlier leaf could require two
+	// pictures decoded ahead of it in output order instead of one.
+	if !is_reference && reference.latest_b && poc.first_field() <= reference.pocs[0].last_field() {
+		return error('High AVC dependent B must follow its reference B in picture order')
 	}
+	slots := avc_b_straddling_slots(reference, poc)!
 	spatial_direct := r.read(1)! != 0
 	mut l0 := pps.l0_default
 	mut l1 := pps.l1_default
@@ -48,22 +54,52 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference) !Avc
 		l0 = r.ue()!
 		l1 = r.ue()!
 	}
-	if l0 != 0 || l1 != 0 {
-		return error('High AVC B requires one active reference per list')
-	}
 	if r.read(1)! != 0 || r.read(1)! != 0 {
 		return error('AVC B reference list modifications are unsupported')
 	}
 	if pps.weighted_bipred == 1 {
 		return error('High AVC B explicit prediction weights are unsupported')
 	}
-	// A non-reference slice has no dec_ref_pic_marking().
+	if is_reference && r.read(1)! != 0 {
+		return error('High AVC reference B adaptive marking is unsupported')
+	}
+	if l0 != 0 || l1 != 0 {
+		return error('High AVC B requires one active reference per list')
+	}
+	if is_reference && (reference.latest_b || reference.count != 2) {
+		return error('High AVC reference B requires two anchors before the first reference B')
+	}
 	if r.ue()! != 0 {
 		return error('High AVC CABAC B requires cabac_init_idc 0')
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
-	return AvcBSliceHeader{qp, deblock, poc, spatial_direct}
+	return AvcBSliceHeader{qp, deblock, poc, spatial_direct, slots}
+}
+
+// 8.2.4.2.3: the first default L0/L1 entries are the nearest past/future
+// pictures. Requiring both sides makes the identical-list swap inapplicable.
+fn avc_b_straddling_slots(reference AvcReference, poc AvcPoc0) ![2]int {
+	mut past := -1
+	mut future := -1
+	for slot in 0 .. reference.count {
+		candidate := reference.pocs[slot]
+		if candidate.last_field() < poc.first_field() {
+			if past < 0 || candidate.first_field() > reference.pocs[past].first_field() {
+				past = slot
+			}
+		} else if candidate.first_field() > poc.last_field() {
+			if future < 0 || candidate.first_field() < reference.pocs[future].first_field() {
+				future = slot
+			}
+		} else {
+			return error('AVC B picture order does not lie strictly between its anchors')
+		}
+	}
+	if past < 0 || future < 0 {
+		return error('AVC B picture order does not lie strictly between its anchors')
+	}
+	return [past, future]!
 }
 
 fn avc_cabac_b_models(qp int) AvcCabacModels {
@@ -429,15 +465,18 @@ fn (mut blend AvcBBlend) predict(anchors [2]VideoFrame, part AvcPartition,
 }
 
 fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference,
-	options AvcDecoderOptions) !VideoFrame {
+	options AvcDecoderOptions) !AvcDecodedPicture {
+	is_reference := nal[0] & 0x60 != 0
 	if sample.sync {
+		if is_reference {
+			return error('AVC reference B is not a sync picture')
+		}
 		return error('AVC non-reference B is not a sync picture')
 	}
 	mut header := avc_cabac_vcl_reader(nal)!
-	slice := avc_cabac_b_header(mut header, sps, pps, reference)!
-	// With two straddling anchors the full lists are already inverse, so
-	// the identical-list swap is inapplicable before truncation to one.
-	anchors := [reference.frames[1], reference.frames[0]]!
+	slice := avc_cabac_b_header(mut header, sps, pps, reference, is_reference)!
+	past, future := slice.reference_slots[0], slice.reference_slots[1]
+	anchors := [reference.frames[past], reference.frames[future]]!
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
 	for anchor in anchors {
@@ -460,8 +499,8 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut motion := avc_b_motion_grids(sps.mb_width, sps.mb_height)
 	// Reuse one predictor buffer for each partition.
 	mut blend := AvcBBlend{
-		pocs:                   [reference.pocs[1].first_field(),
-			slice.poc.first_field(), reference.pocs[0].first_field()]!
+		pocs:                   [reference.pocs[past].first_field(),
+			slice.poc.first_field(), reference.pocs[future].first_field()]!
 		needs_implicit_weights: pps.weighted_bipred == 2
 	}
 	mut states := []AvcCabacBState{len: blocks}
@@ -547,5 +586,11 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		slice.deblock.plane(mut cb, picture, pps.chroma_qp_offset)
 		slice.deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
-	return avc_cabac_frame(sample, width, height, y.pixels, cb.pixels, cr.pixels)
+	col_zero := if is_reference && sps.direct_8x8 {
+		avc_colocated_zero_masks(motion[0], motion[1], sps.mb_width, sps.mb_height)
+	} else {
+		[]u8{}
+	}
+	return AvcDecodedPicture{avc_cabac_frame(sample, width, height, y.pixels, cb.pixels,
+		cr.pixels), slice.poc, col_zero}
 }

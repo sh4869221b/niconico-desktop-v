@@ -14,6 +14,10 @@ PARAMS = ("threads=1:ref=1:bframes=0:cabac=1:cabac-idc=0:8x8dct=1:"
           "keyint=90:scenecut=0:ipratio=1:aud=0")
 
 
+REFERENCE_B_PARAMS = ("threads=1:ref=1:bframes=2:b-adapt=0:b-pyramid=normal:weightp=0:"
+                      "weightb=0:keyint=90:scenecut=0:partitions=none:direct=spatial")
+
+
 def write_shifted_l0_control(video):
     annex_b = ffmpeg("-i", video, "-c:v", "copy", "-bsf:v", "h264_mp4toannexb",
                      "-f", "h264", "pipe:1")
@@ -61,6 +65,8 @@ def generate(dest):
         ("default_x264", 3, test_pattern, ()),
         ("default_x264_four", 4, test_pattern, ()),
         ("default_x264_shifted", 8, test_pattern + ",trim=start_frame=6,setpts=PTS-STARTPTS", ()),
+        ("reference_b", 4, test_pattern + ",trim=start_frame=48,setpts=PTS-STARTPTS",
+         ("-preset", "veryfast", "-qp", "18", "-x264-params", REFERENCE_B_PARAMS)),
     ):
         video = dest / (name + ".mp4")
         # Direct MP4 output retains the native SEI and complete VCL packets.

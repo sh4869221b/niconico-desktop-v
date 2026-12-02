@@ -130,6 +130,13 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut header := avc_cabac_vcl_reader(nal)!
 	slice := avc_p_header(mut header, sps, pps, reference.next_frame)!
 	poc := slice.poc.derive(sps.poc_bits, reference.pocs[0], false)!
+	if reference.latest_b {
+		for slot in 1 .. reference.count {
+			if poc.first_field() <= reference.pocs[slot].last_field() {
+				return error('AVC P picture order does not follow the reference B group')
+			}
+		}
+	}
 	deblock := slice.deblock
 	reference_slots := slice.modifications.slots(slice.active_refs, reference.count, int(reference.next_frame),
 		1 << sps.frame_bits)!
@@ -233,7 +240,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
 	col_zero := if sps.direct_8x8 && sps.poc_bits != 0 && sps.max_refs >= 2 {
-		avc_colocated_zero_masks(motion_grid, sps.mb_width, sps.mb_height)
+		avc_colocated_zero_masks(motion_grid, AvcMotionGrid{}, sps.mb_width, sps.mb_height)
 	} else {
 		[]u8{}
 	}

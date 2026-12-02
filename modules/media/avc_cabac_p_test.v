@@ -145,7 +145,7 @@ fn test_cabac_p_rejects_truncated_and_unsupported_slices_without_advancing_refer
 		assert err.msg() == 'nonzero codec alignment padding'
 	}
 
-	// The conforming B from the engine fixture is still unsupported as a picture.
+	// Both reference and non-reference B require POC type 0.
 	mut b := [u8(0), 0, 0, 7, 0x01, 0x9e, 0x44, 0x8f, 0xff, 0xe0, 0x80]
 	if _ := decoder.decode(Sample{ ...samples[2], data: b }) {
 		assert false, 'accepted a B picture'
@@ -156,7 +156,7 @@ fn test_cabac_p_rejects_truncated_and_unsupported_slices_without_advancing_refer
 	if _ := decoder.decode(Sample{ ...samples[2], data: b }) {
 		assert false, 'accepted a B slice header on a reference NAL'
 	} else {
-		assert err.msg() == 'unsupported AVC P slice header'
+		assert err.msg() == 'High AVC B requires picture order count type 0'
 	}
 	assert cabac_p_pixels(decoder.decode(samples[2])!) == oracle[768..]
 }
