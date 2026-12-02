@@ -74,6 +74,10 @@ fn avc_cabac_b_models(qp int) AvcCabacModels {
 		models.contexts[27 + i] = avc_cabac_context(i8(pair[0]), i8(pair[1]), qp)
 	}
 	models.contexts[32] = avc_cabac_context(1, 67, qp)
+	// Table 9-14, cabac_init_idc 0, B sub_mb_type contexts.
+	for i, pair in [[-6, 86]!, [-17, 95]!, [-6, 61]!, [9, 45]!]! {
+		models.contexts[36 + i] = avc_cabac_context(i8(pair[0]), i8(pair[1]), qp)
+	}
 	return models
 }
 
@@ -84,6 +88,7 @@ enum AvcCabacBMode {
 	skip
 	direct
 	split
+	sub8
 }
 
 fn (mode AvcCabacBMode) uses(list int) bool {
@@ -143,7 +148,7 @@ fn (mut models AvcCabacModels) b_mode(mut a AvcCabac, mut skip AvcCabacSkipConte
 			return AvcCabacBType{.split, 11}
 		}
 		15 {
-			return error('High AVC CABAC B_8x8 is unsupported at macroblock ${pos}')
+			return AvcCabacBType{.sub8, 22}
 		}
 		else {
 			code := if suffix < 8 { suffix + 3 } else { 2 * suffix + models.bin(mut a, 32)! - 4 }
@@ -172,26 +177,78 @@ struct AvcBPartition {
 }
 
 struct AvcBPartitions {
-	parts [2]AvcBPartition
-	count int
+	parts      [4]AvcBPartition
+	count      int
+	has_direct bool
 }
 
-fn (kind AvcCabacBType) partitions(pos int, width int) AvcBPartitions {
-	if kind.mode.is_direct() {
-		return AvcBPartitions{}
-	}
+fn (kind AvcCabacBType) explicit_partitions(pos int, width int) AvcBPartitions {
+	mut parts := [4]AvcBPartition{}
 	if kind.mode != .split {
-		return AvcBPartitions{[
-			AvcBPartition{avc_p_partition(pos, width, 0, 0), kind.mode},
-			AvcBPartition{},
-		]!, 1}
+		parts[0] = AvcBPartition{avc_p_partition(pos, width, 0, 0), kind.mode}
+		return AvcBPartitions{parts, 1, false}
 	}
 	lists := avc_b_split_lists[(kind.code - 4) / 2]
 	shape := u32(1 + (kind.code & 1))
-	return AvcBPartitions{[
-		AvcBPartition{avc_p_partition(pos, width, shape, 0), lists[0]},
-		AvcBPartition{avc_p_partition(pos, width, shape, 1), lists[1]},
-	]!, 2}
+	for index in 0 .. 2 {
+		parts[index] = AvcBPartition{avc_p_partition(pos, width, shape, index), lists[index]}
+	}
+	return AvcBPartitions{parts, 2, false}
+}
+
+// Tables 9-38/39/41. Decode the entire subtype before classifying it,
+// so the smaller unsupported sizes cannot alias any supported 8x8 mode.
+fn (mut models AvcCabacModels) b_subtype(mut a AvcCabac) !int {
+	if models.bin(mut a, 36)! == 0 {
+		return 0
+	}
+	if models.bin(mut a, 37)! == 0 {
+		return 1 + models.bin(mut a, 39)!
+	}
+	high := models.bin(mut a, 38)! != 0
+	if high && models.bin(mut a, 39)! == 1 {
+		return 11 + models.bin(mut a, 39)!
+	}
+	first := models.bin(mut a, 39)!
+	second := models.bin(mut a, 39)!
+	base := if high { 7 } else { 3 }
+	return base + 2 * first + second
+}
+
+fn (mut models AvcCabacModels) b_partitions(mut a AvcCabac, kind AvcCabacBType,
+	pos int, width int) !AvcBPartitions {
+	if kind.mode != .sub8 && !kind.mode.is_direct() {
+		return kind.explicit_partitions(pos, width)
+	}
+	mut parts := [4]AvcBPartition{}
+	mut has_direct := false
+	for region in 0 .. 4 {
+		mode := if kind.mode == .sub8 {
+			subtype := models.b_subtype(mut a)!
+			match subtype {
+				0 {
+					AvcCabacBMode.direct
+				}
+				1 {
+					AvcCabacBMode.l0
+				}
+				2 {
+					AvcCabacBMode.l1
+				}
+				3 {
+					AvcCabacBMode.bi
+				}
+				else {
+					return error('High AVC CABAC B_8x8 subtype ${subtype} is unsupported at macroblock ${pos} region ${region}')
+				}
+			}
+		} else {
+			AvcCabacBMode.direct
+		}
+		has_direct = has_direct || mode == .direct
+		parts[region] = AvcBPartition{avc_p_subpartition(pos, width, region, 8, 8, 0), mode}
+	}
+	return AvcBPartitions{parts, 4, has_direct}
 }
 
 fn avc_b_motion_grids(width int, height int) [2]AvcMotionGrid {
@@ -199,12 +256,12 @@ fn avc_b_motion_grids(width int, height int) [2]AvcMotionGrid {
 }
 
 struct AvcBPartDeltas {
-	vectors [2][2]AvcMotion // Partition, then reference list.
+	vectors [4][2]AvcMotion // Partition, then reference list.
 }
 
 fn (mut models AvcCabacModels) b_mvd(mut a AvcCabac, partitions AvcBPartitions,
 	mut deltas [2]AvcMotionGrid) !AvcBPartDeltas {
-	mut vectors := [2][2]AvcMotion{}
+	mut vectors := [4][2]AvcMotion{}
 	// 7.3.5.1. With one active reference per list both indices are
 	// inferred. Read every partition for L0 before the first for L1.
 	for list in 0 .. 2 {
@@ -252,6 +309,31 @@ fn avc_b_store_motion(mode AvcCabacBMode, part AvcPartition, vectors [2]AvcMotio
 			motion[list].store_cell(part, AvcMotionCell{ ready: true, intra: true })
 		}
 	}
+}
+
+fn avc_b_partition_predictions(partitions AvcBPartitions, pos int, width int,
+	collocated u8, mvds AvcBPartDeltas, mut motion [2]AvcMotionGrid) [4]AvcBPrediction {
+	mut predictions := [4]AvcBPrediction{}
+	// A direct subtype uses the whole macroblock's external neighbours,
+	// regardless of its position relative to explicit siblings.
+	spatial := if partitions.has_direct {
+		avc_b_spatial_prediction(avc_p_partition(pos, width, 0, 0), motion)
+	} else {
+		AvcBPrediction{}
+	}
+	for index in 0 .. partitions.count {
+		part := partitions.parts[index]
+		if part.mode == .direct {
+			vectors := spatial.region_vectors(collocated, index)
+			avc_b_store_motion(spatial.mode, part.geometry, vectors, mut motion)
+			predictions[index] = AvcBPrediction{spatial.mode, vectors}
+		} else {
+			vectors := avc_b_predict_motion(part.mode, part.geometry, mvds.vectors[index], mut
+				motion)
+			predictions[index] = AvcBPrediction{part.mode, vectors}
+		}
+	}
+	return predictions
 }
 
 struct AvcBWeights {
@@ -375,15 +457,13 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		above := if row > 0 { states[pos - sps.mb_width] } else { AvcCabacBState{} }
 		mb_type := models.b_mode(mut a, mut skip, left, above, pos)!
 		mode := mb_type.mode
-		// Check direct inference before reading its residual syntax. An
-		// unsupported inference flag can also change transform signalling.
-		colocated := if mode.is_direct() {
+		partitions := models.b_partitions(mut a, mb_type, pos, sps.mb_width)!
+		// A change in direct inference would affect transform signalling.
+		collocated := if partitions.has_direct {
 			avc_b_direct_colocated(slice, sps, reference, pos)!
 		} else {
 			u8(0)
 		}
-		partitions := mb_type.partitions(pos, sps.mb_width)
-		// Direct has no coded MVD and leaves the syntax grid untouched.
 		mvds := models.b_mvd(mut a, partitions, mut deltas)!
 
 		res := if mode == .skip {
@@ -396,26 +476,11 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		}
 		qp = avc_qp_after_delta(qp, res.qp_delta)
 		previous_delta = res.qp_delta
-		if mode.is_direct() {
-			part := avc_p_partition(pos, sps.mb_width, 0, 0)
-			prediction := avc_b_spatial_prediction(part, motion)
-			for region in 0 .. 4 {
-				subpart := avc_p_subpartition(pos, sps.mb_width, region, 8, 8, 0)
-				vectors := prediction.region_vectors(colocated, region)
-				avc_b_store_motion(prediction.mode, subpart, vectors, mut motion)
-				blend.predict(anchors, subpart, AvcBPrediction{prediction.mode, vectors},
-					sps.motion, mut y, mut cb, mut cr)!
-			}
-		} else {
-			// Process geometry in partition order so the second partition
-			// can use the first partition's derived MV and availability.
-			for index in 0 .. partitions.count {
-				part := partitions.parts[index]
-				vectors := avc_b_predict_motion(part.mode, part.geometry, mvds.vectors[index], mut
-					motion)
-				blend.predict(anchors, part.geometry, AvcBPrediction{part.mode, vectors},
-					sps.motion, mut y, mut cb, mut cr)!
-			}
+		predictions := avc_b_partition_predictions(partitions, pos, sps.mb_width, collocated,
+			mvds, mut motion)
+		for index in 0 .. partitions.count {
+			blend.predict(anchors, partitions.parts[index].geometry, predictions[index],
+				sps.motion, mut y, mut cb, mut cr)!
 		}
 		res.reconstruct(x, row, qp, pps.chroma_qp_offset, mut y, mut cb, mut cr)!
 		states[pos] = AvcCabacBState{

@@ -274,6 +274,43 @@ def generate_unweighted_splits(frames, scratch, dest):
     write_references(output, 4)
 
 
+def generate_sub8(frames, scratch, dest, name, tiles, spatial=False):
+    suffix = ":partitions=b8x8" + (":direct=spatial" if spatial else "")
+    source, calibration = scratch / (name + "-cal-source.mp4"), scratch / (name + "-cal.mp4")
+    encode_final(frames, source, suffix)
+    anchor_packets = select_gop(source, calibration, 3)
+    anchors = decode(calibration)
+    past, future = anchors[:FRAME_SIZE], anchors[-FRAME_SIZE:]
+    patched = bytearray(frames)
+    # The four quadrants of each tile match L0, L1, L1, and the average.
+    for left, top in tiles:
+        for offset, width, _, subsampling in PLANES:
+            edge, half = 16 // subsampling, 8 // subsampling
+            for y in range(edge):
+                for x in range(edge):
+                    pos = offset + (top // subsampling + y) * width + left // subsampling + x
+                    if y < half and x < half:
+                        value = past[pos]
+                    elif y >= half and x >= half:
+                        value = (past[pos] + future[pos] + 1) // 2
+                    else:
+                        value = future[pos]
+                    patched[FRAME_SIZE + pos] = value
+
+    source, three = scratch / (name + "-three-source.mp4"), scratch / (name + "-three.mp4")
+    output = dest / (name + ".mp4")
+    selected = three if spatial else output
+    encode_final(patched, source, suffix)
+    packets = select_gop(source, selected, 3)
+    assert packets[:2] == anchor_packets[:2]
+    if spatial:
+        source = scratch / (name + "-four-source.mp4")
+        suffix += ":pbratio=8:zones=8,8,q=0/10,10,q=31"
+        encode_final(patched + decode(three)[-FRAME_SIZE:], source, suffix)
+        assert select_gop(source, output, 4)[:3] == packets
+    write_references(output, 4 if spatial else 3)
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nico-avc-b-") as tmp:
@@ -310,6 +347,9 @@ def generate(dest):
         generate_nonmidpoint(frames, scratch, dest, "spatial-weighted", 7, ":direct=spatial", (112, 0))
         generate_unweighted_splits(frames, scratch, dest)
         generate_nonmidpoint(frames, scratch, dest, "split-weighted", 7, ":partitions=b8x8", (48, 0), split=True)
+        generate_sub8(frames, scratch, dest, "sub8-explicit-4x4", ((16, 0),))
+        generate_sub8(frames, scratch, dest, "sub8-explicit-8x8", ((48, 0),))
+        generate_sub8(frames, scratch, dest, "sub8-spatial", ((0, 0), (16, 0)), spatial=True)
 
 
 if __name__ == "__main__":
