@@ -276,9 +276,8 @@ fn decode_for_player(rate DemoRate, generation u64, result chan DecodeReady) {
 fn (mut view PlayerView) draw_clip(window &ui.Window, clip DemoClip) {
 	wall_now := i64(time.sys_mono_now())
 	elapsed := view.clock.at(wall_now)
-	if view.clock.running {
-		view.audio.pump(clip, wall_now - view.clock.anchor_ns,
-			clip.duration_ns - view.clock.position_ns, view.volume)
+	if elapsed >= clip.duration_ns {
+		view.audio.finish(u64(wall_now))
 	}
 	now := if elapsed < clip.duration_ns { elapsed } else { clip.duration_ns }
 	// Look up from the start so a backward seek can select earlier frames.

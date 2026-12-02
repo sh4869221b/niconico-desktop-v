@@ -132,25 +132,129 @@ fn test_playback_clock_pauses_resumes_and_seeks_back() {
 	assert clock.at(9000) == 100
 }
 
-fn test_pcm_stereo_queue_starts_at_the_new_position_and_pads_its_own_tail() {
+// Seed a dirty buffer to model buffers reused by the native backend.
+fn fake_audio_pull(mut stream DemoPcmStream, frames int) ([]f32, bool) {
+	mut buffer := []f32{len: frames * 2, init: 123.0}
+	ack := stream.fill(buffer.data, frames, 2)
+	return buffer, ack
+}
+
+fn test_pcm_preroll_preserves_offset_and_clears_reused_buffers() {
 	clip := DemoClip{
-		pcm:         [i16(4096), -8192, 8192, -4096, 16384, -16384, 4096, 16384]
+		pcm:         [i16(4096), -8192, 8192, -4096, 16384, -16384]
 		channels:    2
 		sample_rate: 1000
 		audio_ns:    2_000_000
 	}
-	leading := demo_audio_queue(clip, 0, 4)
-	assert leading.samples(clip, 3, 100) == [f32(0), 0, 0, 0, 0.125, -0.25]
-	mut started := demo_audio_queue(clip, 3_000_000, 4)
-	assert started.first == 1 && started.total == 4
-	assert started.samples(clip, 1, 100) == [f32(0.25), -0.125]
-	assert started.samples(clip, 1, 50) == [f32(0.125), -0.0625]
-	assert started.samples(clip, 1, 0) == [f32(0), 0]
-	assert started.samples(clip, 1, 100) == [f32(0.25), -0.125]
-	started.sent = 2
-	assert started.samples(clip, 2, 100) == [f32(0.125), 0.5, 0, 0]
-	// An earlier seek builds a fresh cursor even after the previous queue was advanced.
-	restarted := demo_audio_queue(clip, 2_000_000, 4)
-	assert restarted.sent == 0
-	assert restarted.samples(clip, 1, 100) == [f32(0.125), -0.25]
+	mut stream := new_demo_pcm_stream(clip, 0, 100)
+	too_early, early_ack := fake_audio_pull(mut stream, 3)
+	assert too_early == []f32{len: 6} && !early_ack
+	assert stream.next_frame == -2
+	stream.activate()
+	mut wrong_format := [f32(123)]
+	assert !stream.fill(wrong_format.data, 1, 1)
+	assert wrong_format == [f32(0)] && stream.next_frame == -2
+	mixed, mixed_ack := fake_audio_pull(mut stream, 3)
+	assert mixed == [f32(0), 0, 0, 0, 0.125, -0.25] && !mixed_ack
+	tail, tail_ack := fake_audio_pull(mut stream, 3)
+	assert tail == [f32(0.25), -0.125, 0.5, -0.5, 0, 0] && !tail_ack
+	assert !stream.can_close(1_000_000_000, 10_000_000)
+	after_eof, eof_ack := fake_audio_pull(mut stream, 1)
+	assert after_eof == [f32(0), 0] && eof_ack
+	stream.acknowledge_eof(20_000_000)
+	assert !stream.can_close(19_999_999, 10_000_000)
+	assert !stream.can_close(29_999_999, 10_000_000)
+	assert stream.can_close(30_000_000, 10_000_000)
+	repeated, repeated_ack := fake_audio_pull(mut stream, 2)
+	assert repeated == []f32{len: 4} && !repeated_ack
+}
+
+fn test_fake_sink_keeps_stereo_sequence_during_render_stalls() {
+	clip := DemoClip{
+		pcm:         []i16{len: 8192 * 2, init: i16((index * 7) % 32000 + 1)}
+		channels:    2
+		sample_rate: 48000
+	}
+	for stall_ms in [30, 45, 69] {
+		mut clock := DemoClock{}
+		clock.move_to(0, true, 100_000_000)
+		mut stream := new_demo_pcm_stream(clip, 0, 75)
+		stream.activate()
+		mut index := 0
+		// Only the device runs during the simulated GUI stall.
+		for presentation_ns(index, 48000) < i64(stall_ms) * 1_000_000 {
+			block, ack := fake_audio_pull(mut stream, 1024)
+			assert !ack
+			for sample, value in block {
+				assert value == f32(clip.pcm[index * 2 + sample]) * (f32(0.75) / 32768.0)
+			}
+			index += 1024
+		}
+		assert stream.next_frame == index
+		assert clock.at(100_000_000 + i64(stall_ms) * 1_000_000) == i64(stall_ms) * 1_000_000
+	}
+}
+
+fn test_pcm_seek_and_gain_generations_have_independent_cursors_and_eof() {
+	clip := DemoClip{
+		pcm:         [i16(4096), -8192, 8192, -4096, 16384, -16384]
+		channels:    2
+		sample_rate: 1000
+	}
+	mut old := new_demo_pcm_stream(clip, 0, 100)
+	old.activate()
+	initial, _ := fake_audio_pull(mut old, 1)
+	assert initial == [f32(0.125), -0.25]
+	mut resumed := new_demo_pcm_stream(clip, 2_000_000, 50)
+	resumed.activate()
+	after_seek, _ := fake_audio_pull(mut resumed, 1)
+	assert after_seek == [f32(0.25), -0.25]
+	assert old.next_frame == 1
+	_, eof_ack := fake_audio_pull(mut resumed, 1)
+	assert eof_ack
+	resumed.acknowledge_eof(10)
+	assert resumed.can_close(20, 10) && !old.can_close(20, 10)
+	// Pausing/muting stops that generation; reopening uses the supplied media position.
+	mut unmuted := new_demo_pcm_stream(clip, 1_000_000, 75)
+	unmuted.activate()
+	reopened, _ := fake_audio_pull(mut unmuted, 1)
+	assert reopened == [f32(0.1875), -0.09375]
+	assert !unmuted.can_close(20, 10)
+}
+
+fn pcm_generation_from_temporary_clip() &DemoPcmStream {
+	return new_demo_pcm_stream(DemoClip{
+		pcm:         [i16(4096), -8192]
+		channels:    2
+		sample_rate: 48000
+	}, 0, 100)
+}
+
+fn test_active_generation_retains_pcm_across_collection() {
+	mut stream := pcm_generation_from_temporary_clip()
+	stream.activate()
+	gc_collect()
+	output, ack := fake_audio_pull(mut stream, 1)
+	assert output == [f32(0.125), -0.25] && !ack
+}
+
+fn test_sokol_callback_overwrites_device_buffer_without_opening_device() {
+	$if demo_audio ? {
+		clip := DemoClip{
+			pcm:         [i16(4096), -8192]
+			channels:    2
+			sample_rate: 1000
+		}
+		stream := new_demo_pcm_stream(clip, 0, 100)
+		mut output := [f32(1), 1, 1, 1]
+		demo_audio_callback(output.data, 2, 2, stream)
+		assert output == [f32(0), 0, 0, 0]
+		stream.activate()
+		demo_audio_callback(output.data, 2, 2, stream)
+		assert output == [f32(0.125), -0.25, 0, 0]
+		assert !stream.can_close(max_u64, 1)
+		demo_audio_callback(output.data, 2, 2, stream)
+		assert output == [f32(0), 0, 0, 0]
+		assert stream.can_close(max_u64, 1)
+	}
 }

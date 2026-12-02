@@ -2,13 +2,13 @@ module main
 
 $if demo_audio ? {
 	import sokol.audio
+	import time
 }
 
 struct DemoAudio {
 mut:
-	queue  DemoQueue
-	buffer int
-	active bool
+	stream   &DemoPcmStream = unsafe { nil }
+	drain_ns u64
 }
 
 fn (mut sink DemoAudio) start(clip DemoClip, position i64, volume int) string {
@@ -16,43 +16,35 @@ fn (mut sink DemoAudio) start(clip DemoClip, position i64, volume int) string {
 		if demo_audio_offset(clip, position) >= clip.pcm.len / clip.channels {
 			return '音声終了'
 		}
+		// The backend may call into the generation before setup returns.
+		sink.stream = new_demo_pcm_stream(clip, position, volume)
 		audio.setup(
-			sample_rate:   clip.sample_rate
-			num_channels:  clip.channels
-			buffer_frames: 1024
-			packet_frames: 128
-			num_packets:   32
+			sample_rate:        clip.sample_rate
+			num_channels:       clip.channels
+			buffer_frames:      1024
+			packet_frames:      128
+			num_packets:        32
+			stream_userdata_cb: demo_audio_callback
+			user_data:          sink.stream
 		)
 		if !audio.is_valid() || audio.sample_rate() != clip.sample_rate
 			|| audio.channels() != clip.channels || audio.buffer_frames() <= 0 {
-			audio.shutdown()
+			sink.stop()
 			return '音声デバイス利用不可'
 		}
-		sink.buffer = audio.buffer_frames()
-		sink.queue = demo_audio_queue(clip, position, sink.buffer)
-		sink.active = true
-		// Prime the FIFO before anchoring the visual playback clock.
-		sink.pump(clip, 0, clip.duration_ns - position, volume)
+		// Allow the backend buffer to drain after it requests the first block past EOF.
+		sink.drain_ns = u64(presentation_ns(2 * i64(audio.buffer_frames()), u32(clip.sample_rate)))
+		// An unvalidated device can request silence, but must not consume media.
+		sink.stream.activate()
 		return 'PCM出力'
 	} $else {
 		return 'PCMのみ'
 	}
 }
 
-fn (mut sink DemoAudio) pump(clip DemoClip, elapsed i64, remaining_ns i64, volume int) {
+fn (mut sink DemoAudio) finish(now u64) {
 	$if demo_audio ? {
-		if !sink.active {
-			return
-		}
-		due := int(elapsed * clip.sample_rate / ns_per_second)
-		want := min_int(sink.queue.total - sink.queue.sent, due + 2 * sink.buffer - sink.queue.sent)
-		count := min_int(want, audio.expect())
-		if count > 0 {
-			samples := sink.queue.samples(clip, count, volume)
-			sink.queue.sent += audio.push(samples.data, count)
-		}
-		tail_ns := 2 * i64(sink.buffer) * ns_per_second / clip.sample_rate
-		if sink.queue.sent == sink.queue.total && elapsed >= remaining_ns + tail_ns {
+		if sink.stream != unsafe { nil } && sink.stream.can_close(now, sink.drain_ns) {
 			sink.stop()
 		}
 	}
@@ -60,10 +52,19 @@ fn (mut sink DemoAudio) pump(clip DemoClip, elapsed i64, remaining_ns i64, volum
 
 fn (mut sink DemoAudio) stop() {
 	$if demo_audio ? {
-		if sink.active {
+		if sink.stream != unsafe { nil } {
+			// Shutdown joins the backend before we release the clip PCM and cursor.
 			audio.shutdown()
-			sink.active = false
-			sink.queue = DemoQueue{}
+			sink.stream = unsafe { nil }
+		}
+	}
+}
+
+$if demo_audio ? {
+	fn demo_audio_callback(buffer &f32, frames int, channels int, user_data voidptr) {
+		mut stream := unsafe { &DemoPcmStream(user_data) }
+		if stream.fill(buffer, frames, channels) {
+			stream.acknowledge_eof(time.sys_mono_now())
 		}
 	}
 }

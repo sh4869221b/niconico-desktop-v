@@ -2,7 +2,7 @@ name: Native player smoke
 
 on:
   push:
-    branches: [feat/v-audio-gap-diagnostics]
+    branches: [feat/v-audio-render-isolation]
 
 permissions:
   contents: read
@@ -53,7 +53,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev
+          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev libasound2-dev
 
       - name: Set up Windows x64 GCC
         if: runner.os == 'Windows'
@@ -129,7 +129,7 @@ jobs:
             Write-Host "Running $test"
             v -cc gcc -path "$modules|@vlib|@vmodules" $test
           }
-          v -cc gcc -d demo_360p -path "$modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
+          v -cc gcc -d demo_audio -d demo_360p -path "$modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
 
       - name: Build and inspect Windows x64 player
         if: runner.os == 'Windows'

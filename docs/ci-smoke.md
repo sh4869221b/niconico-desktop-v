@@ -1,6 +1,6 @@
 # ネイティブプレイヤーの CI スモーク
 
-`feat/v-audio-gap-diagnostics` の push で、GitHub ホストの Ubuntu 24.04 と Windows Server 2022 を使って検証します。各ホストで checkout が実行対象の SHA と一致することを確認します。ワークフローのリポジトリ権限はコンテンツの読み取りです。Windows 実行ファイルはランナーの一時ディレクトリで確認します。
+`feat/v-audio-render-isolation` の push で、GitHub ホストの Ubuntu 24.04 と Windows Server 2022 を使って検証します。各ホストで checkout が実行対象の SHA と一致することを確認します。ワークフローのリポジトリ権限はコンテンツの読み取りです。Windows 実行ファイルはランナーの一時ディレクトリで確認します。
 
 ## ツールチェーン
 
@@ -14,7 +14,7 @@
 
 両ホストで `modules/app`、`modules/niconico`、`modules/media`、`modules/danmaku`、`modules/librarymodel` と、アプリのプレイヤーおよびライブラリ統合の試験を実行します。合成 fMP4 HLS の復号、フレーム選択、シーク、ステレオ PCM、コメント追従とユーザー NG、ライブラリの保存・復元も対象です。Windows では共有違反時に保存済みデータを保持する試験も実行します。試験は固定の合成データで実行します。
 
-両ホストで、既定 GC のまま `-d demo_360p` のプレイヤーテストも実行します。合成素材のフレーム数、時刻、RGBA の参照値、44.1 / 48 kHz のステレオ PCM を確認します。Windows は通常版と 360p 合成検証版の両方をリンクし、x64 PE ヘッダーを検査します。実機での起動、画面描画、入力操作、WASAPI の可聴出力は別途確認が必要です。 [360p の素材と再現手順](media/player-360p.md)
+両ホストで、既定 GC のまま `-d demo_audio -d demo_360p` のプレイヤーテストも実行します。合成素材の時刻と RGBA・PCM の参照値に加え、音声デバイスを開かずコールバックの書き込み範囲と EOF を確認します。Windows は通常版と 360p 合成検証版の両方をリンクし、x64 PE ヘッダーを検査します。実機での起動、画面描画、入力操作、WASAPI の可聴出力は別途確認が必要です。 [360p の素材と再現手順](media/player-360p.md)
 
 下記は、固定バージョンの V を PATH に置き、`VMODULES/ui` に固定リビジョンの UI を取得した Linux 上での再現手順です。
 
@@ -23,5 +23,5 @@ v -cc gcc test modules/app modules/niconico modules/media modules/danmaku
 for test in modules/librarymodel/{model,store}_test.v cmd/niconico-desktop-v/{library_view,player}_test.v; do
   v -cc gcc -path "$PWD/modules|@vlib|@vmodules" "$test" || exit
 done
-v -cc gcc -d demo_360p -path "$PWD/modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
+v -cc gcc -d demo_audio -d demo_360p -path "$PWD/modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
 ```
