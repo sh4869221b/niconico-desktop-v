@@ -80,7 +80,7 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 }
 
 // 7.3.4, 7.3.4.1 and 7.3.4.3. POC type 2 has no extra POC fields.
-fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) ! {
+fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !int {
 	first_mb := r.ue()!
 	slice_type := r.ue()!
 	if first_mb != 0 || slice_type !in [u32(0), 5] || r.ue()! != pps.id {
@@ -98,11 +98,12 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) ! {
 	if r.read(1)! != 0 {
 		return error('AVC adaptive reference marking is unsupported')
 	}
-	avc_slice_qp(mut r, pps)!
+	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
 	if deblock.enabled {
 		return error('AVC inter deblocking is unsupported; disable it on P slices')
 	}
+	return qp
 }
 
 struct AvcMotion {
@@ -154,10 +155,6 @@ fn avc_motion_explicit(mut r Bits, predictor AvcMotion) !AvcMotion {
 	dy := r.se()!
 	if dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767 {
 		return error('AVC motion vector difference is outside the supported range')
-	}
-	// CAVLC Table 9-4(a): Inter codeNum 0 means no coded residual.
-	if r.ue()! != 0 {
-		return error('AVC P residual coefficients are unsupported')
 	}
 	return AvcMotion{
 		x: predictor.x + dx
@@ -212,7 +209,7 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 	mut r := Bits{
 		data: nal_rbsp(nal, 1)!
 	}
-	avc_p_header(mut r, sps, pps, reference.next_frame)!
+	mut qp := avc_p_header(mut r, sps, pps, reference.next_frame)!
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
 	previous := reference.frame
@@ -220,9 +217,9 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		|| previous.cb.len != width * height / 4 || previous.cr.len != width * height / 4 {
 		return error('invalid stored AVC reference plane geometry')
 	}
-	mut y := []u8{len: width * height}
-	mut cb := []u8{len: width * height / 4}
-	mut cr := []u8{len: width * height / 4}
+	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
+	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
+	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
 	blocks := sps.mb_width * sps.mb_height
 	mut vectors := []AvcMotion{len: blocks}
 	mut pos := 0
@@ -233,7 +230,8 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		}
 		for _ in 0 .. int(skip) {
 			motion := avc_motion_predict(vectors, pos, sps.mb_width, true)
-			avc_predict_block(previous, pos, motion, sps.motion, mut y, mut cb, mut cr)!
+			avc_predict_block(previous, pos, motion, sps.motion, mut y.pixels, mut cb.pixels, mut
+				cr.pixels)!
 			vectors[pos] = motion
 			pos++
 		}
@@ -245,7 +243,10 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		}
 		predictor := avc_motion_predict(vectors, pos, sps.mb_width, false)
 		motion := avc_motion_explicit(mut r, predictor)!
-		avc_predict_block(previous, pos, motion, sps.motion, mut y, mut cb, mut cr)!
+		avc_predict_block(previous, pos, motion, sps.motion, mut y.pixels, mut cb.pixels, mut
+			cr.pixels)!
+		qp = avc_inter_residual(mut r, pos % sps.mb_width, pos / sps.mb_width, qp, pps.chroma_qp_offset, mut
+			y, mut cb, mut cr)!
 		vectors[pos] = motion
 		pos++
 	}
@@ -253,9 +254,9 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 	return VideoFrame{
 		width:     width
 		height:    height
-		y:         y
-		cb:        cb
-		cr:        cr
+		y:         y.pixels
+		cb:        cb.pixels
+		cr:        cr.pixels
 		pts:       sample.pts
 		timescale: sample.timescale
 	}

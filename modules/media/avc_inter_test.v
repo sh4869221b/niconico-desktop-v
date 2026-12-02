@@ -173,8 +173,12 @@ fn test_avc_inter_rejects_formats_outside_the_subset() ! {
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '0001110'),
 		'AVC P skip run exceeds picture') // 13 skips in a 12-MB picture.
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '1010'), 'only AVC P_Skip and P_L0_16x16 macroblocks are supported')
+	// Exp-Golomb codeNum 48 is beyond the Inter coded-pattern table.
+	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '1111' + '00000110001'),
+		'invalid AVC P coded block pattern')
+	// Announcing residual is insufficient if the residual bits are absent.
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '1111010'),
-		'AVC P residual coefficients are unsupported')
+		'truncated or invalid codec bit field')
 	dy := '0'.repeat(9) + '1' + '0'.repeat(9) // +256 quarter-luma units at Level 1.
 	expect_inter_error(mut decoder, inter_sample(template, 0x41, header + '111' + dy + '1'),
 		'AVC motion vector exceeds level or VUI limits')
@@ -328,5 +332,146 @@ fn test_avc_inter_negative_motion_phases() {
 		next, fraction := avc_motion_phase(-scale - 1, scale)
 		assert next == -2
 		assert fraction == scale - 1
+	}
+}
+
+fn residual_fixture_dir() string {
+	configured := os.getenv('NICO_AVC_RESIDUAL_TESTDATA')
+	return if configured == '' {
+		os.join_path(os.dir(@FILE), 'testdata', 'avc_inter_residual')
+	} else {
+		configured
+	}
+}
+
+fn count_inter_changes(a []u8, b []u8) int {
+	mut count := 0
+	for i, value in a {
+		if value != b[i] {
+			count++
+		}
+	}
+	return count
+}
+
+fn test_avc_inter_matches_encoded_residual_and_zero_residual_control() ! {
+	dir := residual_fixture_dir()
+	track, samples := inter_fixture_samples(os.join_path(dir, 'residual.mp4'), 3, 1)!
+	expected := os.read_bytes(os.join_path(dir, 'residual.yuv'))!
+	mut decoder := new_avc_decoder(track)!
+	first := decoder.decode(samples[0])!
+	// Every reference plane is spatially constant. Predictor-only sampling
+	// gives the same value for any MV, so four skips give the exact control.
+	mut control_decoder := new_avc_decoder(track)!
+	control_decoder.decode(samples[0])!
+	control := control_decoder.decode(inter_sample(samples[1], 0x41, '11100010001010' + '00101'))!
+	assert control.y == []u8{len: 1024, init: 96}
+	assert control.cb == []u8{len: 256, init: 128}
+	assert control.cr == []u8{len: 256, init: 160}
+
+	// Keep the declared NAL size consistent to reach the slice/residual parser.
+	candidate := samples[1]
+	for size in 5 .. candidate.data.len {
+		mut truncated := candidate.data[..size].clone()
+		binary.big_endian_put_u32(mut truncated, u32(size - 4))
+		if _ := decoder.decode(Sample{ ...candidate, data: truncated }) {
+			assert false, 'accepted a proper prefix of a residual picture'
+		}
+	}
+	mut extra := candidate.data.clone()
+	extra << u8(0x80)
+	binary.big_endian_put_u32(mut extra, u32(extra.len - 4))
+	expect_inter_error(mut decoder, Sample{ ...candidate, data: extra }, 'extra data after AVC RBSP')
+
+	second := decoder.decode(candidate)!
+	third := decoder.decode(samples[2])!
+	assert count_inter_changes(second.y, control.y) == 121
+	assert count_inter_changes(second.cb, control.cb) == 28
+	assert count_inter_changes(second.cr, control.cr) == 28
+	assert inter_pixels(third) == inter_pixels(second)
+	mut actual := inter_pixels(first)
+	actual << inter_pixels(second)
+	actual << inter_pixels(third)
+	assert actual == expected
+	assert second.pts == samples[1].pts
+	assert third.pts == samples[2].pts
+}
+
+fn test_avc_inter_rejects_invalid_residual_metadata() ! {
+	track, samples, _ := inter_fixture()!
+	mut decoder := new_avc_decoder(track)!
+	decoder.decode(samples[0])!
+	header := '11100010001010' + '1111' // Frame 1, explicit macroblock, zero MVDs.
+	expect_inter_error(mut decoder, inter_sample(samples[1], 0x41, header + '011' + '00000110100'),
+		'invalid AVC macroblock QP delta') // +26.
+	expect_inter_error(mut decoder, inter_sample(samples[1], 0x41, header + '011' + '1' + '1111'),
+		'AVC P coded luma group has no nonzero coefficients')
+	expect_inter_error(mut decoder, inter_sample(samples[1], 0x41, header + '010' + '1' + '0101'),
+		'AVC P coded chroma DC has no nonzero coefficients')
+	expect_inter_error(mut decoder, inter_sample(samples[1], 0x41, header + '00111' + '1' + '0101' +
+		'11111111'), 'AVC P coded chroma AC has no nonzero coefficients')
+	decoder.decode(samples[1])!
+}
+
+fn test_avc_inter_residual_clips_predicted_pixels() ! {
+	// QP 36 maps a single luma DC level of +1/-1 to a residual of +10/-10.
+	// One coded group: first block has the level, the other three have zero.
+	for sign_byte in [u8(0b01011110), 0b01111110] {
+		positive := sign_byte == 0b01011110
+		initial := if positive { u8(250) } else { u8(5) }
+		clipped := if positive { u8(255) } else { u8(0) }
+		mut plane := avc_plane(1, 1, 16)
+		plane.pixels = []u8{len: 256, init: initial}
+		mut r := Bits{
+			data: [sign_byte]
+		}
+		assert plane.add_inter_residual(mut r, 0, 0, 1, [16]int{}, 36)! == 1
+		assert r.pos == 7
+		assert plane.counts[0] == 1
+		assert plane.counts[1] == 0
+		for y in 0 .. 16 {
+			for x in 0 .. 16 {
+				assert plane.pixels[y * 16 + x] == if x < 4 && y < 4 {
+					clipped
+				} else {
+					initial
+				}
+			}
+		}
+	}
+}
+
+fn test_avc_inter_qp_deltas_wrap_and_update_reference() ! {
+	dir := residual_fixture_dir()
+	track, samples := inter_fixture_samples(os.join_path(dir, 'qp.mp4'), 3, 1)!
+	expected := os.read_bytes(os.join_path(dir, 'qp.yuv'))!
+	baseline := os.read_bytes(os.join_path(dir, 'residual.yuv'))!
+	mut decoder := new_avc_decoder(track)!
+	// The authored QP deltas are +25, +12 and -26. With slice QP 22,
+	// the explicit macroblocks use 47, 7 and 33.
+	first := decoder.decode(samples[0])!
+	second := decoder.decode(samples[1])!
+	third := decoder.decode(samples[2])!
+	mut actual := inter_pixels(first)
+	size := actual.len
+	assert inter_pixels(second) != baseline[size..2 * size]
+	assert inter_pixels(third) == inter_pixels(second)
+	actual << inter_pixels(second)
+	actual << inter_pixels(third)
+	assert actual == expected
+}
+
+fn test_avc_inter_residual_crosses_macroblock_rows() ! {
+	dir := residual_fixture_dir()
+	track, samples := inter_fixture_samples(os.join_path(dir, 'texture.mp4'), 3, 1)!
+	expected := os.read_bytes(os.join_path(dir, 'texture.yuv'))!
+	mut decoder := new_avc_decoder(track)!
+	frame_size := 64 * 32 * 3 / 2
+	assert expected.len == 3 * frame_size
+	for i, sample in samples {
+		frame := decoder.decode(sample)!
+		assert frame.width == 64
+		assert frame.height == 32
+		assert inter_pixels(frame) == expected[i * frame_size..(i + 1) * frame_size]
 	}
 }
