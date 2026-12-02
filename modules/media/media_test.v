@@ -176,6 +176,28 @@ fn fixture_fragment(video_offset_delta int, audio_offset_delta int, size_delta i
 	return result
 }
 
+fn samples_from_temporary_fragment(init InitSegment) ![]Sample {
+	fragment := fixture_fragment(0, 0, 0, 1)
+	return demux_fragment(init, fragment)
+}
+
+fn test_mp4_samples_keep_payloads_after_fragment_goes_out_of_scope() ! {
+	init := parse_init(fixture_init())!
+	mut retained := [][]Sample{cap: 64}
+	for _ in 0 .. 64 {
+		retained << samples_from_temporary_fragment(init)!
+	}
+	gc_collect()
+	video := fixture_avc_sample()
+	audio := fixture_aac_sample()
+	for samples in retained {
+		assert samples.len == 3
+		assert samples[0].data == video
+		assert samples[1].data == audio
+		assert samples[2].data == audio
+	}
+}
+
 fn test_synthetic_hls_fmp4_to_yuv_and_pcm() ! {
 	master := parse_playlist(master_fixture)!
 	assert master.kind == .master

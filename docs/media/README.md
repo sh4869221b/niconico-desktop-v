@@ -12,7 +12,7 @@
 | `new_avc_decoder`、`AvcDecoder.decode` | 直前の参照画像を1枚保持。限定 Baseline I/P と、縦横それぞれ1〜3マクロブロックの High CABAC I16/P を扱う。High は I16 の輝度 DC・AC、I/P の色差 DC・AC と、単一マクロブロックの I_PCM に対応。 [Baseline の範囲](h264-inter.md)・[High CABAC の範囲](h264-cabac.md) |
 | `decode_aac` | AAC-LC モノラル、1024 サンプルのロングウィンドウ、単一チャネル要素、スペクトル帯域ゼロ。受理したフレームの逆変換と重畳はすべてゼロになり、無音 PCM を出力する。 |
 
-DTS は `tfdt` から各サンプルの duration を積算し、PTS は DTS に composition offset を加算します。オフセットは `trun` v0 では符号なし、v1 では符号付きです。値はトラック固有の整数 tick と timescale で返します。呼び出し側は再生時計へ変換し、discontinuity で状態を切り替えます。サンプルのデータは入力フラグメントを参照するため、利用中の入力とサンプルを読み取り専用として扱います。
+DTS は `tfdt` から各サンプルの duration を積算し、PTS は DTS に composition offset を加算します。オフセットは `trun` v0 では符号なし、v1 では符号付きです。値はトラック固有の整数 tick と timescale で返します。呼び出し側は再生時計へ変換し、discontinuity で状態を切り替えます。全ランの検証後に各サンプルのデータをコピーするため、返されたサンプルは入力フラグメントの寿命に依存しません。[サンプル保持と GC の検証](baseline-gc.md)
 
 取得側が URI の解決、スキーム・オリジンの確認、認可済みのリクエスト、帯域選択、再試行を担当します。このモジュールはファイルやネットワークを開きません。HLS の `METHOD=NONE` 以外のキー指定とセッションキー、対応範囲外の MP4 保護情報や外部データ参照を拒否します。バイト範囲、LL-HLS のパーツ・差分、MP4 の edit list、TS、汎用 MP4、AVC と AAC は上表のビットストリームを受理します。
 
