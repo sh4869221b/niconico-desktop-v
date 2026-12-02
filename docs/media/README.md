@@ -15,7 +15,9 @@ DTS は `tfdt` から各サンプルの duration を積算し、PTS は DTS に 
 
 連続音声はトラックごとに `new_aac_decoder(track)` でデコーダーを作り、`AacDecoder.decode(sample)` に復号順で渡します。各呼び出しで `channels * 1024` 個の符号付き 16 ビット PCM と入力の PTS・timescale を返します。ステレオの `pcm` は L、R の順に交互に並びます。左右それぞれが前の窓形状と窓付き IMDCT の末尾を保持するため、スペクトル帯域ゼロのフレームにも直前の音が残ることがあります。破損・対応外のフレームを拒否した場合は両チャネルの状態を保持します。シークや discontinuity には `reset()`、トラック設定の切り替えには新しいデコーダーを使います。`decode_aac(track, sample)` は初期重畳ゼロでの単一フレーム復号です。
 
-44.1 / 48 kHz では長窓 49 帯域、短窓 14 帯域、短窓のグルーピング、`ZERO_HCB`、スケールファクタ差分、HCB11 のエスケープ値を扱います。共通窓の CPE は `ms_mask_present` の 0（L/R）、1（グループ・帯域別）、2（全帯域 M/S）を受理し、指定された帯域に逆量子化後の `L=M+S`、`R=M−S` を適用します。予約値 3 は拒否します。通常の構成に加え、SBR の不使用を明示する同期拡張を受理します。`EXT_FILL` 型のフィル要素は長さと範囲を検査して読み飛ばします。他の周波数ではモノラルの `ONLY_LONG_SEQUENCE` かつ `max_sfb=0` の入力を受理します。
+44.1 / 48 kHz では長窓 49 帯域、短窓 14 帯域、短窓のグルーピング、`ZERO_HCB`、スケールファクタ差分、HCB11 のエスケープ値を扱います。共通窓の CPE は `ms_mask_present` の 0（L/R）、1（グループ・帯域別）、2（全帯域 M/S）を受理し、指定された帯域に逆量子化後の `L=M+S`、`R=M−S` を適用します。予約値 3 は拒否します。通常の構成に加え、SBR の不使用を明示する同期拡張を受理します。他の周波数ではモノラルの `ONLY_LONG_SEQUENCE` かつ `max_sfb=0` の入力を受理します。
+
+フィル要素は `EXT_FILL`（タイプ 0）と 2009 年版の予約タイプ 5 を受理します。各 FIL の宣言長が AU 内に収まることを確認し、タイプの 4 ビットを含む宣言長まで進みます。規格の `extension_payload()` の既定分岐は、予約タイプの残りを破棄して当該 FIL の残りバイト数を返します。次の構文要素は宣言された境界から読み、独立した FIL に現れる SBR、SBR CRC、DRC などは拒否します。この実装で読み飛ばすタイプは 0 と 5 に限定しています。 [ISO/IEC 14496-3:2009、Subpart 4、Tables 4.12・4.57・4.121、§4.5.2.9](https://www.iso.org/standard/53943.html)・[FFmpeg 7.1 の既定分岐](https://www.ffmpeg.org/doxygen/7.1/libavcodec_2aac_2aacdec_8c_source.html#l01962)
 
 TNS は L/R スペクトルに復元した後、IMDCT の前に各チャネルへ適用します。長窓・開始窓・停止窓は最大 12 次、短窓は最大 7 次です。帯域上限は 44.1 kHz の長窓系で 42、48 kHz で 40、短窓では両周波数とも 14 で、さらに符号化された `max_sfb` に制限します。走査方向、3 / 4 ビット係数と圧縮を扱い、フィルタ履歴は実窓・フィルタ単位です。上限を超える次数や途中で切れた係数列は、左右の重畳状態を更新する前にエラーを返します。
 
@@ -25,7 +27,7 @@ PNS は符号表 13 を音声チャネルごとに処理します。最初のエ
 
 `channelConfiguration=0` では AudioSpecificConfig の PCE を読み、44.1 / 48 kHz の AAC-LC で前方 SCE 1 個（モノラル）または前方 CPE 1 個（ステレオ）を受理します。PCE の周波数とプロファイルを照合し、各 AU の音声要素は宣言された種類とタグに限ります。AU の先頭には、設定と一致する PCE を 1 個置けます。PCE のコメントと宣言済みの DSE の付随データは長さを確認して読み飛ばします。PCE 内で同じ付随データタグを複数回宣言する構成は拒否します。既定チャネル構成 1 / 2 では、最初の正常な AU で音声タグを確定し、後続 AU で照合します。`reset()` でこのタグを初期化します。AU 終端のパディングはゼロに限ります。 [ISO/IEC 14496-3:2009、Subpart 4、Tables 4.2・4.3・4.83、§4.5.2.1](https://www.iso.org/standard/53943.html)
 
-複数プログラム、複数音声要素、マルチチャネル、ミックスダウン、PCE コメント内の高さ配置拡張の解釈、強度ステレオ、gain control、SBR、`EXT_FILL` 以外のフィル拡張、960 サンプル構成は対象外です。Niconico の実 AAC の再生と AAC-LC 規格全体への適合性は未検証です。
+複数プログラム、複数音声要素、マルチチャネル、ミックスダウン、PCE コメント内の高さ配置拡張の解釈、強度ステレオ、gain control、SBR、タイプ 0 と 5 以外のフィル拡張、960 サンプル構成は対象外です。Niconico の実 AAC の再生と AAC-LC 規格全体への適合性は未検証です。
 
 取得側が URI の解決、スキーム・オリジンの確認、認可済みのリクエスト、帯域選択、再試行を担当します。このモジュールはファイルやネットワークを開きません。HLS の `METHOD=NONE` 以外のキー指定とセッションキー、対応範囲外の MP4 保護情報や外部データ参照を拒否します。バイト範囲、LL-HLS のパーツ・差分、MP4 の edit list、TS、汎用 MP4、汎用の AVC/AAC ビットストリームは今回の対象外です。
 
@@ -149,22 +151,37 @@ FFmpeg 7.1.5 の LC エンコーダで `-aac_pce 1 -aac_pns 0 -aac_tns 0 -aac_is
 | 48 kHz モノラル | 3 | 3,072 | 1 | 0.02552 |
 | 44.1 kHz ステレオ | 3 | 3,072 | L 0、R 1 | L 0.00000、R 0.06250 |
 
+### フィル拡張の合成試験
+
+1 バイト、拡張長の最小値 14 バイトと最大値 269 バイト、非バイト境界、連続する FIL を検査します。タイプ 5 を含む合成 AU の PCM と PNS 状態は、音声要素だけの対照系列と一致します。宣言長の欠損、音声なし、終端後の余剰データと、別の FIL の SBR／SBR CRC 等を拒否した後も、対照と同じ PCM を出力します。
+
 ### FFmpeg FATE の外部診断
 
 FFmpeg の公式手順が案内するローカル回帰試験の用途で、公開 HTTPS コーパスの下記 4 ファイルを作業環境内だけで確認しました。個別素材の再配布条件は確認できておらず、リポジトリに素材は含めていません。 [FATE の利用手順](https://ffmpeg.org/fate.html)・[AAC コーパス](https://fate-suite.ffmpeg.org/aac/)・[対応 PCM を指定する FATE 定義](https://github.com/FFmpeg/FFmpeg/blob/n7.1.5/tests/fate/aac.mak#L1-L7)
 
 | 入力と参照 | 入力の SHA-256 | 参照 PCM の SHA-256 | 診断 |
 | --- | --- | --- | --- |
-| `al04_44.mp4` / `al04_44.s16` | `e98388671459a44e499e3ddbfb93ffb9bc027bb4a434dbba9ee9a918600dfebf` | `1c4a9035d5863e0be61aea7fdb3171d2820274e21aac37225cb5dfc5555f3758` | AAC-LC、44.1 kHz モノラル、355 AU、1024 サンプル構成。AU 0 の長窓開始系列で `ZERO_HCB` のビン 5 と 6、振幅各 1 の pulse を処理。後続の 179 バイトのフィル要素で `extension_type=5` を拒否。 |
+| `al04_44.mp4` / `al04_44.s16` | `e98388671459a44e499e3ddbfb93ffb9bc027bb4a434dbba9ee9a918600dfebf` | `1c4a9035d5863e0be61aea7fdb3171d2820274e21aac37225cb5dfc5555f3758` | AAC-LC、44.1 kHz モノラル、1024 サンプル構成。全 355 AU、PCM 363,520 サンプルを復号。 |
 | `al04sf_48.mp4` / `al04sf_48.s16` | `7dc63a8bbf3818af6e771ff359220ab9e0fe63fb0fad8550f55ccadb2df1a40b` | `0c52376b0ae7b9078dc6fb21fdffef9ef703ce098ded4e26dd7bef0a53f8db65` | AAC-LC、48 kHz モノラル、386 AU。設定の `frameLengthFlag=1`（960 サンプル）で拒否。 |
 
-両 MP4 は非断片化コンテナなので、直接入力では初期化時に `mdat` で拒否されます。コーデック診断では FFmpeg のストリームコピーで fMP4 に詰め替え、AudioSpecificConfig と全 AU の SHA-256 が元と一致することを確認しました。表の箇所で純 V の復号が停止したため、両標本とも出力 PCM は 0 サンプルで、参照 PCM との差は計測できません。
+両 MP4 は非断片化コンテナなので、直接入力では初期化時に `mdat` で拒否されます。コーデック診断では FFmpeg のストリームコピーで fMP4 に詰め替え、AudioSpecificConfig と全 AU の SHA-256 が元と一致することを確認しました。`al04sf_48` の純 V PCM 比較は 960 サンプル構成の拒否により未実施です。
+
+Astra は `al04_44` の先頭 AU を独立に解析しました。AU 先頭を 0 とするビット位置で、`ID_FIL` は 101、拡張タイプ 5 は 116 です。4 ビット長 15 と拡張長 165 は 179 バイトを表し、`ID_END` は位置 `116 + 179 × 8 = 1548` にあります。FFmpeg 7.1.5 の `-debug startcode` でも最初の拡張をタイプ 5・長さ 179 バイトと確認しました。既定分岐は FIL の残りを消費するため、FIL 内のビット列から別の拡張要素を探す必要はありません。 [FFmpeg 7.1 の拡張読み取り](https://www.ffmpeg.org/doxygen/7.1/libavcodec_2aac_2aacdec_8c_source.html#l01903)
 
 ```sh
 ffmpeg -i al04_44.mp4 -map 0:a:0 -c:a copy -movflags +empty_moov+default_base_moof -use_editlist 0 al04_44.frag.mp4
+ffmpeg -loglevel debug -debug startcode -xerror -err_detect explode -i al04_44.mp4 -map 0:a:0 -c:a pcm_s16le -f s16le al04_44.ffmpeg.s16
 ```
 
-fMP4 の初期化セグメントを `parse_init`、最初の `moof` 以降を `demux_fragment` に渡し、先頭 AU を `AacDecoder.decode` で復号すると `unsupported AAC fill extension type 5` を返します。タイプ 5 は 2009 年版の拡張種別表では予約値です。 [ISO/IEC 14496-3:2009、Subpart 4、Table 4.121](https://www.iso.org/standard/53943.html)
+純 V は、fMP4 の初期化セグメントを `parse_init`、最初の `moof` 以降を `demux_fragment` に渡し、`AacDecoder.decode` の各出力を順に s16le で連結しました。全 363,520 サンプルを位置・利得補正なしで照合しました。RMS 誤差は各サンプルの差の二乗平均平方根です。
+
+| 比較 | 最大絶対誤差 LSB | RMS 誤差 LSB | 差が 1 LSB | 差が 2 LSB |
+| --- | ---: | ---: | ---: | ---: |
+| 純 V と FATE 参照 PCM | 2 | 0.57419618 | 119,841 | 3 |
+| 純 V と FFmpeg 7.1.5 | 1 | 0.01100176 | 44 | 0 |
+| FFmpeg 7.1.5 と FATE 参照 PCM | 2 | 0.57419618 | 119,841 | 3 |
+
+純 V 出力の SHA-256 は `ee2f8a32f02643e850edb237a0759904d331d802fe57c3de6e1485becf83967e`、FFmpeg 7.1.5 出力は `f304dc8dcf4cad258446e21d01286a84707085bea8e3fd338c66680bbe39806e` です。この比較の対象は `al04_44` の AAC-LC モノラル経路です。
 
 Linux 上で `x86_64-w64-mingw32-gcc` が PATH にある状態なら、Windows x64 向け標準テストをクロスビルドできます。Windows 上での実行と音声出力は未検証です。
 

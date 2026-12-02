@@ -1841,3 +1841,74 @@ fn test_aac_pulse_pcm_matches_ffmpeg() ! {
 		}
 	}
 }
+
+fn aac_test_fill_audio() string {
+	// One spectral band and one PNS band in a long sine window.
+	return '0000000' + '10110100' + '0000' + '000010' + '0' + '011100001' + '110100001' + '0' +
+		'100000000' + '000' + '10000'
+}
+
+fn test_aac_reserved_fill_preserves_pcm_and_resumes_at_the_next_element() ! {
+	track := aac_test_track(4, 1)
+	audio := aac_test_fill_audio()
+	// The low nibble looks like SBR. It is opaque data within the type 5 FIL.
+	single := '1100001' + '01011101'
+	// Count 15 with escape 0 encodes 14 payload bytes.
+	escaped_minimum := '1101111' + '00000000' + '01011110' + '11110101'.repeat(13)
+	// Escape 255 permits 269 bytes, starting at an unaligned bit position.
+	escaped_maximum := '1101111' + '11111111' + '01011101' + '11001110'.repeat(268)
+	ordinary_fill := '1100001' + '00001101'
+	mut tested := new_aac_decoder(track)!
+	mut control := new_aac_decoder(track)!
+	for index, bits in [single + audio, audio + escaped_minimum,
+		audio + escaped_maximum + ordinary_fill + single, '1100000' + single + audio + ordinary_fill] {
+		actual := tested.decode(aac_test_sample(track, aac_test_bits(bits + '111'), index))!
+		expected := control.decode(aac_test_sample(track, aac_test_bits(audio + '111'),
+			index))!
+		assert actual.pcm == expected.pcm && actual.pcm.any(it != 0)
+		assert actual.pts == expected.pts && actual.timescale == expected.timescale
+		assert tested.pns_rng.state == control.pns_rng.state
+	}
+}
+
+fn test_aac_reserved_fill_rejects_bad_lengths_end_and_separate_extensions() ! {
+	track := aac_test_track(4, 1)
+	audio := aac_test_fill_audio()
+	valid := aac_test_bits(audio + '111')
+	single := '1100001' + '01011101'
+	mut tested := new_aac_decoder(track)!
+	mut control := new_aac_decoder(track)!
+	assert tested.decode(aac_test_sample(track, valid, 0))!.pcm == control.decode(aac_test_sample(track,
+		valid, 0))!.pcm
+	for reason, bits in {
+		'truncated AAC fill payload':           audio + '1100010' + '01011101' + '111'
+		'truncated or invalid codec bit field': audio + '1101111'
+		'missing AAC audio element':            single + single + '111'
+		'extra data after AAC end element':     audio + single + '111' + '00000000'
+	} {
+		if _ := tested.decode(aac_test_sample(track, aac_test_bits(bits), 1)) {
+			assert false, 'accepted invalid AAC fill for ${reason}'
+		} else {
+			assert err.msg() == reason
+		}
+	}
+	// A real second FIL must be parsed. Its type cannot be hidden by type 5.
+	for value, ext in {
+		11: '1011'
+		12: '1100'
+		13: '1101'
+		14: '1110'
+		15: '1111'
+	} {
+		second_fill := '1100001' + ext + '0000'
+		data := aac_test_bits(audio + single + second_fill + '111')
+		if _ := tested.decode(aac_test_sample(track, data, 1)) {
+			assert false, 'accepted separate AAC fill of type ${value}'
+		} else {
+			assert err.msg() == 'unsupported AAC fill extension type ${value}'
+		}
+	}
+	assert tested.pns_rng.state == control.pns_rng.state
+	assert tested.decode(aac_test_sample(track, valid, 1))!.pcm == control.decode(aac_test_sample(track,
+		valid, 1))!.pcm
+}

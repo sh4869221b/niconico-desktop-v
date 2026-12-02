@@ -250,15 +250,17 @@ fn aac_next_element(mut r Bits) !u32 {
 		if bytes == 0 {
 			continue
 		}
-		extension := r.read(4)!
-		if extension != 0 { // EXT_FILL, including FFmpeg's encoder identification
-			return error('unsupported AAC fill extension type ${extension}')
-		}
-		remaining := bytes * 8 - 4
-		if remaining > r.data.len * 8 - r.pos {
+		payload_bits := bytes * 8
+		if payload_bits > r.data.len * 8 - r.pos {
 			return error('truncated AAC fill payload')
 		}
-		r.pos += remaining
+		extension := r.read(4)!
+		// EXT_FILL and reserved type 5 consume the rest of this FIL.
+		// Recognized audio extensions such as SBR require their own decoder.
+		if extension != 0 && extension != 5 {
+			return error('unsupported AAC fill extension type ${extension}')
+		}
+		r.pos += payload_bits - 4
 	}
 	return error('missing AAC element')
 }
