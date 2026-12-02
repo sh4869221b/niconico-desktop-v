@@ -70,6 +70,8 @@ v -cc gcc -d demo_audio -d demo_multiref -path "$PWD/modules|@vlib|@vmodules" \
 
 映像とAACはともにPTS 0から始まります。音声は44.1 kHzで142,144、48 kHzで154,624サンプルを各チャネルに持ちます。復号済みRGBAを保持する合成プレイヤーでは、シークで表示画像を選び直して音声を指定時刻から再開します。テストは別途、各IDRでデコーダーが参照を初期化することと、各GOP内で参照が4枚に達して古い順に退役することを検証します。
 
+Linux の仮想ディスプレイとペース制御した ALSA FIFO では、各レートを1回ずつ通し再生しました。全96画像を順に表示し、デコード済みPCMとFIFO出力の照合で途中の無音挿入や欠落はありませんでした。FFmpeg の独立AAC参照との差は最大1 LSBでした。48 kHz で一時停止して前後にシークし、0始まりの画像番号69と2および再開から5,120ステレオフレームをそれぞれ照合しました。3.2秒の実測は再生開始前に画像を展開するこの合成モードの結果です。
+
 ```sh
 reference=$(mktemp -d)
 python3 -B cmd/niconico-desktop-v/fixtures/generate_fourref.py "$reference/mux" \
