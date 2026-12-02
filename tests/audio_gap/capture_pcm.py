@@ -107,7 +107,9 @@ def analyze(rate, mode, folder):
     assert sum(got for *_,got in pushes) * FRAME == len(submitted)
     assert len(writes)*PERIOD*FRAME == len(backend)
     assert len(submitted) // FRAME == (20480 if rate == 48000 else 19456)
-    leading, trailing, inserted, missing = compare_blocks(submitted, backend, PERIOD * FRAME)
+    leading, trailing, inserted, before_missing, missing = compare_blocks(
+        submitted, backend, PERIOD * FRAME,
+    )
     gaps = []
     epoch = next(row[0] - row[2] for row in pushes if row[2] > 0)
     for block_index, consumed in inserted:
@@ -120,12 +122,13 @@ def analyze(rate, mode, folder):
                      max(0, accepted_possible - consumed * PERIOD)))
     intervals = [(b[0]-a[0])/1e6 for a,b in zip(writes,writes[1:])]
     print(f'{mode:10} {rate} {folder.name}: lead={leading * PERIOD} gap={len(gaps) * PERIOD} '
-          f'tail={trailing * PERIOD} missing={missing * PERIOD}; '
+          f'tail={trailing * PERIOD} silence-before-missing={before_missing * PERIOD} '
+          f'missing={missing * PERIOD}; '
           f'call interval min/median={min(intervals):.3f}/{statistics.median(intervals):.3f} ms; '
           f'gaps={gaps}', flush=True)
 
 def compare_blocks(submitted, observed, size):
-    """Return leading, trailing, interior (output, source), and missing block counts/positions."""
+    """Classify added silence, including zeros before an undelivered suffix."""
     if size <= 0 or not submitted or len(submitted) % size or len(observed) % size:
         raise ValueError('PCM must contain complete buffers')
     source = [submitted[i:i + size] for i in range(0, len(submitted), size)]
@@ -134,9 +137,12 @@ def compare_blocks(submitted, observed, size):
         raise ValueError('The fixture cannot distinguish added silence from a silent source buffer')
     position = leading = trailing = 0
     interior = []
+    pending = []
     for offset in range(0, len(observed), size):
         buffer = observed[offset:offset + size]
         if position < len(source) and buffer == source[position]:
+            interior.extend(pending)
+            pending.clear()
             position += 1
         elif buffer != blank:
             raise ValueError(f'PCM differs at output buffer {offset // size}')
@@ -145,8 +151,8 @@ def compare_blocks(submitted, observed, size):
         elif position == len(source):
             trailing += 1
         else:
-            interior.append((offset // size, position))
-    return leading, trailing, interior, len(source) - position
+            pending.append((offset // size, position))
+    return leading, trailing, interior, len(pending), len(source) - position
 
 
 def instrument(path):
