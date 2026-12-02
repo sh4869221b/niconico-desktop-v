@@ -5,6 +5,7 @@ struct AvcMotionPolicy {
 	max_x       int  = 32768
 	max_y       int  = 32768
 	allow_edges bool = true
+	max_reorder ?u32 // When the VUI contains bitstream_restriction_flag.
 }
 
 // Annex A, Table A-1, and E.2.1. Use the stricter of the level and VUI limits.
@@ -46,6 +47,7 @@ fn avc_inter_motion_policy(sps Sps) !AvcMotionPolicy {
 			vertical_limit
 		}
 		allow_edges: sps.motion.allow_edges
+		max_reorder: sps.motion.max_reorder
 	}
 }
 

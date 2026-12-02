@@ -56,10 +56,12 @@ struct Pps {
 	id                 u32
 	initial_qp         int
 	l0_default         u32
+	l1_default         u32
 	chroma_qp_offset   int
 	deblocking_flag    bool
 	cabac              bool
 	weighted_pred      bool
+	weighted_bipred    u32
 	bottom_poc_present bool
 	transform8x8       bool
 	constrained_intra  bool
@@ -204,6 +206,7 @@ fn avc_vui(mut r Bits, max_refs u32) !AvcMotionPolicy {
 		allow_edges: allow_edges
 		max_x:       1 << log_x
 		max_y:       1 << log_y
+		max_reorder: reorder
 	}
 }
 
@@ -220,12 +223,12 @@ fn avc_pps(nal []u8, sps Sps, high bool) !Pps {
 		return error('unsupported AVC picture parameters or slice groups')
 	}
 	l0_default := r.ue()!
-	if l0_default > 31 || r.ue()! > 31 {
+	l1_default := r.ue()!
+	if l0_default > 31 || l1_default > 31 {
 		return error('unsupported AVC reference defaults')
 	}
 	weighted_pred := r.read(1)! == 1
 	weighted_bipred := r.read(2)!
-	// The bipred mode applies only to B slices, which the picture decoder rejects.
 	if weighted_bipred == 3 || (!high && (weighted_pred || weighted_bipred != 0)) {
 		return error('unsupported AVC weighted prediction flags')
 	}
@@ -258,10 +261,12 @@ fn avc_pps(nal []u8, sps Sps, high bool) !Pps {
 		id:                 id
 		initial_qp:         26 + qp
 		l0_default:         l0_default
+		l1_default:         l1_default
 		chroma_qp_offset:   chroma_qp
 		deblocking_flag:    deblocking
 		cabac:              high
 		weighted_pred:      weighted_pred
+		weighted_bipred:    weighted_bipred
 		bottom_poc_present: bottom_poc_present
 		transform8x8:       transform8x8
 		constrained_intra:  constrained_intra

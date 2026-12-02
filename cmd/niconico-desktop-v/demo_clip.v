@@ -2,7 +2,7 @@ module main
 
 import media
 
-$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? {
+$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? || demo_b_preview ? {
 	const demo_width = 640
 	const demo_height = 360
 } $else {
@@ -11,6 +11,13 @@ $if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? {
 }
 
 const ns_per_second = i64(1_000_000_000)
+const demo_max_pictures = 128
+const demo_max_seconds = 8
+const demo_max_pcm_samples = demo_max_seconds * 48000 * 2
+const demo_max_tick = i64(0x7fff_ffff_ffff_ffff)
+// Each converted timestamp stays in half the signed range so a shared origin
+// can be subtracted even when a composition offset creates a negative PTS.
+const demo_clock_seconds = (demo_max_tick / 2) / ns_per_second
 
 enum DemoRate {
 	hz44100
@@ -24,6 +31,9 @@ struct DemoAssets {
 }
 
 fn demo_assets(rate DemoRate) DemoAssets {
+	$if demo_b_preview ? {
+		return demo_b_preview_assets(rate)
+	}
 	$if demo_fourref ? {
 		return demo_fourref_assets(rate)
 	}
@@ -57,6 +67,29 @@ fn demo_assets(rate DemoRate) DemoAssets {
 					$embed_file('fixtures/48000/seg1.m4s').to_bytes(),
 					$embed_file('fixtures/48000/seg2.m4s').to_bytes(),
 				]
+			}
+		}
+	}
+}
+
+$if demo_b_preview ? {
+	fn demo_b_preview_assets(rate DemoRate) DemoAssets {
+		return match rate {
+			.hz44100 {
+				fragment := $embed_file('fixtures/b-preview/44100/seg0.m4s').to_bytes()
+				DemoAssets{
+					playlist:  $embed_file('fixtures/b-preview/44100/clip.m3u8').to_string()
+					init:      $embed_file('fixtures/b-preview/44100/init.mp4').to_bytes()
+					fragments: [fragment]
+				}
+			}
+			.hz48000 {
+				fragment := $embed_file('fixtures/b-preview/48000/seg0.m4s').to_bytes()
+				DemoAssets{
+					playlist:  $embed_file('fixtures/b-preview/48000/clip.m3u8').to_string()
+					init:      $embed_file('fixtures/b-preview/48000/init.mp4').to_bytes()
+					fragments: [fragment]
+				}
 			}
 		}
 	}
@@ -176,6 +209,48 @@ fn presentation_ns(ticks i64, timescale u32) i64 {
 	return (ticks / scale) * ns_per_second + (ticks % scale) * ns_per_second / scale
 }
 
+struct DemoTrackClock {
+mut:
+	next_dts i64 = -1
+}
+
+fn (mut clock DemoTrackClock) accept(sample media.Sample) ! {
+	if sample.dts < 0 || sample.duration == 0
+		|| sample.dts > demo_max_tick - sample.duration
+		|| (clock.next_dts >= 0 && sample.dts != clock.next_dts) {
+		return error('unexpected demo decode timeline')
+	}
+	clock.next_dts = sample.dts + sample.duration
+}
+
+fn demo_sample_times(sample media.Sample) !(i64, i64) {
+	if sample.timescale == 0 || sample.duration == 0 || sample.pts > demo_max_tick - sample.duration {
+		return error('invalid demo presentation timestamp')
+	}
+	last_tick := sample.pts + sample.duration
+	if sample.pts / sample.timescale <= -demo_clock_seconds
+		|| last_tick / sample.timescale >= demo_clock_seconds {
+		return error('demo presentation timestamp exceeds clock range')
+	}
+	start := presentation_ns(sample.pts, sample.timescale)
+	end := presentation_ns(last_tick, sample.timescale)
+	if end <= start {
+		return error('invalid demo presentation interval')
+	}
+	return start, end
+}
+
+// Frame conversion completes in decode order. Only the finished display
+// list is sorted, so a delayed B never enters the reference decode path early.
+fn order_demo_pictures(mut pictures []DemoPicture) ! {
+	pictures.sort(a.pts_ns < b.pts_ns)
+	for index in 1 .. pictures.len {
+		if pictures[index].pts_ns < pictures[index - 1].end_ns {
+			return error('overlapping demo presentation intervals')
+		}
+	}
+}
+
 fn decode_demo_clip(rate DemoRate) !DemoClip {
 	assets := demo_assets(rate)
 	playlist := media.parse_playlist(assets.playlist)!
@@ -197,17 +272,25 @@ fn decode_demo_clip(rate DemoRate) !DemoClip {
 		stateful = true
 	}
 	mut aac := media.new_aac_decoder(audio)!
+	mut video_clock := DemoTrackClock{}
+	mut audio_clock := DemoTrackClock{}
 	mut pictures := []DemoPicture{}
 	mut pcm := []i16{}
-	mut first_audio_pts := i64(0)
-	mut channels := 0
+	mut audio_ns := i64(0)
+	mut audio_end_ns := i64(0)
+	mut next_audio_pts := i64(0)
 	for index, segment in playlist.segments {
 		if segment.init_uri != 'init.mp4' || segment.uri != 'seg${index}.m4s'
 			|| segment.discontinuity {
 			return error('unsupported demo segment')
 		}
 		for sample in media.demux_fragment(init, assets.fragments[index])! {
+			start_ns, end_ns := demo_sample_times(sample)!
 			if sample.track_id == video.id {
+				video_clock.accept(sample)!
+				if pictures.len == demo_max_pictures {
+					return error('demo picture budget exceeded')
+				}
 				frame := if stateful {
 					avc.decode(sample)!
 				} else {
@@ -217,46 +300,52 @@ fn decode_demo_clip(rate DemoRate) !DemoClip {
 					return error('unexpected demo frame size')
 				}
 				pictures << DemoPicture{
-					pts_ns: presentation_ns(frame.pts, frame.timescale)
-					end_ns: presentation_ns(frame.pts + sample.duration, frame.timescale)
+					pts_ns: start_ns
+					end_ns: end_ns
 					rgba:   demo_rgba(frame)
 				}
 			} else if sample.track_id == audio.id {
-				decoded := aac.decode(sample)!
-				if pcm.len == 0 {
-					first_audio_pts = sample.pts
-					channels = decoded.channels
+				audio_clock.accept(sample)!
+				if sample.duration > u32((demo_max_pcm_samples - pcm.len) / 2) {
+					return error('demo PCM budget exceeded')
 				}
-				if channels != 2 || decoded.channels != channels
-					|| decoded.sample_rate != int(audio.timescale)
-					|| sample.pts != first_audio_pts + pcm.len / channels || sample.duration == 0
-					|| sample.duration > u32(decoded.pcm.len / channels) {
+				if pcm.len == 0 {
+					audio_ns = start_ns
+				} else if sample.pts != next_audio_pts {
+					return error('unexpected demo audio timing')
+				}
+				decoded := aac.decode(sample)!
+				if decoded.channels != 2 || decoded.sample_rate != int(audio.timescale)
+					|| sample.duration > u32(decoded.pcm.len / 2) {
 					return error('unexpected demo audio timing')
 				}
 				// MP4 durations are in frames; interleaved PCM contains two samples per frame.
-				pcm << decoded.pcm[..int(sample.duration) * channels]
+				pcm << decoded.pcm[..int(sample.duration) * 2]
+				next_audio_pts = sample.pts + sample.duration
+				audio_end_ns = end_ns
 			}
 		}
 	}
 	if pictures.len == 0 || pcm.len == 0 {
 		return error('empty demo clip')
 	}
-	pictures.sort(a.pts_ns < b.pts_ns)
-	audio_ns := presentation_ns(first_audio_pts, audio.timescale)
+	order_demo_pictures(mut pictures)!
 	origin := if pictures[0].pts_ns < audio_ns { pictures[0].pts_ns } else { audio_ns }
+	end := if pictures.last().end_ns > audio_end_ns { pictures.last().end_ns } else { audio_end_ns }
+	if end - origin > demo_max_seconds * ns_per_second {
+		return error('demo duration exceeds playback budget')
+	}
 	for mut picture in pictures {
 		picture.pts_ns -= origin
 		picture.end_ns -= origin
 	}
-	audio_end := presentation_ns(first_audio_pts + pcm.len / channels, audio.timescale) - origin
-	video_end := pictures.last().end_ns
 	return DemoClip{
 		pictures:    pictures
 		pcm:         pcm
 		sample_rate: int(audio.timescale)
-		channels:    channels
+		channels:    2
 		audio_ns:    audio_ns - origin
-		duration_ns: if video_end > audio_end { video_end } else { audio_end }
+		duration_ns: end - origin
 	}
 }
 

@@ -22,12 +22,8 @@ fn avc_poc0_header(mut r Bits, sps Sps, pps Pps) !AvcPoc0Syntax {
 	return AvcPoc0Syntax{lsb, delta}
 }
 
-// 8.2.1.1 (8-3)–(8-5). All admitted pictures are short-term references.
-fn (syntax AvcPoc0Syntax) derive(bits int, previous AvcPoc0, idr bool) !AvcPoc0 {
-	if bits == 0 {
-		return AvcPoc0{}
-	}
-	prev := if idr { AvcPoc0{} } else { previous }
+// 8.2.1.1 (8-3)–(8-5). The previous picture here is a reference, even for B.
+fn (syntax AvcPoc0Syntax) derive_fields(bits int, prev AvcPoc0) !AvcPoc0 {
 	modulus := i64(u32(1) << bits)
 	diff := i64(syntax.lsb) - i64(prev.lsb)
 	mut msb := i64(prev.msb)
@@ -43,18 +39,30 @@ fn (syntax AvcPoc0Syntax) derive(bits int, previous AvcPoc0, idr bool) !AvcPoc0 
 			return error('AVC picture order count exceeds signed 32-bit range')
 		}
 	}
-	first := if top < bottom { top } else { bottom }
+	return AvcPoc0{syntax.lsb, int(msb), int(top), int(bottom)}
+}
+
+fn (poc AvcPoc0) first_field() int {
+	return if poc.top < poc.bottom { poc.top } else { poc.bottom }
+}
+
+fn (poc AvcPoc0) last_field() int {
+	return if poc.top > poc.bottom { poc.top } else { poc.bottom }
+}
+
+// The retained I/P anchors remain strictly ordered within an IDR interval.
+fn (syntax AvcPoc0Syntax) derive(bits int, previous AvcPoc0, idr bool) !AvcPoc0 {
+	if bits == 0 {
+		return AvcPoc0{}
+	}
+	current := syntax.derive_fields(bits, if idr { AvcPoc0{} } else { previous })!
+	first := current.first_field()
 	if idr {
 		if first != 0 {
 			return error('invalid AVC IDR picture order count')
 		}
-	} else {
-		// A complete frame is emitted immediately. Its two field counts must
-		// follow both counts of the previous frame in this IDR interval.
-		last := if prev.top > prev.bottom { prev.top } else { prev.bottom }
-		if first <= i64(last) {
-			return error('AVC P picture order is not strictly increasing')
-		}
+	} else if first <= previous.last_field() {
+		return error('AVC P picture order is not strictly increasing')
 	}
-	return AvcPoc0{syntax.lsb, int(msb), int(top), int(bottom)}
+	return current
 }

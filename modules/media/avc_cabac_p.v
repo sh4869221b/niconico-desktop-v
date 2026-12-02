@@ -310,10 +310,15 @@ fn (mut models AvcCabacModels) chroma(mut a AvcCabac, pattern int,
 }
 
 struct AvcCabacPMacroblock {
-	intra_kind     AvcCabacIntraKind
-	mb_type        u32
-	parts          [16]AvcCabacMotionPart
-	part_count     int
+	AvcCabacInterResidual
+	intra_kind AvcCabacIntraKind
+	mb_type    u32
+	parts      [16]AvcCabacMotionPart
+	part_count int
+	skipped    bool
+}
+
+struct AvcCabacInterResidual {
 	qp_delta       int
 	pattern        int
 	chroma_pattern int
@@ -322,7 +327,6 @@ struct AvcCabacPMacroblock {
 	luma8          [4][64]int
 	transform8x8   bool
 	chroma         AvcCabacChroma
-	skipped        bool
 }
 
 struct AvcCabacMotionPart {
@@ -338,16 +342,20 @@ struct AvcCabacPState {
 
 fn (mb AvcCabacPMacroblock) state() AvcCabacPState {
 	return AvcCabacPState{
-		AvcCabacIState: AvcCabacIState{
-			pattern:      AvcCabacPattern{true, mb.pattern, mb.chroma_pattern}
-			transform8x8: mb.transform8x8
-			luma_flags:   mb.luma_flags
-			cb_dc:        mb.chroma.cb_dc.count != 0
-			cr_dc:        mb.chroma.cr_dc.count != 0
-			cb_ac:        mb.chroma.cb_ac.flags
-			cr_ac:        mb.chroma.cr_ac.flags
-		}
+		AvcCabacIState: mb.AvcCabacInterResidual.state()
 		skipped:        mb.skipped
+	}
+}
+
+fn (res AvcCabacInterResidual) state() AvcCabacIState {
+	return AvcCabacIState{
+		pattern:      AvcCabacPattern{true, res.pattern, res.chroma_pattern}
+		transform8x8: res.transform8x8
+		luma_flags:   res.luma_flags
+		cb_dc:        res.chroma.cb_dc.count != 0
+		cr_dc:        res.chroma.cr_dc.count != 0
+		cb_ac:        res.chroma.cb_ac.flags
+		cr_ac:        res.chroma.cr_ac.flags
 	}
 }
 
@@ -471,16 +479,28 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 		deltas.store_cell(part, AvcMotionCell{ vector: mvd, ready: true, ref_idx: ref_idx })
 		parts[index] = AvcCabacMotionPart{part, mvd, ref_idx}
 	}
+	residual := models.inter_residual(mut a, transform8x8 && transform_allowed, AvcCabacINeighbors{n.left.AvcCabacIState, n.above.AvcCabacIState},
+		previous_delta)!
+	return AvcCabacPMacroblock{
+		AvcCabacInterResidual: residual
+		mb_type:               mb_type
+		parts:                 parts
+		part_count:            count
+	}
+}
+
+// 7.3.5 and 9.3.3.1. P and explicit B inter MBs share CBP, transform, QP and coefficient syntax.
+fn (mut models AvcCabacModels) inter_residual(mut a AvcCabac, transform8x8_allowed bool,
+	n AvcCabacINeighbors, previous_delta int) !AvcCabacInterResidual {
 	pattern, chroma_pattern := models.patterns(mut a, n.left.pattern, n.above.pattern)!
+	if pattern == 0 && chroma_pattern == 0 {
+		return AvcCabacInterResidual{} // mb_qp_delta is inferred zero.
+	}
 	// 7.3.5 and Eq. 9-20. A smaller subpartition or zero luma pattern
 	// omits the flag. Skipped and unavailable neighbours contribute zero.
-	use_transform8x8 := pattern != 0 && transform8x8 && transform_allowed
+	use_transform8x8 := pattern != 0 && transform8x8_allowed
 		&& models.bin(mut a, 399 + int(n.left.transform8x8) + int(n.above.transform8x8))! == 1
-	qp_delta := if pattern != 0 || chroma_pattern != 0 {
-		models.qp_delta(mut a, previous_delta)!
-	} else {
-		0
-	}
+	qp_delta := models.qp_delta(mut a, previous_delta)!
 	mut blocks := AvcCabacAcBlocks{}
 	mut luma8 := [4][64]int{}
 	if use_transform8x8 {
@@ -504,10 +524,7 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 			above: n.above.cr_ac
 		}
 	})!
-	return AvcCabacPMacroblock{
-		mb_type:        mb_type
-		parts:          parts
-		part_count:     count
+	return AvcCabacInterResidual{
 		qp_delta:       qp_delta
 		pattern:        pattern
 		chroma_pattern: chroma_pattern

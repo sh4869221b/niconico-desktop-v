@@ -84,4 +84,23 @@ v -cc gcc -d demo_audio -d demo_fourref -path "$PWD/modules|@vlib|@vmodules" \
 "$reference/niconico-v" --fixture
 ```
 
-アプリは既定の厳格なCABAC検査を使います。x264末尾ビットの互換オプションは合成デコーダー診断で明示する場合に限り、該当ビットの値が同じ破損と生成結果は区別できません。3.2秒の素材には全アクセスユニットにネイティブAUDがあり、SEI type 5は別のネイティブ合成素材で検証します。Bスライスと表示順の並べ替え、配信ストリームの取得と再生は未対応です。Windowsホストでの検証は非対話テストとx64ビルドを対象にし、Windows実機の画面・音声は未検証です。 [アクセスユニットの範囲](h264-access-unit.md)・[公開サービスの範囲](../public-service-contract.md)
+アプリは既定の厳格なCABAC検査を使います。x264末尾ビットの互換オプションは合成デコーダー診断で明示する場合に限り、該当ビットの値が同じ破損と生成結果は区別できません。3.2秒の素材には全アクセスユニットにネイティブAUDがあり、SEI type 5は別のネイティブ合成素材で検証します。この3.2秒素材はI/Pの検証です。非参照Bの表示順は次節の4画像で検証します。配信ストリームの取得と再生は未対応です。Windowsホストでの検証は非対話テストとx64ビルドを対象にし、Windows実機の画面・音声は未検証です。 [アクセスユニットの範囲](h264-access-unit.md)・[公開サービスの範囲](../public-service-contract.md)
+
+## 非参照Bを含む4画像の表示順
+
+`-d demo_b_preview` の合成素材は、640×360・30 fpsの `IDR → P → B → P` とステレオAACです。44.1 kHz では `residual-b-8x8`、48 kHz では `residual-b-qp` の未編集x264パケットを使います。多重化前後で映像パケットのSHA-256を照合します。MP4の `trun` v1で符号付きの合成オフセットを記録するので、ファイル内のDTSは `0, 1, 2, 3`、PTSは `0, 2, 1, 3` の1/30秒単位です。映像と音声の先頭PTSはともに0です。映像は約0.133秒で、音声は先頭のAACプライミングを含めて各チャネル6,904または7,424サンプルです。 [残差付き非参照Bの素材と照合](h264-cabac-b.md)
+
+合成プレイヤーはトラックごとのDTSの連続性を確認し、フラグメントに記録された順序で復号します。すべてのサンプルを読み終えた後、画像だけをPTS順に並べ、両トラックに共通の再生開始点にそろえます。表示は `IDR → B → P → P` です。シークは現在のクリップのPTSから画像を選び直し、音声は新しい世代としてその時刻から再開します。画像のPTS区間に隙間があれば直前の画像を保持します。音声のほうが長い場合は、最後の画像を保持して音声末尾まで再生します。
+
+先読みの上限は128画像（640×360 RGBAなら112.5 MiB）、48 kHzステレオ8秒相当のPCM、共通の再生時間8秒です。タイムスタンプの算術範囲を検査し、重なる表示区間を拒否します。`tfdt` v1により32ビットを越える連続DTSは扱い、v0の値がゼロに戻る場合は不連続として拒否します。編集リスト `edts` の対応範囲は従来どおりです。変換済み画像を保持する合成モードの検証であり、リアルタイムのストリーム並べ替え、編集リスト、参照B、Bの暗黙重み付き双予測、実配信の取得・再生は対象外です。
+
+```sh
+reference=$(mktemp -d)
+python3 -B cmd/niconico-desktop-v/fixtures/generate_b_preview.py "$reference/mux" \
+  --references "$reference/reference"
+v -cc gcc -d demo_audio -d demo_b_preview -path "$PWD/modules|@vlib|@vmodules" \
+  cmd/niconico-desktop-v/player_test.v
+v -cc gcc -d demo_audio -d demo_b_preview -path "$PWD/modules|@vlib|@vmodules" \
+  -o "$reference/niconico-v" cmd/niconico-desktop-v
+"$reference/niconico-v" --fixture
+```

@@ -1,8 +1,9 @@
 module main
 
 import danmaku
+import media
 
-$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? {
+$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? || demo_b_preview ? {
 	import crypto.sha256
 }
 
@@ -54,7 +55,9 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 	for rate in [DemoRate.hz44100, .hz48000] {
 		clip := decode_demo_clip(rate)!
 		expected_rate := if rate == .hz44100 { 44100 } else { 48000 }
-		picture_count := $if demo_fourref ? {
+		picture_count := $if demo_b_preview ? {
+			4
+		} $else $if demo_fourref ? {
 			96
 		} $else $if demo_multiref ? {
 			if rate == .hz44100 { 4 } else { 18 }
@@ -65,7 +68,8 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		} $else {
 			36
 		}
-		fps := $if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? {
+		fps := $if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ?
+			|| demo_b_preview ? {
 			30
 		} $else {
 			12
@@ -89,7 +93,7 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		assert clip.audio_ns == 0
 		assert clip.pictures.len == picture_count
 		assert clip.pictures[0].pts_ns == 0
-		$if demo_fourref ? {
+		$if demo_fourref ? && !demo_b_preview ? {
 			assert clip.pictures[0].rgba != clip.pictures[4].rgba
 			assert clip.pictures[4].rgba == clip.pictures[36].rgba
 			assert clip.pictures[4].rgba == clip.pictures[68].rgba
@@ -104,25 +108,33 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		audio_end := clip.audio_ns +
 			presentation_ns(clip.pcm.len / clip.channels, u32(expected_rate))
 		end_offset := clip.pictures.last().end_ns - audio_end
-		$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? {
+		$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ?
+			|| demo_b_preview ? {
 			assert clip.pictures.last().end_ns == source_ns
 			assert end_offset == -presentation_ns(1024, u32(expected_rate))
 			for i, picture in clip.pictures {
 				assert picture.pts_ns == presentation_ns(i, 30)
 			}
 			// Reference CABAC planes converted to the player's BT.601 RGBA layout.
-			$if demo_multiref ? || demo_native_preview ? || demo_fourref ? {
+			$if demo_multiref ? || demo_native_preview ? || demo_fourref ? || demo_b_preview ? {
 				mut rgba := sha256.new()
 				for i, picture in clip.pictures {
 					assert picture.rgba.len == 640 * 360 * 4
-					$if demo_native_preview ? && !demo_multiref ? && !demo_fourref ? {
+					$if demo_native_preview ? && !demo_multiref ? && !demo_fourref ?
+						&& !demo_b_preview ? {
 						if i > 0 {
 							assert picture.rgba != clip.pictures[i - 1].rgba
 						}
 					}
 					rgba.write(picture.rgba)!
 				}
-				expected := $if demo_fourref ? {
+				expected := $if demo_b_preview ? {
+					if rate == .hz44100 {
+						'ece53e68c302f03dc1f463a5674e2a8a6d2c1ab3cf6d6ccb7147b018a7654ac7'
+					} else {
+						'3f75549106ebbd58abafb03bdf6b062f9029a25737999b7f128c60d93830f131'
+					}
+				} $else $if demo_fourref ? {
 					'85c09ed4a336aba5db88ca843f1d817753910b445bc93013f73fc2493e24d169'
 				} $else $if demo_multiref ? {
 					if rate == .hz44100 {
@@ -148,6 +160,64 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 			video_tick := presentation_ns(1, 12288)
 			assert end_offset > -video_tick && end_offset < video_tick
 		}
+	}
+}
+
+$if demo_b_preview ? {
+	fn test_b_fixture_keeps_decode_order_and_displays_between_anchors() ! {
+		assets := demo_assets(.hz48000)
+		init := media.parse_init(assets.init)!
+		samples := media.demux_fragment(init, assets.fragments[0])!
+		video := samples.filter(it.track_id == init.tracks[0].id)
+		assert video.map(it.dts) == [i64(0), 1, 2, 3]
+		assert video.map(it.pts) == [i64(0), 2, 1, 3]
+		clip := decode_demo_clip(.hz48000)!
+		before_b := presentation_ns(1, 30) - 1
+		at_b := presentation_ns(1, 30)
+		after_b := presentation_ns(2, 30)
+		assert display_index(clip.pictures, before_b, -1) == 0
+		assert display_index(clip.pictures, after_b, -1) == 2
+		// A backward seek restarts selection for the active clip.
+		assert display_index(clip.pictures, at_b, -1) == 1
+		assert clip.pictures[1].rgba != clip.pictures[0].rgba
+		assert clip.pictures[1].rgba != clip.pictures[2].rgba
+		assert display_index(clip.pictures, clip.duration_ns, -1) == 3
+	}
+}
+
+fn test_demo_decode_clock_preserves_extended_ticks_and_rejects_reset() ! {
+	mut clock := DemoTrackClock{}
+	last_v0 := i64(0xffff_ffff)
+	clock.accept(media.Sample{ dts: last_v0, duration: 1 })!
+	if _ := clock.accept(media.Sample{ dts: 0, duration: 1 }) {
+		assert false, 'a reset to zero is not a timestamp rollover'
+	}
+	clock.accept(media.Sample{ dts: last_v0 + 1, duration: 1 })!
+	start, end := demo_sample_times(media.Sample{ pts: last_v0 + 1, duration: 1, timescale: 30 })!
+	assert end > start && start == presentation_ns(last_v0 + 1, 30)
+}
+
+fn test_demo_presentation_accepts_signed_offsets_and_rejects_ambiguous_intervals() ! {
+	start, end := demo_sample_times(media.Sample{ pts: -1, duration: 1, timescale: 30 })!
+	assert start == -33_333_333 && end == 0
+	for invalid in [media.Sample{ pts: demo_max_tick, duration: 1, timescale: 30 },
+		media.Sample{ pts: demo_clock_seconds, duration: 1, timescale: 1 },
+		media.Sample{ pts: 0, duration: 1, timescale: 0 }, media.Sample{
+			pts:       0
+			duration:  1
+			timescale: 4_000_000_000
+		}] {
+		if _, _ := demo_sample_times(invalid) {
+			assert false, 'accepted invalid sample interval ${invalid}'
+		}
+	}
+	mut pictures := [DemoPicture{ pts_ns: 0, end_ns: 1 }, DemoPicture{ pts_ns: 2, end_ns: 3 },
+		DemoPicture{ pts_ns: 1, end_ns: 2 }]
+	order_demo_pictures(mut pictures)!
+	assert pictures.map(it.pts_ns) == [i64(0), 1, 2]
+	pictures[2].pts_ns = 1
+	if _ := order_demo_pictures(mut pictures) {
+		assert false, 'accepted duplicate presentation timestamps'
 	}
 }
 

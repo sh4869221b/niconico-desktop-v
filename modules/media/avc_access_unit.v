@@ -5,7 +5,7 @@ const max_avc_sei_bytes = 64 * 1024
 const max_avc_sei_messages = 64
 const max_avc_sei_type = 65535
 
-// 7.4.1.2.3. The supported access unit is AUD?, SEI*, and one I/P slice.
+// 7.4.1.2.3. The supported access unit is AUD?, SEI*, and one admitted slice.
 // Return the original VCL byte range only after checking the complete sample.
 fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
 	if sample.data.len > max_avc_sample {
@@ -44,7 +44,8 @@ fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
 				}
 				// Table 7-5. The delimiter declares the allowed slice types.
 				if (nal_type == 5 && aud_type in [3, 4])
-					|| (nal_type == 1 && aud_type in [0, 3, 4, 5]) {
+					|| (nal[0] == 0x01 && aud_type >= 0 && aud_type !in [2, 7])
+					|| (nal_type == 1 && nal[0] != 0x01 && aud_type in [0, 3, 4, 5]) {
 					return error('AVC access unit delimiter excludes the picture type')
 				}
 				return nal

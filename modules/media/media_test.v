@@ -326,6 +326,22 @@ fn test_mp4_rejects_truncation_ranges_and_sample_budget() ! {
 	}
 }
 
+fn test_mp4_decode_time_versions_and_edit_list_limit() ! {
+	v0 := fixture_box('tfdt', word(0), word(0xffff_ffff))
+	v1 := fixture_box('tfdt', word(0x0100_0000), word(1), word(0))
+	last_u32 := base_decode_time(v0, boxes(v0, 0, v0.len)![0])!
+	next_u64 := base_decode_time(v1, boxes(v1, 0, v1.len)![0])!
+	assert last_u32 == i64(0xffff_ffff) && next_u64 == last_u32 + 1
+
+	edit := fixture_box('edts', fixture_box('elst', word(0), word(0)))
+	track := fixture_box('trak', edit)
+	if _ := read_track(track, boxes(track, 0, track.len)![0]) {
+		assert false, 'accepted an MP4 edit list'
+	} else {
+		assert err.msg() == 'unsupported MP4 box: edts'
+	}
+}
+
 fn test_avc_rejects_changed_trailing_bits_and_bad_emulation() ! {
 	init := parse_init(fixture_init())!
 	mut bytes := fixture_avc_sample()

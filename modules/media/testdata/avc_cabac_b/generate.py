@@ -1,0 +1,169 @@
+"""Generate the 640x360 native x264 I/P/B/P fixture and FFmpeg reference planes."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avc_cabac_ac"))
+from generate import ffmpeg
+
+
+FRAME_SIZE = 345600
+CODED_SIZE = 353280
+PLANES = ((0, 640, 360, 1), (230400, 320, 180, 2), (288000, 320, 180, 2))
+PARAMS = ("threads=1:ref=1:bframes=1:b-adapt=0:b-pyramid=none:direct=none:"
+          "weightp=0:weightb=0:cabac=1:cabac-idc=0:8x8dct=1:partitions=none:"
+          "deblock=0,0:keyint=90:scenecut=0:ipratio=1:pbratio=1")
+
+
+def encode(frames, output, *options, params=PARAMS, rate=("-qp", "18")):
+    ffmpeg("-f", "rawvideo", "-s", "640x360", "-pix_fmt", "yuv420p", "-r", "30",
+           "-i", "pipe:0", "-c:v", "libx264", "-preset", "veryfast",
+           "-profile:v", "high", *rate, "-x264-params", params,
+           *options, output, data=frames)
+
+
+def decode(video, *options):
+    return ffmpeg("-threads", "1", *options, "-i", video,
+                  "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1")
+
+
+def pictures(scratch):
+    source = ffmpeg("-f", "lavfi", "-i", "testsrc2=s=640x360:r=30", "-frames:v", "1",
+                    "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1")
+    seed = scratch / "seed.264"
+    encode(source, seed, "-f", "h264")
+    earlier = decode(seed)
+    shifted = bytearray()
+    for offset, width, height, subsampling in PLANES:
+        shift = 2 // subsampling
+        for y in range(height):
+            row = earlier[offset + y * width:offset + (y + 1) * width]
+            shifted.extend(row[shift:] + row[-1:] * shift)
+    ip = scratch / "ip.264"
+    encode(source + shifted, ip, "-f", "h264")
+    later = decode(ip)[-FRAME_SIZE:]
+    return source + checkerboard(earlier, later) + shifted
+
+
+def checkerboard(earlier, later):
+    middle = bytearray(FRAME_SIZE)
+    for offset, width, height, subsampling in PLANES:
+        edge = 16 // subsampling
+        for y in range(height):
+            for x in range(0, width, edge):
+                anchor = earlier if (x // edge + y // edge) % 2 else later
+                index = offset + y * width + x
+                middle[index:index + edge] = anchor[index:index + edge]
+    return middle
+
+def packet_hashes(video):
+    index = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets",
+         "-show_entries", "packet=data_hash", "-show_data_hash", "sha256", "-of", "json", video],
+    )
+    return [packet["data_hash"] for packet in json.loads(index)["packets"]]
+
+
+def encode_final(frames, source, suffix="", rate=("-qp", "18")):
+    # Select the complete GOP starting at the forced second IDR. That GOP
+    # has strict CABAC tails on the pinned x264 version without bit edits.
+    encode(frames[:FRAME_SIZE] * 7 + frames, source, "-force_key_frames", "expr:eq(n,7)",
+           "-forced-idr", "1", "-movflags", "+faststart", params=PARAMS + suffix, rate=rate)
+
+
+def select_gop(source, output, count):
+    ffmpeg("-ss", "0.233334", "-i", source, "-map", "0:v:0", "-c:v", "copy",
+           "-movflags", "empty_moov+default_base_moof+frag_every_frame", "-use_editlist", "0",
+           output)
+    original = packet_hashes(source)[-count:]
+    assert packet_hashes(output) == original
+    return original
+
+
+def with_residual(frames, side, spread, magnitude, locations=((80, 64),)):
+    # Add a checkerboard residual to the specified B-only source patches.
+    patched = bytearray(frames)
+    for left, top in locations:
+        for offset, width, _, subsampling in PLANES:
+            for y in range(top // subsampling, (top + side) // subsampling):
+                for x in range(left // subsampling, (left + side) // subsampling):
+                    index = FRAME_SIZE + offset + y * width + x
+                    sign = 1 if (x // spread + y // spread) % 2 else -1
+                    patched[index] = min(255, max(0, patched[index] + sign * magnitude))
+    return patched
+
+
+def write_references(output, count):
+    visible = decode(output)
+    coded = decode(output, "-apply_cropping", "0")
+    unfiltered = decode(output, "-skip_loop_filter", "noref")
+    assert len(visible) == len(unfiltered) == count * FRAME_SIZE
+    assert len(coded) == count * CODED_SIZE
+    output.with_suffix(".yuv").write_bytes(visible)
+    output.with_name(output.stem + "-coded.yuv").write_bytes(coded)
+    output.with_name(output.stem + "-unfiltered.yuv").write_bytes(unfiltered)
+
+
+def generate_variable_qp(frames, scratch, dest):
+    # AQ in CRF mode creates native per-MB deltas. Rebuild the B source
+    # from this mode's decoded anchors so the introduced variation stays local.
+    suffix = ":mbtree=0:aq-mode=1:aq-strength=1:rc-lookahead=0:zones=0,7,q=16/9,9,q=19"
+    rate = ("-crf", "18")
+    seed, seed_gop = scratch / "aq-source.mp4", scratch / "aq-seed.mp4"
+    encode_final(frames, seed, suffix, rate)
+    original_packets = select_gop(seed, seed_gop, 3)
+    anchor_planes = decode(seed_gop)
+    past, future = anchor_planes[:FRAME_SIZE], anchor_planes[-FRAME_SIZE:]
+    source = frames[:FRAME_SIZE] + checkerboard(past, future) + frames[2 * FRAME_SIZE:]
+    patches = ((80, 64), (96, 64), (240, 128), (384, 144))
+    patched = with_residual(source, 4, 1, 24, patches)
+    encoded, three = scratch / "aq-final.mp4", scratch / "aq-three.mp4"
+    encode_final(patched, encoded, suffix, rate)
+    packets = select_gop(encoded, three, 3)
+    assert packets[:2] == original_packets[:2] and packets[2] != original_packets[2]
+
+    encoded, output = scratch / "aq-four.mp4", dest / "residual-b-qp.mp4"
+    encode_final(patched + future, encoded, suffix + "/10,10,q=26", rate)
+    assert select_gop(encoded, output, 4)[:3] == packets
+    write_references(output, 4)
+
+
+def generate(dest):
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="nico-avc-b-") as tmp:
+        scratch = Path(tmp)
+        frames = pictures(scratch)
+        first_source, first_gop = scratch / "base-source.mp4", scratch / "base.mp4"
+        encode_final(frames, first_source)
+        first_packets = select_gop(first_source, first_gop, 3)
+        later = decode(first_gop)[-FRAME_SIZE:]
+
+        # The appended P repeats the later anchor. This zone selection
+        # produces a strict native CABAC tail for that P on x264 r3108.
+        suffix = ":pbratio=8:zones=8,8,q=0/10,10,q=31"
+        source, output = scratch / "four-source.mp4", dest / "explicit-b.mp4"
+        encode_final(frames + later, source, suffix)
+        control_packets = select_gop(source, output, 4)
+        assert control_packets[:3] == first_packets
+        write_references(output, 4)
+
+        for name, side, spread, magnitude in (
+            ("residual-b-4x4", 4, 1, 24),
+            ("residual-b-8x8", 16, 2, 12),
+        ):
+            source, output = scratch / (name + "-source.mp4"), dest / (name + ".mp4")
+            encode_final(with_residual(frames, side, spread, magnitude) + later, source, suffix)
+            packets = select_gop(source, output, 4)
+            assert [packets[i] == control_packets[i] for i in range(4)] == [True, True, False, True]
+            write_references(output, 4)
+        generate_variable_qp(frames, scratch, dest)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    generate(parser.parse_args().directory)
