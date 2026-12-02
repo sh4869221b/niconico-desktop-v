@@ -44,7 +44,9 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 	poc := slice.poc.derive(sps.poc_bits, AvcPoc0{}, true)!
 	blocks := sps.mb_width * sps.mb_height
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
-	a.allow_x264_padding_bit = options.allow_x264_cabac_padding_bit
+	if options.allow_x264_cabac_padding_bit {
+		a.padding_policy = .x264_ip
+	}
 	mut models := avc_cabac_i_models(slice.qp)
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
 	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
@@ -72,13 +74,16 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 			if slice.deblock.enabled {
 				return error('High AVC CABAC I_PCM requires disabled deblocking')
 			}
-			return AvcDecodedPicture{avc_cabac_pcm(sample, a)!, poc}
+			return AvcDecodedPicture{
+				frame: avc_cabac_pcm(sample, a)!
+				poc:   poc
+			}
 		}
 		state, next_qp, delta := avc_cabac_apply_intra(mut a, mut models, if is_i16 {
 			AvcCabacIntraKind.i16
 		} else {
 			AvcCabacIntraKind.nxn
-		}, pps, false, n, x, row, qp, previous_delta, mut modes, mut y, mut cb, mut cr)!
+		}, pps, .i, n, x, row, qp, previous_delta, mut modes, mut y, mut cb, mut cr)!
 		qp = next_qp
 		previous_delta = delta
 		states[pos] = state
@@ -98,8 +103,11 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 		slice.deblock.plane(mut cb, picture, pps.chroma_qp_offset)
 		slice.deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
-	return AvcDecodedPicture{avc_cabac_frame(sample, y.stride, sps.mb_height * 16, y.pixels,
-		cb.pixels, cr.pixels), poc}
+	return AvcDecodedPicture{
+		frame: avc_cabac_frame(sample, y.stride, sps.mb_height * 16, y.pixels, cb.pixels,
+			cr.pixels)
+		poc:   poc
+	}
 }
 
 fn avc_cabac_pcm(sample Sample, a AvcCabac) !VideoFrame {
@@ -128,14 +136,15 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut header := avc_cabac_vcl_reader(nal)!
 	slice := avc_p_header(mut header, sps, pps, reference.next_frame)!
 	poc := slice.poc.derive(sps.poc_bits, reference.pocs[0], false)!
-	deblock := slice.deblock
-	if slice.active_refs > reference.count {
-		return error('AVC P active reference list is incomplete')
+	if reference.latest_b && poc.first_field() <= reference.b_group_end {
+		return error('AVC P picture order does not follow the reference B group')
 	}
+	deblock := slice.deblock
+	reference_slots := slice.modifications.slots(slice.active_refs, reference, 1 << sps.frame_bits)!
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
 	for index in 0 .. slice.active_refs {
-		previous := reference.frames[index]
+		previous := reference.frames[reference_slots[index]]
 		if previous.width != width || previous.height != height || previous.y.len != width * height
 			|| previous.cb.len != width * height / 4 || previous.cr.len != width * height / 4 {
 			return error('invalid stored AVC reference plane geometry')
@@ -143,7 +152,9 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	}
 	blocks := sps.mb_width * sps.mb_height
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
-	a.allow_x264_padding_bit = options.allow_x264_cabac_padding_bit
+	if options.allow_x264_cabac_padding_bit {
+		a.padding_policy = .x264_ip
+	}
 	mut models := avc_cabac_p_models(slice.qp)
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
 	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
@@ -172,7 +183,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			}
 			neighbors := AvcCabacINeighbors{n.left.AvcCabacIState, n.above.AvcCabacIState}
 			state, next_qp, delta := avc_cabac_apply_intra(mut a, mut models, mb.intra_kind,
-				pps, true, neighbors, x, row, qp, previous_delta, mut modes, mut y, mut
+				pps, .p, neighbors, x, row, qp, previous_delta, mut modes, mut y, mut
 				cb, mut cr)!
 			qp = next_qp
 			previous_delta = delta
@@ -197,8 +208,8 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 					x: predictor.x + mvd.x
 					y: predictor.y + mvd.y
 				}
-				avc_predict_partition(reference.frames[ref_idx], part, motion, sps.motion, mut
-					y.pixels, mut cb.pixels, mut cr.pixels)!
+				avc_predict_partition(reference.frames[reference_slots[ref_idx]], part,
+					motion, sps.motion, mut y.pixels, mut cb.pixels, mut cr.pixels)!
 				slice.weights.entries[ref_idx].apply(part, mut y, mut cb, mut cr)
 				motion_grid.store_cell(part, AvcMotionCell{
 					vector:  motion
@@ -223,13 +234,22 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			intra_mbs:    filter_intra
 			luma_counts:  y.counts
 			motion_cells: motion_grid.cells
+			p_ref_slots:  reference_slots[..slice.active_refs]
 		}
 		deblock.plane(mut y, picture, 0)
 		deblock.plane(mut cb, picture, pps.chroma_qp_offset)
 		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
-	return AvcDecodedPicture{avc_cabac_frame(sample, width, height, y.pixels, cb.pixels,
-		cr.pixels), poc}
+	col_zero := if sps.direct_8x8 && sps.poc_bits != 0 && sps.max_refs >= 2 {
+		avc_colocated_zero_masks(motion_grid, AvcMotionGrid{}, sps.mb_width, sps.mb_height)
+	} else {
+		[]u8{}
+	}
+	return AvcDecodedPicture{
+		frame:    avc_cabac_frame(sample, width, height, y.pixels, cb.pixels, cr.pixels)
+		poc:      poc
+		col_zero: col_zero
+	}
 }
 
 fn (res AvcCabacInterResidual) reconstruct(x int, row int, qp int, chroma_qp_offset int,
@@ -272,13 +292,13 @@ fn (mut plane AvcPlane) add_cabac_inter_luma(x int, row int, mb AvcCabacInterRes
 	}
 }
 
-// The two slice types share prediction and reconstruction. I16's type
+// I, P and B slices share prediction and reconstruction. I16's type
 // suffix uses slice-specific contexts in avc_cabac_i16_macroblock.
 fn avc_cabac_apply_intra(mut a AvcCabac, mut models AvcCabacModels, kind AvcCabacIntraKind,
-	pps Pps, p_slice bool, n AvcCabacINeighbors, x int, row int, qp int, previous_delta int,
+	pps Pps, slice AvcCabacIntraSlice, n AvcCabacINeighbors, x int, row int, qp int, previous_delta int,
 	mut modes []u8, mut y AvcPlane, mut cb AvcPlane, mut cr AvcPlane) !(AvcCabacIState, int, int) {
 	if kind == .i16 {
-		mb := avc_cabac_i16_macroblock(mut a, mut models, n, previous_delta, p_slice)!
+		mb := avc_cabac_i16_macroblock(mut a, mut models, n, previous_delta, slice)!
 		next_qp := avc_qp_after_delta(qp, mb.qp_delta)
 		mb.reconstruct(x, row, next_qp, avc_chroma_qp(next_qp, pps.chroma_qp_offset), mut
 			y, mut cb, mut cr)!

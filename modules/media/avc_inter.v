@@ -21,26 +21,35 @@ mut:
 
 pub struct AvcDecoderOptions {
 pub:
-	// In a compressed CABAC I/P slice, allow the x264 flush bit only at the last
-	// bit of the RBSP, after the terminating bin and the stop bit were validated.
+	// Allow the x264 flush bit only at the last bit of a compressed CABAC RBSP,
+	// after validating the terminating bin and stop bit. B is limited to
+	// the observed six alignment bits (000001) in a supported B slice.
 	allow_x264_cabac_padding_bit bool
 }
 
 struct AvcReference {
-	frames     [max_avc_cabac_references]VideoFrame // The first count entries are valid, newest first.
-	count      int
-	next_frame u32
-	pocs       [max_avc_cabac_references]AvcPoc0
+mut:
+	frames      [max_avc_cabac_references]VideoFrame // The first count entries are valid, newest first.
+	count       int
+	next_frame  u32
+	frame_nums  [max_avc_cabac_references]u32
+	pocs        [max_avc_cabac_references]AvcPoc0
+	col_zero    [max_avc_cabac_references][]u8 // Per picture, one four-bit mask per macroblock.
+	latest_b    bool
+	b_group_end int // Highest pre-marking POC in the current reference B group.
 }
 
 struct AvcDecodedPicture {
-	frame VideoFrame
-	poc   AvcPoc0
+	frame    VideoFrame
+	poc      AvcPoc0
+	col_zero []u8
+	marking  AvcReferenceMarking
 }
 
 // new_avc_decoder opens the bounded Baseline I/P or up-to-40x23-macroblock High
 // CABAC I4/I8/I16/I_PCM/P subset. High admits four short-term references and a
-// bounded non-reference B subset with two anchors. Baseline admits one reference.
+// bounded reference and non-reference B subset with one active entry per list.
+// Baseline admits one reference.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	return new_avc_decoder_with_options(track, AvcDecoderOptions{})
 }
@@ -85,7 +94,7 @@ pub fn new_avc_decoder_with_options(track Track, options AvcDecoderOptions) !Avc
 pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	check_sample(decoder.track, sample, .avc)!
 	nal := avc_sample_nal(sample, decoder.length_size)!
-	if decoder.pps.cabac && nal[0] == 0x01 {
+	if decoder.pps.cabac && (nal[0] == 0x01 || avc_single_b_slice(nal)) {
 		reference := decoder.reference or {
 			return error('High AVC B picture requires two decoded reference anchors')
 		}
@@ -93,14 +102,19 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 		if decoder.b_between_references {
 			return error('High AVC B supports only one picture between the same anchors')
 		}
-		frame := avc_cabac_b_picture(nal, sample, decoder.sps, decoder.pps, reference)!
+		picture := avc_cabac_b_picture(nal, sample, decoder.sps, decoder.pps, reference,
+			decoder.options)!
+		if nal[0] & 0x60 != 0 {
+			return decoder.store_avc_reference(picture, reference, true)
+		}
 		decoder.b_between_references = true
-		return if decoder.sps.crop == AvcCrop{} { frame } else { frame.cropped(decoder.sps.crop) }
+		return if decoder.sps.crop == AvcCrop{} {
+			picture.frame
+		} else {
+			picture.frame.cropped(decoder.sps.crop)
+		}
 	}
-	mut number := u32(0)
-	mut retained := [max_avc_cabac_references]VideoFrame{}
-	mut pocs := [max_avc_cabac_references]AvcPoc0{}
-	mut count := 1
+	mut previous := AvcReference{}
 	picture := match nal[0] & 0x1f {
 		5 {
 			if decoder.pps.cabac {
@@ -110,31 +124,51 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 			}
 		}
 		1 {
-			reference := decoder.reference or {
+			previous = decoder.reference or {
 				return error('AVC P picture needs a decoded reference')
 			}
 
-			number = reference.next_frame
-			// Consecutive short-term frame_nums preserve descending PicNum even
-			// across wrap. Retain only as many older pictures as fit after insertion.
-			count = reference.count + 1
-			if count > int(decoder.sps.max_refs) {
-				count = int(decoder.sps.max_refs)
-			}
-			for slot in 1 .. count {
-				retained[slot] = reference.frames[slot - 1]
-				pocs[slot] = reference.pocs[slot - 1]
-			}
 			if decoder.pps.cabac {
-				avc_cabac_p_picture(nal, sample, decoder.sps, decoder.pps, reference,
-					decoder.options)!
+				avc_cabac_p_picture(nal, sample, decoder.sps, decoder.pps, previous, decoder.options)!
 			} else {
-				avc_p_picture(nal, sample, decoder.sps, decoder.pps, reference)!
+				avc_p_picture(nal, sample, decoder.sps, decoder.pps, previous)!
 			}
 		}
 		else {
 			return error('unsupported AVC picture NAL type')
 		}
+	}
+	return decoder.store_avc_reference(picture, previous, false)
+}
+
+// Commit a fully decoded picture and its validated short-term marking plan.
+// For IDR the caller supplies an empty previous window.
+fn (mut decoder AvcDecoder) store_avc_reference(picture AvcDecodedPicture, previous AvcReference,
+	is_b bool) VideoFrame {
+	max_pic_num := 1 << decoder.sps.frame_bits
+	mut remove_slot := picture.marking.remove_slot
+	if !picture.marking.adaptive && previous.count == int(decoder.sps.max_refs) {
+		oldest := previous.short_term_slots(max_pic_num)
+		remove_slot = int(oldest[previous.count - 1])
+	}
+	mut kept := AvcReference{
+		count:      1
+		next_frame: (previous.next_frame + 1) % u32(max_pic_num)
+		latest_b:   is_b
+	}
+	for slot in 0 .. previous.count {
+		prior_poc := previous.pocs[slot].last_field()
+		if is_b && (slot == 0 || prior_poc > kept.b_group_end) {
+			kept.b_group_end = prior_poc
+		}
+		if slot == remove_slot {
+			continue
+		}
+		kept.frames[kept.count] = previous.frames[slot]
+		kept.pocs[kept.count] = previous.pocs[slot]
+		kept.col_zero[kept.count] = previous.col_zero[slot]
+		kept.frame_nums[kept.count] = previous.frame_nums[slot]
+		kept.count++
 	}
 	frame := picture.frame
 	// Prediction and filtering use the full coded frame. Crop only the independent output.
@@ -150,15 +184,12 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	} else {
 		frame.cropped(decoder.sps.crop)
 	}
-	// Commit the pixels, frame number and POC together after validating the full slice.
-	retained[0] = reference_frame
-	pocs[0] = picture.poc
-	decoder.reference = AvcReference{
-		frames:     retained
-		count:      count
-		next_frame: (number + 1) % (u32(1) << decoder.sps.frame_bits)
-		pocs:       pocs
-	}
+	// Commit the pixels, frame number, POC and direct metadata together after validating the full slice.
+	kept.frames[0] = reference_frame
+	kept.frame_nums[0] = previous.next_frame
+	kept.pocs[0] = picture.poc
+	kept.col_zero[0] = picture.col_zero
+	decoder.reference = kept
 	decoder.b_between_references = false
 	return output
 }
@@ -193,11 +224,12 @@ fn avc_crop_plane(source []u8, stride int, left int, top int, width int, height 
 }
 
 struct AvcPSliceHeader {
-	qp          int
-	deblock     AvcDeblock
-	weights     AvcPredWeightTable
-	poc         AvcPoc0Syntax
-	active_refs int
+	qp            int
+	deblock       AvcDeblock
+	weights       AvcPredWeightTable
+	poc           AvcPoc0Syntax
+	active_refs   int
+	modifications AvcPReferenceModifications
 }
 
 // 7.3.3: frame_num and POC precede the reference-list syntax.
@@ -216,8 +248,13 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !AvcPSliceHeader {
 		return error('AVC P active reference count exceeds the sequence budget')
 	}
 	active_refs := int(active_minus1) + 1
-	if r.read(1)! != 0 {
-		return error('AVC reference list modifications are unsupported')
+	modifications := if r.read(1)! != 0 {
+		if !pps.cabac {
+			return error('AVC reference list modifications are unsupported')
+		}
+		avc_p_reference_modifications(mut r, active_refs, 1 << sps.frame_bits)!
+	} else {
+		AvcPReferenceModifications{}
 	}
 	weights := if pps.weighted_pred {
 		avc_pred_weight_table(mut r, active_refs)!
@@ -232,7 +269,7 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !AvcPSliceHeader {
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
-	return AvcPSliceHeader{qp, deblock, weights, poc, active_refs}
+	return AvcPSliceHeader{qp, deblock, weights, poc, active_refs, modifications}
 }
 
 struct AvcMotion {
@@ -327,18 +364,23 @@ fn avc_median(a int, b int, c int) int {
 }
 
 // 6.4.11.7, 8.4.1.1 and 8.4.1.3. Available intra cells have refIdx=-1.
-fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool, ref_idx u8) AvcMotion {
+fn (grid AvcMotionGrid) neighbors(part AvcPartition) (AvcMotionCell, AvcMotionCell, AvcMotionCell) {
 	x := part.x / 4
 	y := part.y / 4
 	a := grid.at(x - 1, y)
 	b := grid.at(x, y - 1)
-	if skipped && (!a.ready || !b.ready || (a.has_ref(0) && a.vector == AvcMotion{})
-		|| (b.has_ref(0) && b.vector == AvcMotion{})) {
-		return AvcMotion{}
-	}
 	mut c := grid.at(x + part.width / 4, y - 1)
 	if !c.ready {
 		c = grid.at(x - 1, y - 1)
+	}
+	return a, b, c
+}
+
+fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool, ref_idx u8) AvcMotion {
+	a, b, c := grid.neighbors(part)
+	if skipped && (!a.ready || !b.ready || (a.has_ref(0) && a.vector == AvcMotion{})
+		|| (b.has_ref(0) && b.vector == AvcMotion{})) {
+		return AvcMotion{}
 	}
 	preferred := if part.width == 16 && part.height == 8 { // 16x8: B for the top, A for the bottom.
 		if part.y % 16 == 0 { b } else { a }
@@ -388,6 +430,12 @@ fn avc_motion_explicit(mut r Bits, predictor AvcMotion) !AvcMotion {
 
 fn avc_predict_partition(reference VideoFrame, part AvcPartition, motion AvcMotion, policy AvcMotionPolicy,
 	mut y []u8, mut cb []u8, mut cr []u8) ! {
+	avc_predict_partition_into(reference, part, motion, policy, false, mut y, mut cb, mut
+		cr)!
+}
+
+fn avc_predict_partition_into(reference VideoFrame, part AvcPartition, motion AvcMotion, policy AvcMotionPolicy,
+	packed bool, mut y []u8, mut cb []u8, mut cr []u8) ! {
 	if motion.x < -policy.max_x || motion.x >= policy.max_x || motion.y < -policy.max_y
 		|| motion.y >= policy.max_y {
 		return error('AVC motion vector exceeds level or VUI limits')
@@ -415,9 +463,18 @@ fn avc_predict_partition(reference VideoFrame, part AvcPartition, motion AvcMoti
 		width:  part.width / 2
 		height: part.height / 2
 	}
-	avc_predict_plane(luma, part, motion, false, policy.allow_edges, mut y)!
-	avc_predict_plane(blue, chroma, motion, true, policy.allow_edges, mut cb)!
-	avc_predict_plane(red, chroma, motion, true, policy.allow_edges, mut cr)!
+	if packed {
+		avc_predict_plane_into(luma, part, motion, false, policy.allow_edges, 0, part.width, mut
+			y)!
+		avc_predict_plane_into(blue, chroma, motion, true, policy.allow_edges, 0, chroma.width, mut
+			cb)!
+		avc_predict_plane_into(red, chroma, motion, true, policy.allow_edges, 0, chroma.width, mut
+			cr)!
+	} else {
+		avc_predict_plane(luma, part, motion, false, policy.allow_edges, mut y)!
+		avc_predict_plane(blue, chroma, motion, true, policy.allow_edges, mut cb)!
+		avc_predict_plane(red, chroma, motion, true, policy.allow_edges, mut cr)!
+	}
 }
 
 fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !AvcDecodedPicture {
@@ -496,13 +553,16 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 		deblock.plane(mut cb, picture, pps.chroma_qp_offset)
 		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
-	return AvcDecodedPicture{VideoFrame{
-		width:     width
-		height:    height
-		y:         y.pixels
-		cb:        cb.pixels
-		cr:        cr.pixels
-		pts:       sample.pts
-		timescale: sample.timescale
-	}, poc}
+	return AvcDecodedPicture{
+		frame: VideoFrame{
+			width:     width
+			height:    height
+			y:         y.pixels
+			cb:        cb.pixels
+			cr:        cr.pixels
+			pts:       sample.pts
+			timescale: sample.timescale
+		}
+		poc:   poc
+	}
 }

@@ -5,6 +5,12 @@ const max_avc_sei_bytes = 64 * 1024
 const max_avc_sei_messages = 64
 const max_avc_sei_type = 65535
 
+// first_mb_in_slice=0 and slice_type=1 or 6 fit in the first RBSP byte:
+// ue(0) + ue(1) = 1010, and ue(0) + ue(6) = 100111.
+fn avc_single_b_slice(nal []u8) bool {
+	return nal.len >= 2 && nal[0] & 31 == 1 && (nal[1] & 0xf0 == 0xa0 || nal[1] & 0xfc == 0x9c)
+}
+
 // 7.4.1.2.3. The supported access unit is AUD?, SEI*, and one admitted slice.
 // Return the original VCL byte range only after checking the complete sample.
 fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
@@ -43,9 +49,10 @@ fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
 					return error('AVC access unit must end with its single slice NAL')
 				}
 				// Table 7-5. The delimiter declares the allowed slice types.
+				is_b := nal[0] == 0x01 || avc_single_b_slice(nal)
 				if (nal_type == 5 && aud_type in [3, 4])
-					|| (nal[0] == 0x01 && aud_type >= 0 && aud_type !in [2, 7])
-					|| (nal_type == 1 && nal[0] != 0x01 && aud_type in [0, 3, 4, 5]) {
+					|| (is_b && aud_type >= 0 && aud_type !in [2, 7])
+					|| (nal_type == 1 && !is_b && aud_type in [0, 3, 4, 5]) {
 					return error('AVC access unit delimiter excludes the picture type')
 				}
 				return nal
