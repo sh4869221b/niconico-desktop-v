@@ -246,8 +246,11 @@ fn (desktop &Desktop) layout() &ui.Stack {
 								]
 								heights:  40.0
 								children: [
-									action('player', 'プレイヤーを開く',
-										desktop.open_player),
+									action('player', if desktop.fixture {
+											'プレイヤーを開く'
+										} else {
+											'公開動画の再生は未対応'
+										}, desktop.open_player),
 									action('description-links', '概要欄のリンク',
 										desktop.show_description_links),
 								]
