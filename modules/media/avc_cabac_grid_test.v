@@ -261,7 +261,7 @@ fn cabac_grid_verify_syntax(decoder AvcDecoder, samples []Sample) ! {
 			if !mb.skipped {
 				assert mb.pattern == 15 && mb.luma_flags != 0 && mb.chroma_pattern == 2
 				assert mb.chroma.cb_ac.flags != 0 && mb.chroma.cr_ac.flags != 0
-				assert mb.mvds[0] == if idx == 1 && pos == 0 {
+				assert mb.parts[0].mvd == if idx == 1 && pos == 0 {
 					AvcMotion{8, 8}
 				} else {
 					AvcMotion{}

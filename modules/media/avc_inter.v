@@ -143,6 +143,18 @@ fn avc_p_partition(mb int, mb_width int, mb_type u32, part_index int) AvcPartiti
 	}
 }
 
+// Table 7-17 and 6.4.2.2. The four 8x8 regions and the partitions
+// within each region are both visited in raster order.
+fn avc_p_subpartition(mb int, mb_width int, region int, width int, height int, index int) AvcPartition {
+	cols := 8 / width
+	return AvcPartition{
+		x:      (mb % mb_width) * 16 + (region % 2) * 8 + (index % cols) * width
+		y:      (mb / mb_width) * 16 + (region / 2) * 8 + (index / cols) * height
+		width:  width
+		height: height
+	}
+}
+
 struct AvcMotionCell {
 	vector AvcMotion
 	ready  bool
@@ -205,9 +217,9 @@ fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool) AvcMotion {
 		c = grid.at(x - 1, y - 1)
 	}
 
-	preferred := if part.height == 8 { // 16x8: B for the top, A for the bottom.
+	preferred := if part.width == 16 && part.height == 8 { // 16x8: B for the top, A for the bottom.
 		if part.y % 16 == 0 { b } else { a }
-	} else if part.width == 8 { // 8x16: A for the left, C (or D) for the right.
+	} else if part.width == 8 && part.height == 16 { // 8x16: A for the left, C (or D) for the right.
 		if part.x % 16 == 0 { a } else { c }
 	} else {
 		AvcMotionCell{}

@@ -311,7 +311,8 @@ fn (mut models AvcCabacModels) chroma(mut a AvcCabac, pattern int,
 
 struct AvcCabacPMacroblock {
 	mb_type        u32
-	mvds           [2]AvcMotion
+	parts          [16]AvcCabacMotionPart
+	part_count     int
 	qp_delta       int
 	pattern        int
 	chroma_pattern int
@@ -319,6 +320,11 @@ struct AvcCabacPMacroblock {
 	luma_blocks    [16]AvcCoefficients // Raster positions, independent of CABAC scan order.
 	chroma         AvcCabacChroma
 	skipped        bool
+}
+
+struct AvcCabacMotionPart {
+	geometry AvcPartition
+	mvd      AvcMotion
 }
 
 struct AvcCabacPState {
@@ -348,30 +354,71 @@ struct AvcCabacPNeighbors {
 	above AvcCabacPState
 }
 
+// Table 9-38. The four types are signalled before any of their MVDs.
+fn (mut models AvcCabacModels) sub_mb_type(mut a AvcCabac) !int {
+	if models.bin(mut a, 21)! != 0 {
+		return 0 // 8x8
+	}
+	if models.bin(mut a, 22)! == 0 {
+		return 1 // 8x4
+	}
+	return 3 - models.bin(mut a, 23)! // 4x8 (011), 4x4 (010)
+}
+
+fn (mut models AvcCabacModels) p_partitions(mut a AvcCabac, pos int, width int, mb_type u32) !([16]AvcPartition, int, bool) {
+	mut geometry := [16]AvcPartition{}
+	if mb_type != 3 {
+		count := 1 + int(mb_type != 0)
+		for index in 0 .. count {
+			geometry[index] = avc_p_partition(pos, width, mb_type, index)
+		}
+		return geometry, count, true
+	}
+	mut count := 0
+	mut all_8x8 := true
+	for region in 0 .. 4 {
+		subtype := models.sub_mb_type(mut a)!
+		w := [8, 8, 4, 4]![subtype]
+		h := [8, 4, 8, 4]![subtype]
+		if subtype != 0 {
+			all_8x8 = false
+		}
+		for index in 0 .. 64 / (w * h) {
+			geometry[count] = avc_p_subpartition(pos, width, region, w, h, index)
+			count++
+		}
+	}
+	return geometry, count, all_8x8
+}
+
 fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x8 bool,
 	n AvcCabacPNeighbors, previous_delta int, pos int, mut deltas AvcMotionGrid) !AvcCabacPMacroblock {
 	left_inter := n.left.pattern.present && !n.left.skipped
 	above_inter := n.above.pattern.present && !n.above.skipped
+	width := deltas.stride / 4
+	mut parts := [16]AvcCabacMotionPart{}
 	if models.bin(mut a, 11 + int(left_inter) + int(above_inter))! == 1 {
+		parts[0] = AvcCabacMotionPart{
+			geometry: avc_p_partition(pos, width, 0, 0)
+		}
 		return AvcCabacPMacroblock{
-			skipped: true
+			parts:      parts
+			part_count: 1
+			skipped:    true
 		}
 	}
-	// Tables 9-37 and 9-41: 000=16x16, 011=16x8, 010=8x16.
+	// Tables 9-37 and 9-41: 000=16x16, 011=16x8, 010=8x16, 001=P_8x8.
 	if models.bin(mut a, 14)! != 0 {
 		return error('High AVC CABAC P intra macroblocks are unsupported')
 	}
 	split := models.bin(mut a, 15)! != 0
 	last_bin := models.bin(mut a, if split { 17 } else { 16 })!
-	if !split && last_bin != 0 {
-		return error('High AVC CABAC P_8x8 is unsupported')
-	}
-	mb_type := if split { u32(2 - last_bin) } else { u32(0) }
-	mut mvds := [2]AvcMotion{}
-	partitions := 1 + int(split)
-	for index in 0 .. partitions {
+	mb_type := if split { u32(2 - last_bin) } else { u32(3 * last_bin) }
+	// Four regions with at most four partitions each cap the geometry at 16.
+	geometry, count, transform_allowed := models.p_partitions(mut a, pos, width, mb_type)!
+	for index in 0 .. count {
 		// The active list has one entry, so ref_idx_l0 is inferred zero.
-		part := avc_p_partition(pos, deltas.stride / 4, mb_type, index)
+		part := geometry[index]
 		x, y := part.x / 4, part.y / 4
 		left := deltas.at(x - 1, y).vector
 		above := deltas.at(x, y - 1).vector
@@ -382,12 +429,13 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 		// The first partition can supply the second partition's A or B.
 		// Skipped and unavailable partitions remain zero in this syntax grid.
 		deltas.store(part, mvd)
-		mvds[index] = mvd
+		parts[index] = AvcCabacMotionPart{part, mvd}
 	}
 	pattern, chroma_pattern := models.patterns(mut a, n.left.pattern, n.above.pattern)!
 	mut qp_delta := 0
 	if pattern != 0 || chroma_pattern != 0 {
-		if pattern != 0 && transform8x8 && models.bin(mut a, 399)! != 0 {
+		// 7.3.5 suppresses the flag when any subpartition is smaller than 8x8.
+		if pattern != 0 && transform8x8 && transform_allowed && models.bin(mut a, 399)! != 0 {
 			return error('High AVC CABAC 8x8 transform is unsupported')
 		}
 		qp_delta = models.qp_delta(mut a, previous_delta)!
@@ -407,7 +455,8 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 	})!
 	return AvcCabacPMacroblock{
 		mb_type:        mb_type
-		mvds:           mvds
+		parts:          parts
+		part_count:     count
 		qp_delta:       qp_delta
 		pattern:        pattern
 		chroma_pattern: chroma_pattern

@@ -161,13 +161,13 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		qp = avc_qp_after_delta(qp, mb.qp_delta)
 		filter_qps[pos] = u8(qp)
 		chroma_qp := avc_chroma_qp(qp, pps.chroma_qp_offset)
-		partitions := 1 + int(mb.mb_type != 0)
-		for index in 0 .. partitions {
-			part := avc_p_partition(pos, sps.mb_width, mb.mb_type, index)
+		for index in 0 .. mb.part_count {
+			part := mb.parts[index].geometry
+			mvd := mb.parts[index].mvd
 			predictor := motion_grid.predict(part, mb.skipped)
 			motion := AvcMotion{
-				x: predictor.x + mb.mvds[index].x
-				y: predictor.y + mb.mvds[index].y
+				x: predictor.x + mvd.x
+				y: predictor.y + mvd.y
 			}
 			avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
 				cb.pixels, mut cr.pixels)!
