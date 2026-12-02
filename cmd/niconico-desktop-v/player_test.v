@@ -22,8 +22,18 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		expected_rate := if rate == .hz44100 { 44100 } else { 48000 }
 		assert clip.sample_rate == expected_rate
 		// Three seconds of synthesized PCM plus the first AAC priming frame.
-		assert clip.pcm.len == 3 * expected_rate + 1024
-		assert clip.pcm.any(it > 2000)
+		assert clip.channels == 2
+		assert clip.pcm.len == 2 * (3 * expected_rate + 1024)
+		mut left_signal, mut right_signal := false, false
+		mut stereo_difference := false
+		for frame in 0 .. clip.pcm.len / 2 {
+			left := clip.pcm[2 * frame]
+			right := clip.pcm[2 * frame + 1]
+			left_signal = left_signal || left > 2000
+			right_signal = right_signal || right > 1000
+			stereo_difference = stereo_difference || left != right
+		}
+		assert left_signal && right_signal && stereo_difference
 		assert clip.audio_ns == 0
 		assert clip.pictures.len == 36
 		assert clip.pictures[0].pts_ns == 0
@@ -33,7 +43,8 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		for i in 1 .. clip.pictures.len {
 			assert clip.pictures[i - 1].end_ns == clip.pictures[i].pts_ns
 		}
-		audio_end := clip.audio_ns + presentation_ns(clip.pcm.len, u32(expected_rate))
+		audio_end := clip.audio_ns +
+			presentation_ns(clip.pcm.len / clip.channels, u32(expected_rate))
 		end_offset := clip.pictures.last().end_ns - audio_end
 		video_tick := presentation_ns(1, 12288)
 		assert end_offset > -video_tick && end_offset < video_tick
@@ -52,4 +63,41 @@ fn test_pts_selects_the_latest_frame_at_or_before_the_clock() {
 	assert display_index(pictures, 60_000_000, 0) == 1
 	assert display_index(pictures, 105_000_000, 0) == 2
 	assert presentation_ns(1024 * 1000, 44100) == 23_219_954_648
+}
+
+fn test_playback_clock_pauses_resumes_and_seeks_back() {
+	mut clock := DemoClock{}
+	clock.move_to(0, true, 1000)
+	assert clock.at(1500) == 500
+	clock.move_to(clock.at(1500), false, 1500)
+	assert clock.at(5000) == 500
+	clock.move_to(clock.at(5000), true, 5000)
+	assert clock.at(5300) == 800
+	clock.move_to(200, false, 5300)
+	assert clock.at(8900) == 200
+	clock.move_to(0, true, 8900)
+	assert clock.at(9000) == 100
+}
+
+fn test_pcm_stereo_queue_starts_at_the_new_position_and_pads_its_own_tail() {
+	clip := DemoClip{
+		pcm:         [i16(4096), -8192, 8192, -4096, 16384, -16384, 4096, 16384]
+		channels:    2
+		sample_rate: 1000
+		audio_ns:    2_000_000
+	}
+	leading := demo_audio_queue(clip, 0, 4)
+	assert leading.samples(clip, 3, 100) == [f32(0), 0, 0, 0, 0.125, -0.25]
+	mut started := demo_audio_queue(clip, 3_000_000, 4)
+	assert started.first == 1 && started.total == 4
+	assert started.samples(clip, 1, 100) == [f32(0.25), -0.125]
+	assert started.samples(clip, 1, 50) == [f32(0.125), -0.0625]
+	assert started.samples(clip, 1, 0) == [f32(0), 0]
+	assert started.samples(clip, 1, 100) == [f32(0.25), -0.125]
+	started.sent = 2
+	assert started.samples(clip, 2, 100) == [f32(0.125), 0.5, 0, 0]
+	// An earlier seek builds a fresh cursor even after the previous queue was advanced.
+	restarted := demo_audio_queue(clip, 2_000_000, 4)
+	assert restarted.sent == 0
+	assert restarted.samples(clip, 1, 100) == [f32(0.125), -0.25]
 }

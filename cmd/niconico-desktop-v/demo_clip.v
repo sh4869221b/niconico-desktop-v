@@ -55,6 +55,7 @@ struct DemoClip {
 	pictures    []DemoPicture
 	pcm         []i16
 	sample_rate int
+	channels    int
 	audio_ns    i64
 	duration_ns i64
 }
@@ -81,6 +82,7 @@ fn decode_demo_clip(rate DemoRate) !DemoClip {
 	mut pictures := []DemoPicture{}
 	mut pcm := []i16{}
 	mut first_audio_pts := i64(0)
+	mut channels := 0
 	for index, segment in playlist.segments {
 		if segment.init_uri != 'init.mp4' || segment.uri != 'seg${index}.m4s'
 			|| segment.discontinuity {
@@ -98,17 +100,19 @@ fn decode_demo_clip(rate DemoRate) !DemoClip {
 					rgba:   demo_rgba(frame)
 				}
 			} else if sample.track_id == audio.id {
+				decoded := aac.decode(sample)!
 				if pcm.len == 0 {
 					first_audio_pts = sample.pts
+					channels = decoded.channels
 				}
-				decoded := aac.decode(sample)!
-				if decoded.channels != 1 || decoded.sample_rate != int(audio.timescale)
-					|| sample.pts != first_audio_pts + pcm.len || sample.duration == 0
-					|| sample.duration > u32(decoded.pcm.len) {
+				if channels != 2 || decoded.channels != channels
+					|| decoded.sample_rate != int(audio.timescale)
+					|| sample.pts != first_audio_pts + pcm.len / channels || sample.duration == 0
+					|| sample.duration > u32(decoded.pcm.len / channels) {
 					return error('unexpected demo audio timing')
 				}
-				// The final container sample may trim some AAC padding.
-				pcm << decoded.pcm[..int(sample.duration)]
+				// MP4 durations are in frames; interleaved PCM contains two samples per frame.
+				pcm << decoded.pcm[..int(sample.duration) * channels]
 			}
 		}
 	}
@@ -122,12 +126,13 @@ fn decode_demo_clip(rate DemoRate) !DemoClip {
 		picture.pts_ns -= origin
 		picture.end_ns -= origin
 	}
-	audio_end := presentation_ns(first_audio_pts + pcm.len, audio.timescale) - origin
+	audio_end := presentation_ns(first_audio_pts + pcm.len / channels, audio.timescale) - origin
 	video_end := pictures.last().end_ns
 	return DemoClip{
 		pictures:    pictures
 		pcm:         pcm
 		sample_rate: int(audio.timescale)
+		channels:    channels
 		audio_ns:    audio_ns - origin
 		duration_ns: if video_end > audio_end { video_end } else { audio_end }
 	}

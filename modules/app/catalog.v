@@ -43,13 +43,13 @@ fn demo_catalog() []Video {
 		Video{
 			id:          'demo-005'
 			title:       '合成 A/V デモ（48 kHz）'
-			description: '動く図形と合成音を約3秒再生する fMP4 HLS 素材。'
+			description: '動く図形と左右で異なる合成音を約3秒再生します。'
 			tags:        ['合成動画', 'HLS']
 		},
 		Video{
 			id:          'demo-006'
 			title:       '合成 A/V デモ（44.1 kHz）'
-			description: '同じ動画を 44.1 kHz の合成音で再生します。'
+			description: '別の配色と 44.1 kHz ステレオの合成音で再生します。'
 			tags:        ['合成動画', 'HLS']
 		},
 	]

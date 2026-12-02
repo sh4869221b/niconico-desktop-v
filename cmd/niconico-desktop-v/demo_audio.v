@@ -6,59 +6,53 @@ $if demo_audio ? {
 
 struct DemoAudio {
 mut:
-	samples []f32
-	cursor  int
-	rate    int
-	buffer  int
-	active  bool
+	queue  DemoQueue
+	buffer int
+	active bool
 }
 
-fn (mut sink DemoAudio) start(clip DemoClip) string {
+fn (mut sink DemoAudio) start(clip DemoClip, position i64, volume int) string {
 	$if demo_audio ? {
+		if demo_audio_offset(clip, position) >= clip.pcm.len / clip.channels {
+			return '音声終了'
+		}
 		audio.setup(
 			sample_rate:   clip.sample_rate
-			num_channels:  1
+			num_channels:  clip.channels
 			buffer_frames: 1024
 			packet_frames: 128
 			num_packets:   32
 		)
-		if !audio.is_valid() || audio.sample_rate() != clip.sample_rate || audio.channels() != 1
-			|| audio.buffer_frames() <= 0 {
+		if !audio.is_valid() || audio.sample_rate() != clip.sample_rate
+			|| audio.channels() != clip.channels || audio.buffer_frames() <= 0 {
 			audio.shutdown()
 			return '音声デバイス利用不可'
 		}
-		sink.rate = clip.sample_rate
 		sink.buffer = audio.buffer_frames()
-		// Preserve a later audio start on the shared timeline with leading silence.
-		silence := int((clip.audio_ns * sink.rate + ns_per_second / 2) / ns_per_second)
-		frames := silence + clip.pcm.len
-		// Sokol reads a whole backend buffer at a time. Pad only the output queue.
-		padded := ((frames + sink.buffer - 1) / sink.buffer) * sink.buffer
-		sink.samples = []f32{len: padded}
-		for i, sample in clip.pcm {
-			sink.samples[silence + i] = f32(sample) / 32768.0
-		}
-		sink.cursor = 0
+		sink.queue = demo_audio_queue(clip, position, sink.buffer)
 		sink.active = true
-		return '音声出力あり'
+		// Prime the FIFO before anchoring the visual playback clock.
+		sink.pump(clip, 0, clip.duration_ns - position, volume)
+		return 'PCM出力'
 	} $else {
 		return 'PCMのみ'
 	}
 }
 
-fn (mut sink DemoAudio) pump(elapsed_ns i64, duration_ns i64) {
+fn (mut sink DemoAudio) pump(clip DemoClip, elapsed i64, remaining_ns i64, volume int) {
 	$if demo_audio ? {
 		if !sink.active {
 			return
 		}
-		due := int(elapsed_ns * sink.rate / ns_per_second)
-		want := min_int(sink.samples.len - sink.cursor, due + 2 * sink.buffer - sink.cursor)
+		due := int(elapsed * clip.sample_rate / ns_per_second)
+		want := min_int(sink.queue.total - sink.queue.sent, due + 2 * sink.buffer - sink.queue.sent)
 		count := min_int(want, audio.expect())
 		if count > 0 {
-			sink.cursor += audio.push(&sink.samples[sink.cursor], count)
+			samples := sink.queue.samples(clip, count, volume)
+			sink.queue.sent += audio.push(samples.data, count)
 		}
-		tail_ns := 2 * i64(sink.buffer) * ns_per_second / sink.rate
-		if sink.cursor == sink.samples.len && elapsed_ns >= duration_ns + tail_ns {
+		tail_ns := 2 * i64(sink.buffer) * ns_per_second / clip.sample_rate
+		if sink.queue.sent == sink.queue.total && elapsed >= remaining_ns + tail_ns {
 			sink.stop()
 		}
 	}
@@ -69,7 +63,7 @@ fn (mut sink DemoAudio) stop() {
 		if sink.active {
 			audio.shutdown()
 			sink.active = false
-			sink.samples = []
+			sink.queue = DemoQueue{}
 		}
 	}
 }

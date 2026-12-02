@@ -78,17 +78,21 @@ struct PlayerView {
 	updates chan PlayerSelection
 	decoded chan DecodeReady = chan DecodeReady{cap: 1}
 mut:
-	frame        media.VideoFrame
-	pending      ?DemoRate
-	generation   u64
-	decoding     bool
-	clip         ?DemoClip
-	clock        time.StopWatch
-	picture      int = -1
-	display_time i64 = -1
-	image        int
-	audio        DemoAudio
-	audio_status string
+	frame         media.VideoFrame
+	pending       ?DemoRate
+	generation    u64
+	decoding      bool
+	clip          ?DemoClip
+	clock         DemoClock
+	picture       int = -1
+	volume        int = 75
+	muted         bool
+	scrubbing     bool
+	resume_seek   bool
+	video_pressed bool
+	image         int
+	audio         DemoAudio
+	audio_status  string
 }
 
 fn read_selections(updates chan PlayerSelection) {
@@ -117,25 +121,18 @@ fn run_player(font_path string) {
 	}
 	mut window := ui.window(
 		title:            'Niconico Desktop V • プレイヤー'
-		width:            640
-		height:           400
-		min_width:        480
-		min_height:       340
+		width:            700
+		height:           500
+		min_width:        540
+		min_height:       380
 		font_path:        font_path
 		enable_dragndrop: false
 		on_init:          view.init
 		on_draw:          view.draw
 		on_quit_request:  view.close_audio
-		layout:           ui.column(
-			margin_:  20
-			spacing:  6
-			widths:   ui.stretch
-			heights:  [36.0, 32.0]
-			children: [
-				ui.label(id: 'player-title', clipping: true, text_size: 22),
-				ui.label(id: 'player-status', clipping: true, text_size: 15),
-			]
-		)
+		on_mouse_down:    view.video_press
+		on_mouse_up:      view.video_release
+		layout:           view.layout()
 	)
 	// Poll the channel on the render thread, including while the player is unfocused.
 	window.ui.gg.ui_mode = false
@@ -174,8 +171,7 @@ fn (mut view PlayerView) draw(window &ui.Window) {
 			if result.generation == view.generation {
 				if clip := result.clip {
 					view.clip = clip
-					view.audio_status = view.audio.start(clip)
-					view.clock = time.new_stopwatch()
+					view.move_playback(clip, 0, true)
 				} else {
 					mut status := window.get_or_panic[ui.Label]('player-status')
 					status.set_text('合成 HLS の復号に失敗しました。')
@@ -186,9 +182,11 @@ fn (mut view PlayerView) draw(window &ui.Window) {
 		else {}
 	}
 	if clip := view.clip {
+		view.finish_seek(window, clip)
 		view.draw_clip(window, clip)
 	} else {
 		view.draw_still(window)
+		view.show_controls(window, false, false, false)
 	}
 }
 
@@ -198,7 +196,9 @@ fn (mut view PlayerView) select_video(window &ui.Window, item PlayerSelection) {
 	view.clip = none
 	view.pending = none
 	view.picture = -1
-	view.display_time = -1
+	view.scrubbing = false
+	view.video_pressed = false
+	view.clock = DemoClock{}
 	view.frame = media.VideoFrame{}
 	gg.set_window_title('プレイヤー • ${item.title}')
 	mut heading := window.get_or_panic[ui.Label]('player-title')
@@ -252,40 +252,53 @@ fn decode_for_player(rate DemoRate, generation u64, result chan DecodeReady) {
 }
 
 fn (mut view PlayerView) draw_clip(window &ui.Window, clip DemoClip) {
-	elapsed := view.clock.elapsed().nanoseconds()
-	view.audio.pump(elapsed, clip.duration_ns)
+	wall_now := i64(time.sys_mono_now())
+	elapsed := view.clock.at(wall_now)
+	if view.clock.running {
+		view.audio.pump(clip, wall_now - view.clock.anchor_ns,
+			clip.duration_ns - view.clock.position_ns, view.volume)
+	}
 	now := if elapsed < clip.duration_ns { elapsed } else { clip.duration_ns }
-	picture := display_index(clip.pictures, now, view.picture)
+	// Look up from the start so a backward seek can select earlier frames.
+	picture := display_index(clip.pictures, now, -1)
 	mut graphics := window.get_ui().gg
 	if picture != view.picture {
 		view.picture = picture
-		graphics.update_pixel_data(view.image, clip.pictures[picture].rgba.data)
-	}
-	if picture >= 0 {
-		width, height := window.size()
-		const_top := 108
-		area := f32(min_int(width - 40, (height - const_top - 16) * demo_width / demo_height))
-		if area > 0 {
-			graphics.draw_image_by_id((width - area) / 2, const_top, area,
-				area * demo_height / demo_width, view.image)
+		if picture >= 0 {
+			graphics.update_pixel_data(view.image, clip.pictures[picture].rgba.data)
 		}
 	}
-	if now != view.display_time {
-		view.display_time = now
-		mut status := window.get_or_panic[ui.Label]('player-status')
-		stage := if elapsed >= clip.duration_ns { '再生完了' } else { '再生中' }
-		status.set_text('${stage} ${f64(now) / ns_per_second:.2f} 秒 • フレーム ${picture + 1}/${clip.pictures.len} • ${clip.sample_rate} Hz • ${view.audio_status}')
+	rect := view.video_rect(window)
+	if picture >= 0 && rect.width > 0 {
+		graphics.draw_image_by_id(rect.x, rect.y, rect.width, rect.height, view.image)
+	}
+	mut status := window.get_or_panic[ui.Label]('player-status')
+	ended := now >= clip.duration_ns
+	stage := if ended {
+		'再生完了'
+	} else if view.clock.running {
+		'再生中'
+	} else {
+		'一時停止'
+	}
+	status.set_text('${stage} ${f64(now) / ns_per_second:.2f} 秒 • フレーム ${picture + 1}/${clip.pictures.len} • ${clip.sample_rate} Hz ステレオ • ${view.audio_status}')
+	view.show_controls(window, true, view.clock.running, ended)
+	mut seek := window.get_or_panic[ui.Slider]('player-seek')
+	if !seek.dragging {
+		seek.val = f32(f64(now) * seek.max / clip.duration_ns)
 	}
 }
 
 fn (view &PlayerView) draw_still(window &ui.Window) {
 	// The original I_PCM test has neutral chroma.
+	canvas := window.get_or_panic[ui.Canvas]('player-video')
+	step := min_int(canvas.width, canvas.height) / 16
 	for y in 0 .. view.frame.height {
 		for x in 0 .. view.frame.width {
 			luma := int(view.frame.y[y * view.frame.width + x])
 			gray := u8((luma - 16) * 255 / 219)
-			window.ui.gg.draw_rect_filled(20 + x * 14, 108 + y * 14, 14, 14, gg.rgb(gray, gray,
-				gray))
+			window.ui.gg.draw_rect_filled(canvas.x + x * step, canvas.y + y * step, step, step, gg.rgb(gray,
+				gray, gray))
 		}
 	}
 }
