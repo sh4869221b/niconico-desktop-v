@@ -209,7 +209,7 @@ fn cabac_grid_verify_syntax(decoder AvcDecoder, samples []Sample) ! {
 		assert models.bin(mut entropy, 3 + int(left.i16) + int(above.i16))! == 1
 		assert entropy.terminate()! == 0
 		mb := avc_cabac_i16_macroblock(mut entropy, mut models, AvcCabacINeighbors{left, above},
-			0)!
+			0, false)!
 		assert mb.luma_mode == if pos >= 2 {
 			AvcPrediction.vertical
 		} else {

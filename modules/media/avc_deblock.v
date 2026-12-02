@@ -139,6 +139,7 @@ struct AvcDeblockPicture {
 	height       int
 	qps          []u8
 	transform8x8 []bool
+	intra_mbs    []bool
 	luma_counts  []u8
 	motion_cells []AvcMotionCell // One per luma 4x4 block. Empty for all-intra.
 }
@@ -146,7 +147,8 @@ struct AvcDeblockPicture {
 // 8.7.2.1. All inter partitions use the same reference picture. Only luma
 // coefficients set bS=2. Compare the vectors at the two adjacent 4x4 blocks.
 fn (picture AvcDeblockPicture) strength(mb_p int, mb_q int, block_p int, block_q int) int {
-	if picture.motion_cells.len == 0 {
+	if picture.motion_cells.len == 0
+		|| (picture.intra_mbs.len != 0 && (picture.intra_mbs[mb_p] || picture.intra_mbs[mb_q])) {
 		return if mb_p == mb_q { 3 } else { 4 }
 	}
 	if picture.luma_counts[block_p] != 0 || picture.luma_counts[block_q] != 0 {

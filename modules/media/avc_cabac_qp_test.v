@@ -274,7 +274,7 @@ fn (f CabacQpFixture) check_syntax(decoder AvcDecoder, samples []Sample) ! {
 		assert models.bin(mut entropy, 3 + int(left.i16) + int(above.i16))! == 1
 		assert entropy.terminate()! == 0
 		mb := avc_cabac_i16_macroblock(mut entropy, mut models, AvcCabacINeighbors{left, above},
-			previous_delta)!
+			previous_delta, false)!
 		previous_delta = mb.qp_delta
 		assert previous_delta == f.qps[0][pos] - qp
 		qp = avc_qp_after_delta(qp, previous_delta)

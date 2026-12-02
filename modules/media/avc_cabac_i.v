@@ -1,5 +1,11 @@
 module media
 
+enum AvcCabacIntraKind {
+	none
+	nxn
+	i16
+}
+
 fn avc_cabac_i_models(qp int) AvcCabacModels {
 	mut models := AvcCabacModels{}
 	for pair in avc_cabac_i_params {
@@ -91,12 +97,17 @@ fn (n AvcCabacINeighbors) chroma_edges() AvcCabacChromaEdges {
 	}
 }
 
-// Table 9-36 after the initial one and a zero termination bin.
+// Tables 9-36 and 9-37 after the initial one and a zero termination bin.
 fn avc_cabac_i16_macroblock(mut a AvcCabac, mut models AvcCabacModels,
-	n AvcCabacINeighbors, previous_delta int) !AvcCabacI16Macroblock {
-	has_luma_ac := models.bin(mut a, 6)! == 1
-	chroma_pattern := if models.bin(mut a, 7)! == 1 { 1 + models.bin(mut a, 8)! } else { 0 }
-	pred_mode := 2 * models.bin(mut a, 9)! + models.bin(mut a, 10)!
+	n AvcCabacINeighbors, previous_delta int, p_slice bool) !AvcCabacI16Macroblock {
+	has_luma_ac := models.bin(mut a, if p_slice { 18 } else { 6 })! == 1
+	chroma_pattern := if models.bin(mut a, if p_slice { 19 } else { 7 })! == 1 {
+		1 + models.bin(mut a, if p_slice { 19 } else { 8 })!
+	} else {
+		0
+	}
+	pred_mode := 2 * models.bin(mut a, if p_slice { 20 } else { 9 })! +
+		models.bin(mut a, if p_slice { 20 } else { 10 })!
 	chroma_mode := models.intra_chroma_mode(mut a, n)!
 	qp_delta := models.qp_delta(mut a, previous_delta)!
 	luma_dc := if models.bin(mut a, 85 + n.dc_inc(n.left.luma_dc, n.above.luma_dc))! == 1 {

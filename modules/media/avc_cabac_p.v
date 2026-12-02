@@ -310,6 +310,7 @@ fn (mut models AvcCabacModels) chroma(mut a AvcCabac, pattern int,
 }
 
 struct AvcCabacPMacroblock {
+	intra_kind     AvcCabacIntraKind
 	mb_type        u32
 	parts          [16]AvcCabacMotionPart
 	part_count     int
@@ -330,26 +331,22 @@ struct AvcCabacMotionPart {
 }
 
 struct AvcCabacPState {
-	pattern      AvcCabacPattern
-	skipped      bool
-	transform8x8 bool
-	luma_flags   int
-	cb_dc        bool
-	cr_dc        bool
-	cb_ac        int
-	cr_ac        int
+	AvcCabacIState
+	skipped bool
 }
 
 fn (mb AvcCabacPMacroblock) state() AvcCabacPState {
 	return AvcCabacPState{
-		pattern:      AvcCabacPattern{true, mb.pattern, mb.chroma_pattern}
-		skipped:      mb.skipped
-		transform8x8: mb.transform8x8
-		luma_flags:   mb.luma_flags
-		cb_dc:        mb.chroma.cb_dc.count != 0
-		cr_dc:        mb.chroma.cr_dc.count != 0
-		cb_ac:        mb.chroma.cb_ac.flags
-		cr_ac:        mb.chroma.cr_ac.flags
+		AvcCabacIState: AvcCabacIState{
+			pattern:      AvcCabacPattern{true, mb.pattern, mb.chroma_pattern}
+			transform8x8: mb.transform8x8
+			luma_flags:   mb.luma_flags
+			cb_dc:        mb.chroma.cb_dc.count != 0
+			cr_dc:        mb.chroma.cr_dc.count != 0
+			cb_ac:        mb.chroma.cb_ac.flags
+			cr_ac:        mb.chroma.cr_ac.flags
+		}
+		skipped:        mb.skipped
 	}
 }
 
@@ -397,11 +394,11 @@ fn (mut models AvcCabacModels) p_partitions(mut a AvcCabac, pos int, width int, 
 
 fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x8 bool,
 	n AvcCabacPNeighbors, previous_delta int, pos int, mut deltas AvcMotionGrid) !AvcCabacPMacroblock {
-	left_inter := n.left.pattern.present && !n.left.skipped
-	above_inter := n.above.pattern.present && !n.above.skipped
+	left_coded := n.left.pattern.present && !n.left.skipped
+	above_coded := n.above.pattern.present && !n.above.skipped
 	width := deltas.stride / 4
 	mut parts := [16]AvcCabacMotionPart{}
-	if models.bin(mut a, 11 + int(left_inter) + int(above_inter))! == 1 {
+	if models.bin(mut a, 11 + int(left_coded) + int(above_coded))! == 1 {
 		parts[0] = AvcCabacMotionPart{
 			geometry: avc_p_partition(pos, width, 0, 0)
 		}
@@ -413,7 +410,17 @@ fn avc_cabac_p_macroblock(mut a AvcCabac, mut models AvcCabacModels, transform8x
 	}
 	// Tables 9-37 and 9-41: 000=16x16, 011=16x8, 010=8x16, 001=P_8x8.
 	if models.bin(mut a, 14)! != 0 {
-		return error('High AVC CABAC P intra macroblocks are unsupported')
+		if models.bin(mut a, 17)! == 0 {
+			return AvcCabacPMacroblock{
+				intra_kind: .nxn
+			}
+		}
+		if a.terminate()! == 1 {
+			return error('High AVC CABAC P I_PCM is unsupported')
+		}
+		return AvcCabacPMacroblock{
+			intra_kind: .i16
+		}
 	}
 	split := models.bin(mut a, 15)! != 0
 	last_bin := models.bin(mut a, if split { 17 } else { 16 })!

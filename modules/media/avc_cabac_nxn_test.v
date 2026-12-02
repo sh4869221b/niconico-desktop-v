@@ -358,7 +358,8 @@ fn cabac_nxn_idr_syntax(decoder AvcDecoder, sample Sample) !(int, int, int) {
 			states[pos] = mb.state()
 		} else {
 			assert bins.terminate()! == 0
-			mb := avc_cabac_i16_macroblock(mut bins, mut models, neighbors, previous_delta)!
+			mb := avc_cabac_i16_macroblock(mut bins, mut models, neighbors, previous_delta,
+				false)!
 			previous_delta = mb.qp_delta
 			states[pos] = mb.state()
 		}

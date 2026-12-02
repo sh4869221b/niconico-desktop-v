@@ -199,6 +199,11 @@ fn avc_p_subpartition(mb int, mb_width int, region int, width int, height int, i
 struct AvcMotionCell {
 	vector AvcMotion
 	ready  bool
+	intra  bool
+}
+
+fn (cell AvcMotionCell) has_ref0() bool {
+	return cell.ready && !cell.intra
 }
 
 struct AvcMotionGrid {
@@ -222,12 +227,13 @@ fn (grid AvcMotionGrid) at(x int, y int) AvcMotionCell {
 }
 
 fn (mut grid AvcMotionGrid) store(part AvcPartition, vector AvcMotion) {
+	grid.store_cell(part, AvcMotionCell{ vector: vector, ready: true })
+}
+
+fn (mut grid AvcMotionGrid) store_cell(part AvcPartition, cell AvcMotionCell) {
 	for y in part.y / 4 .. (part.y + part.height) / 4 {
 		for x in part.x / 4 .. (part.x + part.width) / 4 {
-			grid.cells[y * grid.stride + x] = AvcMotionCell{
-				vector: vector
-				ready:  true
-			}
+			grid.cells[y * grid.stride + x] = cell
 		}
 	}
 }
@@ -244,13 +250,14 @@ fn avc_median(a int, b int, c int) int {
 	}
 }
 
-// 6.4.11.7, 8.4.1.1 and 8.4.1.3. Only available cells have refIdx=0.
+// 6.4.11.7, 8.4.1.1 and 8.4.1.3. Available intra cells have refIdx=-1.
 fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool) AvcMotion {
 	x := part.x / 4
 	y := part.y / 4
 	a := grid.at(x - 1, y)
 	b := grid.at(x, y - 1)
-	if skipped && (!a.ready || !b.ready || a.vector == AvcMotion{} || b.vector == AvcMotion{}) {
+	if skipped && (!a.ready || !b.ready || (a.has_ref0() && a.vector == AvcMotion{})
+		|| (b.has_ref0() && b.vector == AvcMotion{})) {
 		return AvcMotion{}
 	}
 	mut c := grid.at(x + part.width / 4, y - 1)
@@ -265,14 +272,14 @@ fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool) AvcMotion {
 	} else {
 		AvcMotionCell{}
 	}
-	if preferred.ready {
+	if preferred.has_ref0() {
 		return preferred.vector
 	}
-	if int(a.ready) + int(b.ready) + int(c.ready) == 1 {
-		if a.ready {
+	if int(a.has_ref0()) + int(b.has_ref0()) + int(c.has_ref0()) == 1 {
+		if a.has_ref0() {
 			return a.vector
 		}
-		if b.ready {
+		if b.has_ref0() {
 			return b.vector
 		}
 		return c.vector

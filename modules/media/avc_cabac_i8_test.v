@@ -91,7 +91,8 @@ fn avc_i8_idr_counts(decoder AvcDecoder, sample Sample) ![3]int {
 		}
 		if models.bin(mut entropy, 3 + int(neighbors.left.i16) + int(neighbors.above.i16))! != 0 {
 			assert entropy.terminate()! == 0
-			mb := avc_cabac_i16_macroblock(mut entropy, mut models, neighbors, delta)!
+			mb := avc_cabac_i16_macroblock(mut entropy, mut models, neighbors, delta,
+				false)!
 			delta = mb.qp_delta
 			states[index] = mb.state()
 			counts[2]++
@@ -153,7 +154,7 @@ fn avc_i8_check_picture(frame VideoFrame, reference []u8, index int, height int)
 	assert frame.cr == reference[first + y_size + c_size..first + y_size + 2 * c_size]
 }
 
-fn test_cabac_intra8_360p_pan_matches_ffmpeg_after_unsupported_p() ! {
+fn test_cabac_intra8_360p_pan_matches_ffmpeg_after_truncated_p() ! {
 	dir := os.getenv('NICO_AVC_CABAC_I8_TESTDATA')
 	if dir == '' {
 		return
@@ -170,10 +171,10 @@ fn test_cabac_intra8_360p_pan_matches_ffmpeg_after_unsupported_p() ! {
 	assert visible.len == 691200 && coded.len == 706560
 	for index, sample in pan {
 		if index == 1 {
-			if _ := decoder.decode(ordinary[1]) {
-				assert false, 'accepted an unsupported P-slice intra macroblock'
-			} else {
-				assert err.msg() == 'High AVC CABAC P intra macroblocks are unsupported'
+			mut truncated := ordinary[1].data[..ordinary[1].data.len / 2].clone()
+			binary.big_endian_put_u32(mut truncated, u32(truncated.len - 4))
+			if _ := decoder.decode(Sample{ ...ordinary[1], data: truncated }) {
+				assert false, 'accepted a truncated P slice'
 			}
 		}
 		out := decoder.decode(sample)!
