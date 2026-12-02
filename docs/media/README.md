@@ -9,7 +9,7 @@
 | `parse_playlist` | UTF-8 のマスター／メディアプレイリスト、画質候補、代替音声の参照、`EXT-X-MAP`、メディアシーケンス、discontinuity の境界と番号。URI は受信時の文字列を保持する。 |
 | `parse_init`、`demux_fragment` | 自己完結した初期化セグメントと、`default-base-is-moof` を使うフラグメント。`avc1`、`mp4a`、`trex`／`tfhd`／`trun` の既定値と上書き、`tfdt`、複数のランとトラック。 |
 | `decode_avc` | H.264 Baseline、8 ビット 4:2:0、プログレッシブ、デブロッキングの有効・無効。SPS/PPS 各1個と、単一 IDR スライス。I_PCM は最大 1920×1088。圧縮 Intra_4x4 と I_16x16 の対応範囲は [AVC 復号の詳細](h264-intra.md) を参照。 |
-| `new_avc_decoder`、`AvcDecoder.decode` | 直前の参照画像を1枚保持。限定 Baseline I/P と、最大40×23マクロブロックの High CABAC I4/I16/P を扱う。640×360 の表示クロップを照合済み。High の圧縮 I/P は輝度・色差残差、可変 QP、デブロッキングに対応。単一マクロブロックの I_PCM はフィルタ無効時に受理。 [Baseline の範囲](h264-inter.md)・[High CABAC の範囲](h264-cabac.md) |
+| `new_avc_decoder`、`AvcDecoder.decode` | 直前の参照画像を1枚保持。限定 Baseline I/P と、最大40×23マクロブロックの High CABAC I4/I8/I16/P を扱う。640×360 の表示クロップを照合済み。High の圧縮 I/P は輝度・色差残差、可変 QP、デブロッキングに対応。単一マクロブロックの I_PCM はフィルタ無効時に受理。 [Baseline の範囲](h264-inter.md)・[High CABAC の範囲](h264-cabac.md) |
 | `decode_aac`、`new_aac_decoder`、`AacDecoder.decode` | AAC-LC モノラル（SCE）／ステレオ（CPE）、44.1 / 48 kHz、1 チャネルあたり 1024 サンプル。長窓・開始窓・短窓・停止窓、正弦・KBD 窓、スペクトル符号表 1〜11、PNS、TNS。ステレオは共通窓と独立窓、帯域別 M/S を扱う。 |
 
 DTS は `tfdt` から各サンプルの duration を積算し、PTS は DTS に composition offset を加算します。オフセットは `trun` v0 では符号なし、v1 では符号付きです。値はトラック固有の整数 tick と timescale で返します。呼び出し側は再生時計へ変換し、discontinuity で状態を切り替えます。全ランの境界と重複を検証したあと、各サンプルのペイロードを独立してコピーします。コピーするペイロードの合計は入力フラグメント長以下（最大32 MiB）で、入力のバッファを解放・再利用しても返されたサンプルは保持されます。
@@ -180,6 +180,6 @@ v -skip-running -os windows -arch amd64 -o /tmp/media-test.exe modules/media/med
 
 ## 一般動画の再生に残る作業
 
-- H.264 は P のイントラ混在と8×8変換が次の対象。High では640×360の単一参照 I/Pとその符号化参照を画素単位で照合済み。小型の別系列で16×8・8×16・`P_8x8` の4種類のサブ分割を照合済み。 [High CABAC の試験](h264-cabac.md)・[B、並べ替え、複数参照の検証計画](h264-inter.md#実配信に向けた次の検証区切り)
+- High CABAC では640×360の未加工合成動画12画面と全スキップP、符号化参照を画素単位で照合済み。P内のI4/I8/I16とインター8×8変換を扱います。小型の別系列で16×8・8×16・`P_8x8` の4種類のサブ分割を照合済み。 [High CABAC の試験](h264-cabac.md)・[B、並べ替え、複数参照の検証計画](h264-inter.md#実配信に向けた次の検証区切り)
 - AAC は残りのフィル拡張と 960 サンプル構成への対応と実素材での検証を進める。
 - 許諾済みの素材から、必要なコンテナ機能とタイムラインの条件を確定する。別プレイリスト音声との同期、シーク、停止と再開、Windows での映像・音声出力を統合して実機で確かめる。

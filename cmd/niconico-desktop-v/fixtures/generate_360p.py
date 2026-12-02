@@ -15,13 +15,14 @@ def video_hashes(path):
     ]).splitlines()
 
 
-def mux(video, output, rate, left, right):
+def mux(video, output, rate, left, right, frames=12):
     output.mkdir(parents=True, exist_ok=True)
+    duration = frames / 30
     # Keep video starting at tick zero while AAC retains its priming frame.
     subprocess.run([
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
         "-i", video, "-f", "lavfi", "-i",
-        f"aevalsrc=0.08*sin(2*PI*{left}*t)|0.045*sin(2*PI*{right}*t):s={rate}:d=0.4:c=stereo",
+        f"aevalsrc=0.08*sin(2*PI*{left}*t)|0.045*sin(2*PI*{right}*t):s={rate}:d={duration}:c=stereo",
         "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
         "-af", "asetpts=PTS+1024/SR/TB",
         "-profile:a", "aac_low", "-b:a", "128k", "-aac_pns", "0", "-aac_tns", "0",
@@ -32,10 +33,10 @@ def mux(video, output, rate, left, right):
     ], cwd=output, check=True)
     playlist = output / "clip.m3u8"
     text = playlist.read_text()
-    assert text.count("#EXTINF:") == 1 and "#EXTINF:0.400000,\nseg0.m4s\n" in text
+    assert text.count("#EXTINF:") == 1 and f"#EXTINF:{duration:.6f},\nseg0.m4s\n" in text
     playlist.write_text(text.replace("#EXT-X-TARGETDURATION:0\n", "#EXT-X-TARGETDURATION:1\n"))
     expected = video_hashes(video)
-    assert len(expected) == 12 and video_hashes(playlist) == expected
+    assert len(expected) == frames and video_hashes(playlist) == expected
 
 
 def main():

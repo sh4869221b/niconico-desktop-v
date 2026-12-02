@@ -53,13 +53,14 @@ fn avc_read_crop(mut r Bits, chroma_width u32, chroma_height u32) !AvcCrop {
 }
 
 struct Pps {
-	id               u32
-	initial_qp       int
-	l0_default       u32
-	chroma_qp_offset int
-	deblocking_flag  bool
-	cabac            bool
-	transform8x8     bool
+	id                u32
+	initial_qp        int
+	l0_default        u32
+	chroma_qp_offset  int
+	deblocking_flag   bool
+	cabac             bool
+	transform8x8      bool
+	constrained_intra bool
 }
 
 fn nal_rbsp(nal []u8, nal_type u8) ![]u8 {
@@ -223,7 +224,7 @@ fn avc_pps(nal []u8, sps Sps, high bool) !Pps {
 		return error('invalid AVC quantization parameters')
 	}
 	deblocking := r.read(1)! != 0
-	r.read(1)! // constrained_intra_pred_flag has no effect in an all-intra slice.
+	constrained_intra := r.read(1)! == 1
 	if r.read(1)! != 0 {
 		return error('unsupported AVC redundant pictures')
 	}
@@ -242,13 +243,14 @@ fn avc_pps(nal []u8, sps Sps, high bool) !Pps {
 		r.trailing_rbsp()!
 	}
 	return Pps{
-		id:               id
-		initial_qp:       26 + qp
-		l0_default:       l0_default
-		chroma_qp_offset: chroma_qp
-		deblocking_flag:  deblocking
-		cabac:            high
-		transform8x8:     transform8x8
+		id:                id
+		initial_qp:        26 + qp
+		l0_default:        l0_default
+		chroma_qp_offset:  chroma_qp
+		deblocking_flag:   deblocking
+		cabac:             high
+		transform8x8:      transform8x8
+		constrained_intra: constrained_intra
 	}
 }
 

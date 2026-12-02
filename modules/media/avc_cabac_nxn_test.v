@@ -271,13 +271,13 @@ fn test_cabac_native_mixed_boundary_geometries() ! {
 	}
 }
 
-fn test_cabac_native_intra8x8_rejects_at_transform_flag() ! {
+fn test_cabac_native_intra8x8_rejects_nonzero_slice_padding() ! {
 	mut decoder := new_avc_decoder(cabac_nxn_track(cabac_i8_avcc)!)!
 	assert decoder.pps.transform8x8
 	if _ := decoder.decode(cabac_nxn_sample(cabac_i8_sample, 0)!) {
-		assert false, 'accepted an Intra_8x8 macroblock'
+		assert false, 'accepted nonzero CABAC padding after Intra_8x8'
 	} else {
-		assert err.msg() == 'High AVC CABAC Intra_8x8 is unsupported'
+		assert err.msg() == 'nonzero codec alignment padding'
 	}
 }
 
@@ -343,8 +343,9 @@ fn cabac_nxn_idr_syntax(decoder AvcDecoder, sample Sample) !(int, int, int) {
 		above := if row > 0 { states[pos - width] } else { AvcCabacIState{} }
 		neighbors := AvcCabacINeighbors{left, above}
 		if models.bin(mut bins, 3 + int(left.i16) + int(above.i16))! == 0 {
+			assert models.bin(mut bins, neighbors.transform_context())! == 0
 			mb := avc_cabac_i4_macroblock(mut bins, mut models, neighbors, previous_delta,
-				decoder.pps.transform8x8, x, row, width * 4, mut modes)!
+				x, row, width * 4, mut modes)!
 			i4_mask |= 1 << pos
 			i4_count++
 			for y in 0 .. 4 {
@@ -359,7 +360,8 @@ fn cabac_nxn_idr_syntax(decoder AvcDecoder, sample Sample) !(int, int, int) {
 			states[pos] = mb.state()
 		} else {
 			assert bins.terminate()! == 0
-			mb := avc_cabac_i16_macroblock(mut bins, mut models, neighbors, previous_delta)!
+			mb := avc_cabac_i16_macroblock(mut bins, mut models, neighbors, previous_delta,
+				false)!
 			previous_delta = mb.qp_delta
 			states[pos] = mb.state()
 		}

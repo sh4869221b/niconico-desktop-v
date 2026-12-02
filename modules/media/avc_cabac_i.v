@@ -1,10 +1,17 @@
 module media
 
+enum AvcCabacIntraKind {
+	none
+	nxn
+	i16
+}
+
 fn avc_cabac_i_models(qp int) AvcCabacModels {
 	mut models := AvcCabacModels{}
 	for pair in avc_cabac_i_params {
 		models.contexts[pair[0]] = avc_cabac_context(i8(pair[1]), i8(pair[2]), qp)
 	}
+	models.init_i8(qp)
 	return models
 }
 
@@ -19,15 +26,16 @@ struct AvcCabacI16Macroblock {
 }
 
 struct AvcCabacIState {
-	pattern     AvcCabacPattern
-	i16         bool
-	chroma_mode int
-	luma_dc     bool
-	luma_flags  int
-	cb_dc       bool
-	cr_dc       bool
-	cb_ac       int
-	cr_ac       int
+	pattern      AvcCabacPattern
+	i16          bool
+	transform8x8 bool
+	chroma_mode  int
+	luma_dc      bool
+	luma_flags   int
+	cb_dc        bool
+	cr_dc        bool
+	cb_ac        int
+	cr_ac        int
 }
 
 fn (mb AvcCabacI16Macroblock) state() AvcCabacIState {
@@ -47,6 +55,11 @@ fn (mb AvcCabacI16Macroblock) state() AvcCabacIState {
 struct AvcCabacINeighbors {
 	left  AvcCabacIState
 	above AvcCabacIState
+}
+
+// Eq. 9-20. Unavailable and I16 neighbours have an inferred zero flag.
+fn (n AvcCabacINeighbors) transform_context() int {
+	return 399 + int(n.left.transform8x8) + int(n.above.transform8x8)
 }
 
 // Eq. 9-19: unavailable neighbours contribute one for the current intra MB.
@@ -84,12 +97,17 @@ fn (n AvcCabacINeighbors) chroma_edges() AvcCabacChromaEdges {
 	}
 }
 
-// Table 9-36 after the initial one and a zero termination bin.
+// Tables 9-36 and 9-37 after the initial one and a zero termination bin.
 fn avc_cabac_i16_macroblock(mut a AvcCabac, mut models AvcCabacModels,
-	n AvcCabacINeighbors, previous_delta int) !AvcCabacI16Macroblock {
-	has_luma_ac := models.bin(mut a, 6)! == 1
-	chroma_pattern := if models.bin(mut a, 7)! == 1 { 1 + models.bin(mut a, 8)! } else { 0 }
-	pred_mode := 2 * models.bin(mut a, 9)! + models.bin(mut a, 10)!
+	n AvcCabacINeighbors, previous_delta int, p_slice bool) !AvcCabacI16Macroblock {
+	has_luma_ac := models.bin(mut a, if p_slice { 18 } else { 6 })! == 1
+	chroma_pattern := if models.bin(mut a, if p_slice { 19 } else { 7 })! == 1 {
+		1 + models.bin(mut a, if p_slice { 19 } else { 8 })!
+	} else {
+		0
+	}
+	pred_mode := 2 * models.bin(mut a, if p_slice { 20 } else { 9 })! +
+		models.bin(mut a, if p_slice { 20 } else { 10 })!
 	chroma_mode := models.intra_chroma_mode(mut a, n)!
 	qp_delta := models.qp_delta(mut a, previous_delta)!
 	luma_dc := if models.bin(mut a, 85 + n.dc_inc(n.left.luma_dc, n.above.luma_dc))! == 1 {

@@ -50,6 +50,7 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
 	mut states := []AvcCabacIState{len: blocks}
 	mut modes := []u8{len: blocks * 16, init: avc_intra4_dc}
 	mut filter_qps := []u8{len: blocks}
+	mut filter_transforms := []bool{len: blocks}
 	mut qp := slice.qp
 	mut previous_delta := 0
 	for pos in 0 .. blocks {
@@ -61,40 +62,35 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
 		}
 		// Table 9-36: zero selects I_NxN; a one followed by a terminating
 		// one selects I_PCM. Available I_NxN neighbours contribute zero.
-		if models.bin(mut a, 3 + int(n.left.i16) + int(n.above.i16))! == 0 {
-			mb := avc_cabac_i4_macroblock(mut a, mut models, n, previous_delta, pps.transform8x8,
-				x, row, y.stride / 4, mut modes)!
-			previous_delta = mb.qp_delta
-			qp = avc_qp_after_delta(qp, mb.qp_delta)
-			mb.reconstruct(x, row, qp, avc_chroma_qp(qp, pps.chroma_qp_offset), modes, mut
-				y, mut cb, mut cr)!
-			states[pos] = mb.state()
-		} else {
-			if a.terminate()! == 1 {
-				if blocks != 1 {
-					return error('High AVC CABAC I_PCM requires a single macroblock')
-				}
-				if slice.deblock.enabled {
-					return error('High AVC CABAC I_PCM requires disabled deblocking')
-				}
-				return avc_cabac_pcm(sample, a)
+		is_i16 := models.bin(mut a, 3 + int(n.left.i16) + int(n.above.i16))! == 1
+		if is_i16 && a.terminate()! == 1 {
+			if blocks != 1 {
+				return error('High AVC CABAC I_PCM requires a single macroblock')
 			}
-			mb := avc_cabac_i16_macroblock(mut a, mut models, n, previous_delta)!
-			previous_delta = mb.qp_delta
-			qp = avc_qp_after_delta(qp, mb.qp_delta)
-			mb.reconstruct(x, row, qp, avc_chroma_qp(qp, pps.chroma_qp_offset), mut y, mut
-				cb, mut cr)!
-			states[pos] = mb.state()
+			if slice.deblock.enabled {
+				return error('High AVC CABAC I_PCM requires disabled deblocking')
+			}
+			return avc_cabac_pcm(sample, a)
 		}
+		state, next_qp, delta := avc_cabac_apply_intra(mut a, mut models, if is_i16 {
+			AvcCabacIntraKind.i16
+		} else {
+			AvcCabacIntraKind.nxn
+		}, pps, false, n, x, row, qp, previous_delta, mut modes, mut y, mut cb, mut cr)!
+		qp = next_qp
+		previous_delta = delta
+		states[pos] = state
+		filter_transforms[pos] = state.transform8x8
 		filter_qps[pos] = u8(qp)
 		a.end_macroblock(pos + 1 == blocks)!
 	}
 	// Intra prediction uses unfiltered edges until the picture is complete.
 	if slice.deblock.enabled {
 		picture := AvcDeblockPicture{
-			width:  sps.mb_width
-			height: sps.mb_height
-			qps:    filter_qps
+			width:        sps.mb_width
+			height:       sps.mb_height
+			qps:          filter_qps
+			transform8x8: filter_transforms
 		}
 		slice.deblock.plane(mut y, picture, 0)
 		slice.deblock.plane(mut cb, picture, pps.chroma_qp_offset)
@@ -143,7 +139,10 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
 	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
 	mut states := []AvcCabacPState{len: blocks}
+	mut modes := []u8{len: blocks * 16, init: avc_intra4_dc}
 	mut filter_qps := []u8{len: blocks}
+	mut filter_transforms := []bool{len: blocks}
+	mut filter_intra := []bool{len: blocks}
 	mut deltas := avc_motion_grid(sps.mb_width, sps.mb_height)
 	mut motion_grid := avc_motion_grid(sps.mb_width, sps.mb_height)
 	mut qp := slice_qp
@@ -157,34 +156,48 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		}
 		mb := avc_cabac_p_macroblock(mut a, mut models, pps.transform8x8, n, previous_delta,
 			pos, mut deltas)!
-		previous_delta = mb.qp_delta
-		qp = avc_qp_after_delta(qp, mb.qp_delta)
+		if mb.intra_kind != .none {
+			if pps.constrained_intra {
+				return error('High AVC CABAC constrained intra prediction in P is unsupported')
+			}
+			neighbors := AvcCabacINeighbors{n.left.AvcCabacIState, n.above.AvcCabacIState}
+			state, next_qp, delta := avc_cabac_apply_intra(mut a, mut models, mb.intra_kind,
+				pps, true, neighbors, x, row, qp, previous_delta, mut modes, mut y, mut
+				cb, mut cr)!
+			qp = next_qp
+			previous_delta = delta
+			states[pos] = AvcCabacPState{
+				AvcCabacIState: state
+			}
+			filter_intra[pos] = true
+			// A decoded intra neighbour is spatially available, with refIdx=-1.
+			motion_grid.store_cell(avc_p_partition(pos, sps.mb_width, 0, 0), AvcMotionCell{
+				ready: true
+				intra: true
+			})
+		} else {
+			previous_delta = mb.qp_delta
+			qp = avc_qp_after_delta(qp, mb.qp_delta)
+			chroma_qp := avc_chroma_qp(qp, pps.chroma_qp_offset)
+			for index in 0 .. mb.part_count {
+				part := mb.parts[index].geometry
+				mvd := mb.parts[index].mvd
+				predictor := motion_grid.predict(part, mb.skipped)
+				motion := AvcMotion{
+					x: predictor.x + mvd.x
+					y: predictor.y + mvd.y
+				}
+				avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
+					cb.pixels, mut cr.pixels)!
+				motion_grid.store(part, motion)
+			}
+			y.add_cabac_p_luma(x, row, mb, qp)!
+			cb.add_cabac_chroma(x, row, mb.chroma.cb_dc, mb.chroma.cb_ac, chroma_qp)!
+			cr.add_cabac_chroma(x, row, mb.chroma.cr_dc, mb.chroma.cr_ac, chroma_qp)!
+			states[pos] = mb.state()
+		}
 		filter_qps[pos] = u8(qp)
-		chroma_qp := avc_chroma_qp(qp, pps.chroma_qp_offset)
-		for index in 0 .. mb.part_count {
-			part := mb.parts[index].geometry
-			mvd := mb.parts[index].mvd
-			predictor := motion_grid.predict(part, mb.skipped)
-			motion := AvcMotion{
-				x: predictor.x + mvd.x
-				y: predictor.y + mvd.y
-			}
-			avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
-				cb.pixels, mut cr.pixels)!
-			motion_grid.store(part, motion)
-		}
-		for index, block in mb.luma_blocks {
-			if block.count != 0 {
-				col4 := x * 4 + index % 4
-				row4 := row * 4 + index / 4
-				y.counts[row4 * (y.stride / 4) + col4] = block.count
-				dc := avc_scale4(block.values[0], qp, 0)!
-				y.add_residual_block(col4, row4, block.values, dc, qp)!
-			}
-		}
-		cb.add_cabac_chroma(x, row, mb.chroma.cb_dc, mb.chroma.cb_ac, chroma_qp)!
-		cr.add_cabac_chroma(x, row, mb.chroma.cr_dc, mb.chroma.cr_ac, chroma_qp)!
-		states[pos] = mb.state()
+		filter_transforms[pos] = states[pos].transform8x8
 		a.end_macroblock(pos + 1 == blocks)!
 	}
 	if deblock.enabled {
@@ -192,6 +205,8 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			width:        sps.mb_width
 			height:       sps.mb_height
 			qps:          filter_qps
+			transform8x8: filter_transforms
+			intra_mbs:    filter_intra
 			luma_counts:  y.counts
 			motion_cells: motion_grid.cells
 		}
@@ -200,4 +215,63 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
 	return avc_cabac_frame(sample, width, height, y.pixels, cb.pixels, cr.pixels)
+}
+
+fn (mut plane AvcPlane) add_cabac_p_luma(x int, row int, mb AvcCabacPMacroblock, qp int) ! {
+	stride4 := plane.stride / 4
+	if mb.transform8x8 {
+		for index in 0 .. 4 {
+			if mb.pattern & (1 << index) != 0 {
+				plane.add_residual8(x * 2 + index % 2, row * 2 + index / 2, mb.luma8[index],
+					qp)!
+			}
+		}
+		// 8.7.2.1. An 8x8 block with coefficients gives bS=2 at every
+		// eligible edge segment touching its footprint, including chroma.
+		for index in 0 .. 16 {
+			if mb.luma_flags & (1 << index) != 0 {
+				plane.counts[(row * 4 + index / 4) * stride4 + x * 4 + index % 4] = 1
+			}
+		}
+		return
+	}
+	for index, block in mb.luma_blocks {
+		if block.count != 0 {
+			col4 := x * 4 + index % 4
+			row4 := row * 4 + index / 4
+			plane.counts[row4 * stride4 + col4] = block.count
+			dc := avc_scale4(block.values[0], qp, 0)!
+			plane.add_residual_block(col4, row4, block.values, dc, qp)!
+		}
+	}
+}
+
+// The two slice types share prediction and reconstruction. I16's type
+// suffix uses slice-specific contexts in avc_cabac_i16_macroblock.
+fn avc_cabac_apply_intra(mut a AvcCabac, mut models AvcCabacModels, kind AvcCabacIntraKind,
+	pps Pps, p_slice bool, n AvcCabacINeighbors, x int, row int, qp int, previous_delta int,
+	mut modes []u8, mut y AvcPlane, mut cb AvcPlane, mut cr AvcPlane) !(AvcCabacIState, int, int) {
+	if kind == .i16 {
+		mb := avc_cabac_i16_macroblock(mut a, mut models, n, previous_delta, p_slice)!
+		next_qp := avc_qp_after_delta(qp, mb.qp_delta)
+		mb.reconstruct(x, row, next_qp, avc_chroma_qp(next_qp, pps.chroma_qp_offset), mut
+			y, mut cb, mut cr)!
+		return mb.state(), next_qp, mb.qp_delta
+	}
+
+	stride4 := y.stride / 4
+	if pps.transform8x8 && models.bin(mut a, n.transform_context())! == 1 {
+		mb := avc_cabac_i8_macroblock(mut a, mut models, n, previous_delta, x, row, stride4, mut
+			modes)!
+		next_qp := avc_qp_after_delta(qp, mb.qp_delta)
+		mb.reconstruct(x, row, next_qp, avc_chroma_qp(next_qp, pps.chroma_qp_offset),
+			modes, mut y, mut cb, mut cr)!
+		return mb.state(), next_qp, mb.qp_delta
+	}
+	mb := avc_cabac_i4_macroblock(mut a, mut models, n, previous_delta, x, row, stride4, mut
+		modes)!
+	next_qp := avc_qp_after_delta(qp, mb.qp_delta)
+	mb.reconstruct(x, row, next_qp, avc_chroma_qp(next_qp, pps.chroma_qp_offset), modes, mut
+		y, mut cb, mut cr)!
+	return mb.state(), next_qp, mb.qp_delta
 }

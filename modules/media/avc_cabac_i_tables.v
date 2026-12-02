@@ -171,10 +171,12 @@ const avc_cabac_i_params = [
 	[65, 4, 86]!,
 	[66, 0, 97]!,
 	[67, -7, 72]!,
-	// 4x4 prediction mode and transform size.
+	// Intra NxN prediction mode and transform size.
 	[68, 13, 41]!,
 	[69, 3, 62]!,
 	[399, 31, 21]!,
+	[400, 31, 31]!,
+	[401, 25, 50]!,
 	// Intra_4x4 coded block pattern and luma CBF.
 	[73, -17, 127]!,
 	[74, -13, 102]!,

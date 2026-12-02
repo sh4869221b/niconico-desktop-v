@@ -20,3 +20,23 @@ v -cc gcc -d demo_audio -d demo_360p -path "$PWD/modules|@vlib|@vmodules" -o "$r
 ```
 
 ローカル用の素材を別ディレクトリに再生成するには `python3 -B cmd/niconico-desktop-v/fixtures/generate_360p.py "$reference/mux"` を使います。生成環境は FFmpeg 7.1.5 と libx264 r3108 です。V のデコーダーテストは12枚の表示領域と符号化領域を参照 Y′CbCr と比較し、プレイヤーテストは実際にアップロードする RGBA の先頭・途中・末尾を比較します。各合成 HLS は1本の映像トラックと1本のステレオ音声トラックで構成されます。一般動画の AVC プロファイルや参照構造、公開配信の取得、Windows 実機での再生はこの検証の範囲外です。
+
+## 2秒のネイティブ x264 プレビュー
+
+`-d demo_native_preview` の合成ビルドでは、`--fixture` の A/V デモが通常の合成 `testsrc2` の連続60フレームを再生します。640×360、30 fps、High CABAC の単一 GOP で、1枚目の IDR と単一参照の P 59枚を使います。すべての隣接フレームに画素の変化があります。AAC-LC は44.1／48 kHzのステレオです。0.4秒の検証素材は `-d demo_360p` で使えます。
+
+FFmpeg 7.1.5 と stock libx264 r3108 の `veryfast`、固定基準 QP 18、選定したフレーム別 QP で一度に符号化します。映像入力は FFmpeg から得たフレーム順を保ち、符号化後の VCL をバイト単位で保持します。SPS/PPS は `avcC`、映像と AAC は単一の合成 fMP4 HLS へ格納します。B、重み付き P、複数参照の追加はこの検証に含みません。固定 QP 18 の対照には厳格な CABAC 末尾検査で拒否される画像があります。 [固定 QP の末尾検証](h264-cabac-tail.md)
+
+```sh
+reference=$(mktemp -d)
+python3 -B cmd/niconico-desktop-v/fixtures/generate_native_preview.py "$reference/mux" \
+  --references "$reference/reference"
+v -cc gcc modules/media/avc_cabac_preview_test.v
+v -cc gcc -d demo_audio -d demo_native_preview -path "$PWD/modules|@vlib|@vmodules" \
+  cmd/niconico-desktop-v/player_test.v
+v -cc gcc -d demo_audio -d demo_native_preview -path "$PWD/modules|@vlib|@vmodules" \
+  -o "$reference/niconico-v" cmd/niconico-desktop-v
+"$reference/niconico-v" --fixture
+```
+
+テストは表示用640×360の Y′CbCr、符号化参照640×368、GUI に渡す RGBA を60枚すべて比較します。映像の DTS と PTS は 0〜59 の 1/30 秒刻みで、末尾は2秒です。両レートとも音声の PTS は0から始まり、AAC の先頭フレームを含めて各チャネル89,224または97,024サンプルです。合成プレイヤーは再生開始前に60枚の RGBA を保持します。公開動画は公式スナップショットから詳細を取得し、再生は未対応と表示します。 [公開サービスの範囲](../public-service-contract.md)

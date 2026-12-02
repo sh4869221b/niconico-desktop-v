@@ -2,7 +2,7 @@ module main
 
 import danmaku
 
-$if demo_360p ? {
+$if demo_360p ? || demo_native_preview ? {
 	import crypto.sha256
 }
 
@@ -54,8 +54,20 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 	for rate in [DemoRate.hz44100, .hz48000] {
 		clip := decode_demo_clip(rate)!
 		expected_rate := if rate == .hz44100 { 44100 } else { 48000 }
-		source_ns := $if demo_360p ? { i64(400_000_000) } $else { 3 * ns_per_second }
-		picture_count := $if demo_360p ? { 12 } $else { 36 }
+		source_ns := $if demo_native_preview ? {
+			2 * ns_per_second
+		} $else $if demo_360p ? {
+			i64(400_000_000)
+		} $else {
+			3 * ns_per_second
+		}
+		picture_count := $if demo_native_preview ? {
+			60
+		} $else $if demo_360p ? {
+			12
+		} $else {
+			36
+		}
 		assert clip.sample_rate == expected_rate
 		// The mux retains the first AAC priming frame.
 		assert clip.channels == 2
@@ -82,20 +94,32 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		audio_end := clip.audio_ns +
 			presentation_ns(clip.pcm.len / clip.channels, u32(expected_rate))
 		end_offset := clip.pictures.last().end_ns - audio_end
-		$if demo_360p ? {
+		$if demo_360p ? || demo_native_preview ? {
 			assert clip.pictures.last().end_ns == source_ns
 			assert end_offset == -presentation_ns(1024, u32(expected_rate))
 			for i, picture in clip.pictures {
 				assert picture.pts_ns == presentation_ns(i, 30)
 			}
 			// Reference CABAC planes converted to the player's BT.601 RGBA layout.
-			for index, expected in {
-				0:  '17dbc3091d15558786d9c16f45e0234ced3a44ecb8630c9ccb2cb714306f9b82'
-				4:  '6aa4fda2dc9a14e94a5614c66b6c9809433c265e1e1666de7e6701a9e3cf1633'
-				11: 'f5a969c147bb14d0d33936bf3c4209357da0136da8ca56cbb568e8c5046ed98b'
-			} {
-				assert clip.pictures[index].rgba.len == 640 * 360 * 4
-				assert sha256.sum(clip.pictures[index].rgba).hex() == expected
+			$if demo_native_preview ? {
+				mut rgba := sha256.new()
+				for i, picture in clip.pictures {
+					assert picture.rgba.len == 640 * 360 * 4
+					if i > 0 {
+						assert picture.rgba != clip.pictures[i - 1].rgba
+					}
+					rgba.write(picture.rgba)!
+				}
+				assert rgba.sum([]).hex() == 'd85b5101e297e78b8ddd0155eda6ee56c2ed4b257ce347afdfa720e6e6f7717b'
+			} $else {
+				for index, expected in {
+					0:  '17dbc3091d15558786d9c16f45e0234ced3a44ecb8630c9ccb2cb714306f9b82'
+					4:  '6aa4fda2dc9a14e94a5614c66b6c9809433c265e1e1666de7e6701a9e3cf1633'
+					11: 'f5a969c147bb14d0d33936bf3c4209357da0136da8ca56cbb568e8c5046ed98b'
+				} {
+					assert clip.pictures[index].rgba.len == 640 * 360 * 4
+					assert sha256.sum(clip.pictures[index].rgba).hex() == expected
+				}
 			}
 		} $else {
 			video_tick := presentation_ns(1, 12288)

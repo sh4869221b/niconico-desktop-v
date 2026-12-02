@@ -138,6 +138,8 @@ struct AvcDeblockPicture {
 	width        int // Macroblocks.
 	height       int
 	qps          []u8
+	transform8x8 []bool
+	intra_mbs    []bool
 	luma_counts  []u8
 	motion_cells []AvcMotionCell // One per luma 4x4 block. Empty for all-intra.
 }
@@ -145,7 +147,8 @@ struct AvcDeblockPicture {
 // 8.7.2.1. All inter partitions use the same reference picture. Only luma
 // coefficients set bS=2. Compare the vectors at the two adjacent 4x4 blocks.
 fn (picture AvcDeblockPicture) strength(mb_p int, mb_q int, block_p int, block_q int) int {
-	if picture.motion_cells.len == 0 {
+	if picture.motion_cells.len == 0
+		|| (picture.intra_mbs.len != 0 && (picture.intra_mbs[mb_p] || picture.intra_mbs[mb_q])) {
 		return if mb_p == mb_q { 3 } else { 4 }
 	}
 	if picture.luma_counts[block_p] != 0 || picture.luma_counts[block_q] != 0 {
@@ -179,6 +182,11 @@ fn (filter AvcDeblock) plane(mut plane AvcPlane, picture AvcDeblockPicture, chro
 				neighbor := if vertical { x > 0 } else { y > 0 }
 				first := if neighbor { 0 } else { 4 }
 				for offset := first; offset < size; offset += 4 {
+					// 8.7.1: 8x8 luma transforms have no internal edge at 4 or 12.
+					if !chroma && offset % 8 != 0 && picture.transform8x8.len != 0
+						&& picture.transform8x8[mb] {
+						continue
+					}
 					mb_p := if offset == 0 { mb - mb_across } else { mb }
 					mut prev_qp := qp
 					if mb_p != mb {
