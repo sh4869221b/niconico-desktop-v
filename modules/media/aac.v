@@ -250,8 +250,9 @@ fn aac_next_element(mut r Bits) !u32 {
 		if bytes == 0 {
 			continue
 		}
-		if r.read(4)! != 0 { // EXT_FILL, including FFmpeg's encoder identification
-			return error('unsupported AAC fill extension')
+		extension := r.read(4)!
+		if extension != 0 { // EXT_FILL, including FFmpeg's encoder identification
+			return error('unsupported AAC fill extension type ${extension}')
 		}
 		remaining := bytes * 8 - 4
 		if remaining > r.data.len * 8 - r.pos {
@@ -553,8 +554,10 @@ fn aac_channel_spectrum(mut r Bits, rate int, common_info ?AacIcs) !AacSpectrum 
 	info := common_info or { aac_ics(mut r, rate)! }
 	codebooks := aac_section_data(mut r, info)!
 	scales := aac_scalefactors(mut r, codebooks, gain, info.window_size)!
-	if r.read(1)! != 0 {
-		return error('unsupported AAC pulse data')
+	mut pulses := if r.read(1)! != 0 {
+		aac_read_pulses(mut r, info, codebooks)!
+	} else {
+		AacPulses{}
 	}
 	tns_filters := if r.read(1)! != 0 { aac_read_tns(mut r, info, rate)! } else { []AacTnsFilter{} }
 	if r.read(1)! != 0 {
@@ -575,7 +578,13 @@ fn aac_channel_spectrum(mut r Bits, rate int, common_info ?AacIcs) !AacSpectrum 
 		for band in 0 .. info.max_sfb {
 			index := group * info.max_sfb + band
 			book := codebooks[index]
+			start, end := info.band_offsets[band], info.band_offsets[band + 1]
 			if book == 0 {
+				for pulses.before(end) {
+					bin := pulses.entries[pulses.next].bin
+					coefficient := pulses.restore(bin, 0)!
+					spectrum.bins[bin] = aac_inverse_quantize(coefficient, aac_zero_band_gain / f64(info.window_size))
+				}
 				continue
 			}
 			if book == aac_noise_codebook {
@@ -583,16 +592,19 @@ fn aac_channel_spectrum(mut r Bits, rate int, common_info ?AacIcs) !AacSpectrum 
 				continue
 			}
 			count := if book <= 4 { 4 } else { 2 }
-			start, end := info.band_offsets[band], info.band_offsets[band + 1]
 			for window in group_base .. group_base + length {
 				base := window * info.window_size
 				for bin := start; bin < end; bin += count {
-					values := aac_spectral_tuple(mut r, book, count)!
+					mut values := aac_spectral_tuple(mut r, book, count)!
+					// Pulse positions are ordered and belong to one long window.
+					for pulses.before(bin + count) {
+						target := pulses.entries[pulses.next].bin
+						index_in_tuple := target - bin
+						values[index_in_tuple] = pulses.restore(target, values[index_in_tuple])!
+					}
 					for i in 0 .. count {
-						coefficient := values[i]
-						sign := if coefficient < 0 { -1.0 } else { 1.0 }
-						spectrum.bins[base + bin + i] = sign * math.pow(f64(math.abs(coefficient)),
-							4.0 / 3.0) * scales[index]
+						spectrum.bins[base + bin + i] = aac_inverse_quantize(values[i],
+							scales[index])
 					}
 				}
 			}
@@ -604,4 +616,10 @@ fn aac_channel_spectrum(mut r Bits, rate int, common_info ?AacIcs) !AacSpectrum 
 		gains: noise_gains
 	}
 	return spectrum
+}
+
+@[inline]
+fn aac_inverse_quantize(coefficient int, scale f64) f64 {
+	sign := if coefficient < 0 { -1.0 } else { 1.0 }
+	return sign * math.pow(f64(math.abs(coefficient)), 4.0 / 3.0) * scale
 }
