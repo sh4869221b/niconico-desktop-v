@@ -388,6 +388,12 @@ fn avc_motion_explicit(mut r Bits, predictor AvcMotion) !AvcMotion {
 
 fn avc_predict_partition(reference VideoFrame, part AvcPartition, motion AvcMotion, policy AvcMotionPolicy,
 	mut y []u8, mut cb []u8, mut cr []u8) ! {
+	avc_predict_partition_into(reference, part, motion, policy, false, mut y, mut cb, mut
+		cr)!
+}
+
+fn avc_predict_partition_into(reference VideoFrame, part AvcPartition, motion AvcMotion, policy AvcMotionPolicy,
+	packed bool, mut y []u8, mut cb []u8, mut cr []u8) ! {
 	if motion.x < -policy.max_x || motion.x >= policy.max_x || motion.y < -policy.max_y
 		|| motion.y >= policy.max_y {
 		return error('AVC motion vector exceeds level or VUI limits')
@@ -415,9 +421,18 @@ fn avc_predict_partition(reference VideoFrame, part AvcPartition, motion AvcMoti
 		width:  part.width / 2
 		height: part.height / 2
 	}
-	avc_predict_plane(luma, part, motion, false, policy.allow_edges, mut y)!
-	avc_predict_plane(blue, chroma, motion, true, policy.allow_edges, mut cb)!
-	avc_predict_plane(red, chroma, motion, true, policy.allow_edges, mut cr)!
+	if packed {
+		avc_predict_plane_into(luma, part, motion, false, policy.allow_edges, 0, part.width, mut
+			y)!
+		avc_predict_plane_into(blue, chroma, motion, true, policy.allow_edges, 0, chroma.width, mut
+			cb)!
+		avc_predict_plane_into(red, chroma, motion, true, policy.allow_edges, 0, chroma.width, mut
+			cr)!
+	} else {
+		avc_predict_plane(luma, part, motion, false, policy.allow_edges, mut y)!
+		avc_predict_plane(blue, chroma, motion, true, policy.allow_edges, mut cb)!
+		avc_predict_plane(red, chroma, motion, true, policy.allow_edges, mut cr)!
+	}
 }
 
 fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !AvcDecodedPicture {

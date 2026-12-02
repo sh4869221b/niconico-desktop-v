@@ -53,8 +53,8 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference) !Avc
 	if r.read(1)! != 0 || r.read(1)! != 0 {
 		return error('AVC B reference list modifications are unsupported')
 	}
-	if pps.weighted_bipred != 0 {
-		return error('High AVC B weighted biprediction is unsupported')
+	if pps.weighted_bipred == 1 {
+		return error('High AVC B explicit prediction weights are unsupported')
 	}
 	// A non-reference slice has no dec_ref_pic_marking().
 	if r.ue()! != 0 {
@@ -67,67 +67,137 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference) !Avc
 
 fn avc_cabac_b_models(qp int) AvcCabacModels {
 	mut models := avc_cabac_p_models(qp)
-	// Table 9-14, cabac_init_idc 0, ctxIdx 27–30 and 32. Explicit
-	// B_L0_16x16 and B_L1_16x16 use only these type contexts.
-	for i, pair in [[26, 67]!, [16, 90]!, [9, 104]!, [-46, 127]!]! {
+	// Table 9-14, cabac_init_idc 0, ctxIdx 27–32 for explicit B types.
+	for i, pair in [[26, 67]!, [16, 90]!, [9, 104]!, [-46, 127]!,
+		[-20, 104]!]! {
 		models.contexts[27 + i] = avc_cabac_context(i8(pair[0]), i8(pair[1]), qp)
 	}
 	models.contexts[32] = avc_cabac_context(1, 67, qp)
 	return models
 }
 
-fn (mut models AvcCabacModels) b_list(mut a AvcCabac, mut skip AvcCabacSkipContexts,
-	left bool, above bool, pos int) !u8 {
+enum AvcCabacBMode {
+	l0
+	l1
+	bi
+}
+
+fn (mode AvcCabacBMode) uses(list int) bool {
+	return mode == .bi || int(mode) == list
+}
+
+fn (mut models AvcCabacModels) b_mode(mut a AvcCabac, mut skip AvcCabacSkipContexts,
+	left bool, above bool, pos int) !AvcCabacBMode {
 	if skip.read(mut a, left, above)! {
 		return error('High AVC CABAC B_Skip is unsupported at macroblock ${pos}')
 	}
-	// Tables 9-37, 9-39 and 9-41: 0 is B_Direct_16x16, 100/101 select
-	// L0/L1, and 11 is the prefix for the remaining types.
+	// Tables 9-37, 9-39 and 9-41: 0 is direct, 100/101 select
+	// L0/L1, and 110000 selects Bi 16x16.
 	if models.bin(mut a, 27 + int(left) + int(above))! == 0 {
 		return error('High AVC CABAC B_Direct_16x16 is unsupported at macroblock ${pos}')
 	}
-	if models.bin(mut a, 30)! != 0 {
-		return error('High AVC CABAC B macroblock type is outside explicit L0/L1 16x16 at macroblock ${pos}')
+	if models.bin(mut a, 30)! == 0 {
+		return if models.bin(mut a, 32)! == 0 { AvcCabacBMode.l0 } else { AvcCabacBMode.l1 }
 	}
-	return u8(models.bin(mut a, 32)!)
+	for context in [31, 32, 32, 32] {
+		if models.bin(mut a, context)! != 0 {
+			return error('High AVC CABAC B macroblock type is outside explicit 16x16 at macroblock ${pos}')
+		}
+	}
+	return .bi
 }
 
-// A decoded MB using the other list is spatially available, with refIdx=-1
-// and a zero MV/MVD for this list. Preserve availability for C-to-D fallback.
-fn (cell AvcMotionCell) for_b_list(list u8) AvcMotionCell {
-	if cell.has_ref(list) {
-		return cell
-	}
-	return AvcMotionCell{
-		ready: cell.ready
-		intra: true
-	}
+fn avc_b_motion_grids(width int, height int) [2]AvcMotionGrid {
+	return [avc_motion_grid(width, height), avc_motion_grid(width, height)]!
 }
 
-fn (grid AvcMotionGrid) predict_b(part AvcPartition, list u8) AvcMotion {
-	x := part.x / 4
-	y := part.y / 4
-	a := grid.at(x - 1, y)
-	b := grid.at(x, y - 1)
-	mut c := grid.at(x + part.width / 4, y - 1)
-	if !c.ready {
-		c = grid.at(x - 1, y - 1)
-	}
-	return avc_motion_default(a.for_b_list(list), b.for_b_list(list), c.for_b_list(list),
-		list)
+struct AvcBMotionPair {
+	vectors [2]AvcMotion
 }
 
-fn (mut models AvcCabacModels) b_mvd(mut a AvcCabac, geometry AvcPartition, list u8, mut deltas AvcMotionGrid) !AvcMotion {
+fn (mut models AvcCabacModels) b_mvd(mut a AvcCabac, geometry AvcPartition, mode AvcCabacBMode,
+	mut deltas [2]AvcMotionGrid) !AvcBMotionPair {
 	x := geometry.x / 4
 	y := geometry.y / 4
-	left := deltas.at(x - 1, y).for_b_list(list).vector
-	above := deltas.at(x, y - 1).for_b_list(list).vector
-	mvd := AvcMotion{
-		x: models.mvd(mut a, 40, avc_abs_diff(left.x, 0) + avc_abs_diff(above.x, 0))!
-		y: models.mvd(mut a, 47, avc_abs_diff(left.y, 0) + avc_abs_diff(above.y, 0))!
+	mut vectors := [2]AvcMotion{}
+	// The sole ref index of each active list is inferred as zero. Decode
+	// L0 before L1 with shared probabilities and list-specific neighbours.
+	for list in 0 .. 2 {
+		if !mode.uses(list) {
+			continue
+		}
+		left := deltas[list].at(x - 1, y).vector
+		above := deltas[list].at(x, y - 1).vector
+		mvd := AvcMotion{
+			x: models.mvd(mut a, 40, avc_abs_diff(left.x, 0) + avc_abs_diff(above.x, 0))!
+			y: models.mvd(mut a, 47, avc_abs_diff(left.y, 0) + avc_abs_diff(above.y, 0))!
+		}
+		deltas[list].store(geometry, mvd)
+		vectors[list] = mvd
 	}
-	deltas.store_cell(geometry, AvcMotionCell{ vector: mvd, ready: true, ref_idx: list })
-	return mvd
+	return AvcBMotionPair{vectors}
+}
+
+fn avc_b_predict_motion(mode AvcCabacBMode, part AvcPartition, deltas [2]AvcMotion,
+	mut motion [2]AvcMotionGrid) [2]AvcMotion {
+	mut vectors := [2]AvcMotion{}
+	for list in 0 .. 2 {
+		if mode.uses(list) {
+			pred := motion[list].predict(part, false, 0)
+			vectors[list] = AvcMotion{pred.x + deltas[list].x, pred.y + deltas[list].y}
+			motion[list].store(part, vectors[list])
+		} else {
+			// An unused list has refIdx=-1. Its neighbour is still
+			// spatially available for the above-right replacement rule.
+			motion[list].store_cell(part, AvcMotionCell{ ready: true, intra: true })
+		}
+	}
+	return vectors
+}
+
+struct AvcBWeights {
+	l0 int = 32
+	l1 int = 32
+}
+
+// 8.2.1 and 8.4.2.3.2. Differences must fit the normative signed range
+// before clipping. The decoder uses short-term anchors exclusively.
+fn avc_b_clipped_poc_delta(a int, b int) !int {
+	delta := i64(a) - i64(b)
+	if delta < -32768 || delta > 32767 {
+		return error('AVC B picture order difference exceeds signed 16-bit range')
+	}
+	return avc_clip(int(delta) + 128, 255) - 128
+}
+
+fn avc_b_implicit_weights(past int, current int, future int) !AvcBWeights {
+	td := avc_b_clipped_poc_delta(future, past)!
+	tb := avc_b_clipped_poc_delta(current, past)!
+	if td == 0 {
+		return AvcBWeights{}
+	}
+	tx := (16384 + avc_abs_diff(td / 2, 0)) / td
+	distance := avc_clip(((tb * tx + 32) >> 6) + 1024, 2047) - 1024
+	w1 := distance >> 2
+	if w1 < -64 || w1 > 128 {
+		return AvcBWeights{}
+	}
+	return AvcBWeights{64 - w1, w1}
+}
+
+// The default 32:32 weights give the same rounded average as §8.4.2.3.1.
+fn (weights AvcBWeights) sample(a u8, b u8) u8 {
+	return u8(avc_clip((weights.l0 * int(a) + weights.l1 * int(b) + 32) >> 6, 255))
+}
+
+fn (weights AvcBWeights) combine(part AvcPartition, stride int, packed []u8, mut output []u8) {
+	for row in 0 .. part.height {
+		dst := (part.y + row) * stride + part.x
+		src := row * part.width
+		for x in 0 .. part.width {
+			output[dst + x] = weights.sample(output[dst + x], packed[src + x])
+		}
+	}
 }
 
 fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !VideoFrame {
@@ -139,6 +209,8 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	// With two straddling anchors the full lists are already inverse, so
 	// the identical-list swap is inapplicable before truncation to one.
 	anchors := [reference.frames[1], reference.frames[0]]!
+	mut weights := AvcBWeights{}
+	mut needs_implicit_weights := pps.weighted_bipred == 2
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
 	for anchor in anchors {
@@ -155,8 +227,12 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
 	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
 	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
-	mut deltas := avc_motion_grid(sps.mb_width, sps.mb_height)
-	mut motion := avc_motion_grid(sps.mb_width, sps.mb_height)
+	mut deltas := avc_b_motion_grids(sps.mb_width, sps.mb_height)
+	mut motion := avc_b_motion_grids(sps.mb_width, sps.mb_height)
+	// Only the second predictor of the current 16x16 macroblock is needed.
+	mut l1_y := []u8{len: 256}
+	mut l1_cb := []u8{len: 64}
+	mut l1_cr := []u8{len: 64}
 	mut states := []AvcCabacIState{len: blocks}
 	mut filter_qps := []u8{len: blocks}
 	mut filter_transforms := []bool{len: blocks}
@@ -172,19 +248,35 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		}
 		// Every decoded MB is non-skip and non-direct. Residual neighbours
 		// stay available even when they use the opposite reference list.
-		list := models.b_list(mut a, mut skip, left, above, pos)!
+		mode := models.b_mode(mut a, mut skip, left, above, pos)!
 		part := avc_p_partition(pos, sps.mb_width, 0, 0)
-		mvd := models.b_mvd(mut a, part, list, mut deltas)!
+		mvd := models.b_mvd(mut a, part, mode, mut deltas)!
 		res := models.inter_residual(mut a, pps.transform8x8, n, previous_delta) or {
 			return error('High AVC CABAC B residual at macroblock ${pos}: ${err.msg()}')
 		}
 		qp = avc_qp_after_delta(qp, res.qp_delta)
 		previous_delta = res.qp_delta
-		pred := motion.predict_b(part, list)
-		mv := AvcMotion{pred.x + mvd.x, pred.y + mvd.y}
-		avc_predict_partition(anchors[list], part, mv, sps.motion, mut y.pixels, mut cb.pixels, mut
-			cr.pixels)!
-		motion.store_cell(part, AvcMotionCell{ vector: mv, ready: true, ref_idx: list })
+		mv := avc_b_predict_motion(mode, part, mvd.vectors, mut motion)
+		if mode == .bi {
+			// A uni-only picture never uses the two-anchor POC difference.
+			if needs_implicit_weights {
+				weights = avc_b_implicit_weights(reference.pocs[1].first_field(), slice.poc.first_field(),
+					reference.pocs[0].first_field())!
+				needs_implicit_weights = false
+			}
+			avc_predict_partition(anchors[0], part, mv[0], sps.motion, mut y.pixels, mut
+				cb.pixels, mut cr.pixels)!
+			avc_predict_partition_into(anchors[1], part, mv[1], sps.motion, true, mut
+				l1_y, mut l1_cb, mut l1_cr)!
+			chroma := AvcPartition{part.x / 2, part.y / 2, 8, 8}
+			weights.combine(part, width, l1_y, mut y.pixels)
+			weights.combine(chroma, width / 2, l1_cb, mut cb.pixels)
+			weights.combine(chroma, width / 2, l1_cr, mut cr.pixels)
+		} else {
+			list := int(mode)
+			avc_predict_partition(anchors[list], part, mv[list], sps.motion, mut y.pixels, mut
+				cb.pixels, mut cr.pixels)!
+		}
 		res.reconstruct(x, row, qp, pps.chroma_qp_offset, mut y, mut cb, mut cr)!
 		states[pos] = res.state()
 		filter_qps[pos] = u8(qp)
@@ -192,15 +284,14 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		a.end_macroblock(pos + 1 == blocks)!
 	}
 	if slice.deblock.enabled {
-		// Each cell identifies its sole anchor through the list index. With
-		// distinct anchors this is the same bS=1 test as for single-list P.
 		picture := AvcDeblockPicture{
 			width:        sps.mb_width
 			height:       sps.mb_height
 			qps:          filter_qps
 			transform8x8: filter_transforms
 			luma_counts:  y.counts
-			motion_cells: motion.cells
+			motion_cells: motion[0].cells
+			motion_l1:    motion[1].cells
 		}
 		slice.deblock.plane(mut y, picture, 0)
 		slice.deblock.plane(mut cb, picture, pps.chroma_qp_offset)

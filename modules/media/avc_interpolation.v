@@ -162,6 +162,12 @@ fn avc_taps_in_picture(origin int, phase int, size int, length int, chroma bool)
 
 fn avc_predict_plane(plane AvcReferencePlane, part AvcPartition, motion AvcMotion,
 	chroma bool, allow_edges bool, mut output []u8) ! {
+	avc_predict_plane_into(plane, part, motion, chroma, allow_edges, part.y * plane.width + part.x,
+		plane.width, mut output)!
+}
+
+fn avc_predict_plane_into(plane AvcReferencePlane, part AvcPartition, motion AvcMotion,
+	chroma bool, allow_edges bool, start int, stride int, mut output []u8) ! {
 	scale := if chroma { 8 } else { 4 }
 	offset_x, frac_x := avc_motion_phase(motion.x, scale)
 	offset_y, frac_y := avc_motion_phase(motion.y, scale)
@@ -174,14 +180,14 @@ fn avc_predict_plane(plane AvcReferencePlane, part AvcPartition, motion AvcMotio
 	}
 	if frac_x == 0 && frac_y == 0 && in_picture {
 		for row in 0 .. part.height {
-			dst := (part.y + row) * plane.width + part.x
+			dst := start + row * stride
 			src := (y + row) * plane.width + x
 			copy(mut output[dst..dst + part.width], plane.samples[src..src + part.width])
 		}
 		return
 	}
 	for row in 0 .. part.height {
-		dst := (part.y + row) * plane.width + part.x
+		dst := start + row * stride
 		for col in 0 .. part.width {
 			pixel := if chroma {
 				plane.chroma(x + col, y + row, frac_x, frac_y)

@@ -68,15 +68,17 @@ def packet_hashes(video):
     return [packet["data_hash"] for packet in json.loads(index)["packets"]]
 
 
-def encode_final(frames, source, suffix="", rate=("-qp", "18")):
+def encode_final(frames, source, suffix="", rate=("-qp", "18"), phase=7):
     # Select the complete GOP starting at the forced second IDR. That GOP
     # has strict CABAC tails on the pinned x264 version without bit edits.
-    encode(frames[:FRAME_SIZE] * 7 + frames, source, "-force_key_frames", "expr:eq(n,7)",
+    encode(frames[:FRAME_SIZE] * phase + frames, source, "-force_key_frames", f"expr:eq(n,{phase})",
            "-forced-idr", "1", "-movflags", "+faststart", params=PARAMS + suffix, rate=rate)
 
 
-def select_gop(source, output, count):
-    ffmpeg("-ss", "0.233334", "-i", source, "-map", "0:v:0", "-c:v", "copy",
+def select_gop(source, output, count, phase=7):
+    # The fractional timestamp is rounded upward to select the second IDR.
+    start = f"{(phase + 0.00001) / 30:.6f}"
+    ffmpeg("-ss", start, "-i", source, "-map", "0:v:0", "-c:v", "copy",
            "-movflags", "empty_moov+default_base_moof+frag_every_frame", "-use_editlist", "0",
            output)
     original = packet_hashes(source)[-count:]
@@ -132,6 +134,60 @@ def generate_variable_qp(frames, scratch, dest):
     write_references(output, 4)
 
 
+def with_bi_tile(frames, earlier, later, l1_weights):
+    patched = bytearray(frames)
+    for frame, weight in enumerate(l1_weights, 1):
+        for offset, width, _, subsampling in PLANES:
+            for y in range(16 // subsampling):
+                for x in range(16 // subsampling):
+                    index = offset + y * width + x
+                    patched[frame * FRAME_SIZE + index] = (
+                        (64 - weight) * earlier[index] + weight * later[index] + 32
+                    ) // 64
+    return patched
+
+
+def generate_midpoint_bi(frames, scratch, dest):
+    for name, weightb in (("bi-unweighted", 0), ("bi-midpoint", 1)):
+        suffix = f":weightb={weightb}"
+        source, calibration = scratch / (name + "-cal-source.mp4"), scratch / (name + "-cal.mp4")
+        encode_final(frames, source, suffix)
+        packets = select_gop(source, calibration, 3)
+        anchors = decode(calibration)
+        past, future = anchors[:FRAME_SIZE], anchors[-FRAME_SIZE:]
+        patched = with_bi_tile(frames, past, future, (32,))
+        source, output = scratch / (name + "-source.mp4"), dest / (name + ".mp4")
+        encode_final(patched + future, source, suffix + ":pbratio=8:zones=8,8,q=0/10,10,q=31")
+        assert select_gop(source, output, 4)[:2] == packets[:2]
+        write_references(output, 4)
+
+
+def generate_nonmidpoint_bi(frames, scratch, dest):
+    frames = frames[:2 * FRAME_SIZE] + frames[FRAME_SIZE:]
+    suffix = ":bframes=2:weightb=1"
+    phase = 8
+    source, calibration = scratch / "bi-pair-cal-source.mp4", scratch / "bi-pair-cal.mp4"
+    encode_final(frames, source, suffix, phase=phase)
+    packets = select_gop(source, calibration, 4, phase)
+    anchors = decode(calibration)
+    patched = with_bi_tile(frames, anchors[:FRAME_SIZE], anchors[-FRAME_SIZE:], (21, 42))
+    source, output = scratch / "bi-nonmidpoint-source.mp4", dest / "bi-nonmidpoint.mp4"
+    encode_final(patched, source, suffix, phase=phase)
+    native_packets = select_gop(source, output, 4, phase)
+    assert native_packets[:2] == packets[:2]
+    write_references(output, 4)
+
+    # A separate oracle disables only weighted_bipred_idc in this pinned
+    # fixture's avcC PPS. Every packet remains byte-identical.
+    control = scratch / "bi-nonmidpoint-equal.mp4"
+    original = output.read_bytes()
+    weighted_pps = bytes.fromhex("68ee823cb0")
+    assert original.count(weighted_pps) == 1
+    control.write_bytes(original.replace(weighted_pps, bytes.fromhex("68ee023cb0")))
+    assert packet_hashes(control) == native_packets
+    (dest / "bi-nonmidpoint-equal.yuv").write_bytes(decode(control))
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nico-avc-b-") as tmp:
@@ -161,6 +217,8 @@ def generate(dest):
             assert [packets[i] == control_packets[i] for i in range(4)] == [True, True, False, True]
             write_references(output, 4)
         generate_variable_qp(frames, scratch, dest)
+        generate_midpoint_bi(frames, scratch, dest)
+        generate_nonmidpoint_bi(frames, scratch, dest)
 
 
 if __name__ == "__main__":
