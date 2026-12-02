@@ -20,8 +20,8 @@ fn (mb AvcCabacI4Macroblock) state() AvcCabacIState {
 	}
 }
 
-// Table 9-34 and 9.3.2.4. rem_intra4x4_pred_mode is coded LSB first.
-fn (mut models AvcCabacModels) intra4_mode(mut a AvcCabac, predicted u8) !u8 {
+// Table 9-34 and 9.3.2.4. The 4x4 and 8x8 remainder is coded LSB first.
+fn (mut models AvcCabacModels) intra_nxn_mode(mut a AvcCabac, predicted u8) !u8 {
 	if models.bin(mut a, 68)! != 0 {
 		return predicted
 	}
@@ -33,18 +33,13 @@ fn (mut models AvcCabacModels) intra4_mode(mut a AvcCabac, predicted u8) !u8 {
 }
 
 fn avc_cabac_i4_macroblock(mut a AvcCabac, mut models AvcCabacModels,
-	n AvcCabacINeighbors, previous_delta int, transform8x8 bool, x int, row int, stride int,
-	mut modes []u8) !AvcCabacI4Macroblock {
-	// Neighbouring 8x8 flags are all zero in this subset (Eq. 9-20).
-	if transform8x8 && models.bin(mut a, 399)! != 0 {
-		return error('High AVC CABAC Intra_8x8 is unsupported')
-	}
+	n AvcCabacINeighbors, previous_delta int, x int, row int, stride int, mut modes []u8) !AvcCabacI4Macroblock {
 	for index in 0 .. 16 {
 		bx, by := avc_block_position(index, 4)
 		col := x * 4 + bx
 		line := row * 4 + by
 		pred := avc_predicted_mode4(modes, col, line, stride)
-		modes[line * stride + col] = models.intra4_mode(mut a, pred)!
+		modes[line * stride + col] = models.intra_nxn_mode(mut a, pred)!
 	}
 	chroma_mode := models.intra_chroma_mode(mut a, n)!
 	luma_pattern, chroma_pattern := models.patterns(mut a, n.left.pattern, n.above.pattern)!

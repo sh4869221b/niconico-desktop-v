@@ -50,6 +50,7 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
 	mut states := []AvcCabacIState{len: blocks}
 	mut modes := []u8{len: blocks * 16, init: avc_intra4_dc}
 	mut filter_qps := []u8{len: blocks}
+	mut filter_transforms := []bool{len: blocks}
 	mut qp := slice.qp
 	mut previous_delta := 0
 	for pos in 0 .. blocks {
@@ -62,13 +63,25 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
 		// Table 9-36: zero selects I_NxN; a one followed by a terminating
 		// one selects I_PCM. Available I_NxN neighbours contribute zero.
 		if models.bin(mut a, 3 + int(n.left.i16) + int(n.above.i16))! == 0 {
-			mb := avc_cabac_i4_macroblock(mut a, mut models, n, previous_delta, pps.transform8x8,
-				x, row, y.stride / 4, mut modes)!
-			previous_delta = mb.qp_delta
-			qp = avc_qp_after_delta(qp, mb.qp_delta)
-			mb.reconstruct(x, row, qp, avc_chroma_qp(qp, pps.chroma_qp_offset), modes, mut
-				y, mut cb, mut cr)!
-			states[pos] = mb.state()
+			stride4 := y.stride / 4
+			if pps.transform8x8 && models.bin(mut a, n.transform_context())! == 1 {
+				mb := avc_cabac_i8_macroblock(mut a, mut models, n, previous_delta, x,
+					row, stride4, mut modes)!
+				previous_delta = mb.qp_delta
+				qp = avc_qp_after_delta(qp, mb.qp_delta)
+				mb.reconstruct(x, row, qp, avc_chroma_qp(qp, pps.chroma_qp_offset), modes, mut
+					y, mut cb, mut cr)!
+				states[pos] = mb.state()
+				filter_transforms[pos] = true
+			} else {
+				mb := avc_cabac_i4_macroblock(mut a, mut models, n, previous_delta, x,
+					row, stride4, mut modes)!
+				previous_delta = mb.qp_delta
+				qp = avc_qp_after_delta(qp, mb.qp_delta)
+				mb.reconstruct(x, row, qp, avc_chroma_qp(qp, pps.chroma_qp_offset), modes, mut
+					y, mut cb, mut cr)!
+				states[pos] = mb.state()
+			}
 		} else {
 			if a.terminate()! == 1 {
 				if blocks != 1 {
@@ -92,9 +105,10 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps) !VideoFrame {
 	// Intra prediction uses unfiltered edges until the picture is complete.
 	if slice.deblock.enabled {
 		picture := AvcDeblockPicture{
-			width:  sps.mb_width
-			height: sps.mb_height
-			qps:    filter_qps
+			width:        sps.mb_width
+			height:       sps.mb_height
+			qps:          filter_qps
+			transform8x8: filter_transforms
 		}
 		slice.deblock.plane(mut y, picture, 0)
 		slice.deblock.plane(mut cb, picture, pps.chroma_qp_offset)

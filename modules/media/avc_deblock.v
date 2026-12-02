@@ -138,6 +138,7 @@ struct AvcDeblockPicture {
 	width        int // Macroblocks.
 	height       int
 	qps          []u8
+	transform8x8 []bool
 	luma_counts  []u8
 	motion_cells []AvcMotionCell // One per luma 4x4 block. Empty for all-intra.
 }
@@ -179,6 +180,11 @@ fn (filter AvcDeblock) plane(mut plane AvcPlane, picture AvcDeblockPicture, chro
 				neighbor := if vertical { x > 0 } else { y > 0 }
 				first := if neighbor { 0 } else { 4 }
 				for offset := first; offset < size; offset += 4 {
+					// 8.7.1: 8x8 luma transforms have no internal edge at 4 or 12.
+					if !chroma && offset % 8 != 0 && picture.transform8x8.len != 0
+						&& picture.transform8x8[mb] {
+						continue
+					}
 					mb_p := if offset == 0 { mb - mb_across } else { mb }
 					mut prev_qp := qp
 					if mb_p != mb {

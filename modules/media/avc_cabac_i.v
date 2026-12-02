@@ -5,6 +5,7 @@ fn avc_cabac_i_models(qp int) AvcCabacModels {
 	for pair in avc_cabac_i_params {
 		models.contexts[pair[0]] = avc_cabac_context(i8(pair[1]), i8(pair[2]), qp)
 	}
+	models.init_i8(qp)
 	return models
 }
 
@@ -19,15 +20,16 @@ struct AvcCabacI16Macroblock {
 }
 
 struct AvcCabacIState {
-	pattern     AvcCabacPattern
-	i16         bool
-	chroma_mode int
-	luma_dc     bool
-	luma_flags  int
-	cb_dc       bool
-	cr_dc       bool
-	cb_ac       int
-	cr_ac       int
+	pattern      AvcCabacPattern
+	i16          bool
+	transform8x8 bool
+	chroma_mode  int
+	luma_dc      bool
+	luma_flags   int
+	cb_dc        bool
+	cr_dc        bool
+	cb_ac        int
+	cr_ac        int
 }
 
 fn (mb AvcCabacI16Macroblock) state() AvcCabacIState {
@@ -47,6 +49,11 @@ fn (mb AvcCabacI16Macroblock) state() AvcCabacIState {
 struct AvcCabacINeighbors {
 	left  AvcCabacIState
 	above AvcCabacIState
+}
+
+// Eq. 9-20. Unavailable and I16 neighbours have an inferred zero flag.
+fn (n AvcCabacINeighbors) transform_context() int {
+	return 399 + int(n.left.transform8x8) + int(n.above.transform8x8)
 }
 
 // Eq. 9-19: unavailable neighbours contribute one for the current intra MB.

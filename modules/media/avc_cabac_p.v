@@ -3,7 +3,7 @@ module media
 struct AvcCabacModels {
 mut:
 	// State 63 lets regular() reject any decision with an uninitialized row.
-	contexts [400]AvcCabacContext = [400]AvcCabacContext{init: AvcCabacContext{
+	contexts [436]AvcCabacContext = [436]AvcCabacContext{init: AvcCabacContext{
 	state_idx: 63
 }}
 }

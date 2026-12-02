@@ -21,7 +21,7 @@ const max_avc_cabac_mb_height = 23
 const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_height
 
 // new_avc_decoder opens the bounded Baseline I/P or up-to-40x23-macroblock High
-// CABAC I4/I16/I_PCM/P subset. Both use one short-term reference and POC type 2.
+// CABAC I4/I8/I16/I_PCM/P subset. Both use one short-term reference and POC type 2.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	if track.codec != .avc || track.id == 0 || track.timescale == 0 {
 		return error('invalid AVC track')
