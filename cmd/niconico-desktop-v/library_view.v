@@ -90,7 +90,8 @@ fn (desktop &Desktop) search_key(window &ui.Window, mode app.SearchMode) library
 }
 
 fn (mut desktop Desktop) next_sort(button &ui.Button) {
-	desktop.library.sort_index = (desktop.library.sort_index + 1) % search_sorts.len
+	sort_count := if desktop.fixture { search_sorts.len } else { search_sorts.len - 1 }
+	desktop.library.sort_index = (desktop.library.sort_index + 1) % sort_count
 	if search_sorts[desktop.library.sort_index] == .popular {
 		desktop.library.direction = .descending
 	}
@@ -191,8 +192,7 @@ fn (mut desktop Desktop) show_description_links(button &ui.Button) {
 }
 
 fn (mut desktop Desktop) update_description_links() {
-	if selected := desktop.session.selected_video() {
-		video := desktop.detail or { selected }
+	if video := desktop.session.selected_video() {
 		desktop.library.links = description_destinations(video.description)
 	} else {
 		desktop.library.links.clear()
@@ -299,8 +299,6 @@ fn (mut desktop Desktop) open_resource(window &ui.Window, target niconico.Resour
 		desktop.search_status = if status == .loading { .idle } else { status }
 	}
 	desktop.search_lookup.cancel()
-	desktop.detail_lookup.cancel()
-	desktop.detail = none
 	desktop.total = -1
 	desktop.player_error = false
 	desktop.library.panel = .results
@@ -309,7 +307,14 @@ fn (mut desktop Desktop) open_resource(window &ui.Window, target niconico.Resour
 		desktop.session.set_resource_results(fixture_resource(target))
 	} else {
 		desktop.session.set_resource_results([])
-		desktop.search_lookup.start(desktop.client, LookupRequest{ kind: .resource, target: target })
+		if target.kind == .video {
+			desktop.search_lookup.start(desktop.client, LookupRequest{
+				kind:   .resource
+				target: target
+			})
+		} else {
+			desktop.search_lookup.state.status = .unsupported
+		}
 	}
 	desktop.refresh_results(window)
 	desktop.update_redraw(window)

@@ -3,6 +3,7 @@ module niconico
 pub enum ErrorKind {
 	invalid_input
 	unsupported_sort
+	snapshot_miss
 	transport
 	timeout
 	invalid_response
@@ -23,6 +24,7 @@ pub fn (e ServiceError) msg() string {
 	return match e.kind {
 		.invalid_input { 'Invalid Niconico request' }
 		.unsupported_sort { 'This sorting mode is unavailable in Snapshot Search' }
+		.snapshot_miss { 'No video with this ID in the Snapshot Search index' }
 		.transport { 'Could not connect to Niconico' }
 		.timeout { 'Niconico request timed out' }
 		.invalid_response { 'Unexpected Niconico response' }

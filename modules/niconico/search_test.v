@@ -141,3 +141,116 @@ fn test_snapshot_field_states_for_missing_null_empty_present_and_rejected_values
 	assert rejected.thumbnail_url == '' && rejected.snapshot_fields?.thumbnail_url == .rejected
 	assert !rejected.thumbnail_masked
 }
+
+fn test_exact_snapshot_video_uses_only_the_documented_index() {
+	client := Client{
+		fetch: fn (config http.FetchConfig) !http.Response {
+			u := urllib.parse(config.url)!
+			assert u.scheme == 'https' && u.host == snapshot_host && u.path == snapshot_path
+			assert config.method == .get && config.validate && !config.allow_redirect
+			assert config.user_agent == app_name
+			assert config.header.get_custom('X-Frontend-Id') == none
+			assert config.header.get_custom('Authorization') == none
+			assert config.header.get_custom('Cookie') == none
+			q := u.query()
+			assert config.url.ends_with('&q=')
+			assert q.get('targets') == none
+			assert (q.get('filters[contentId][0]') or { '' }) == 'sm987650001'
+			assert (q.get('_sort') or { '' }) == '-startTime'
+			assert (q.get('_offset') or { '' }) == '0'
+			assert (q.get('_limit') or { '' }) == '1'
+			assert (q.get('_context') or { '' }) == app_name
+			assert (q.get('fields') or { '' }).contains('contentId,title,description')
+			return http.Response{
+				status_code: 200
+				body:        '{"meta":{"status":200,"totalCount":1},"data":[{"contentId":"sm987650001","title":"合成動画","tags":"合成","startTime":"2025-01-02T03:04:05+09:00"}]}'
+			}
+		}
+	}
+	video := client.snapshot_video('sm987650001')!
+	assert video.id == 'sm987650001' && video.title == '合成動画'
+	assert video.tags? == ['合成']
+	assert video.snapshot_fields?.posted_at == .present
+}
+
+fn test_snapshot_video_distinguishes_misses_denials_and_bad_responses() {
+	for fixture in [
+		http.Response{
+			status_code: 200
+			body:        '{"meta":{"status":200,"totalCount":0},"data":[]}'
+		},
+		http.Response{
+			status_code: 403
+		},
+		http.Response{
+			status_code: 429
+		},
+		http.Response{
+			status_code: 302
+		},
+		http.Response{
+			status_code: 200
+			body:        '{"meta":{"status":200,"totalCount":1},"data":[{"contentId":"sm987650002","title":"別の動画"}]}'
+		},
+		http.Response{
+			status_code: 200
+			body:        '{"meta":{"status":200,"totalCount":0},"data":[{"contentId":"invalid"}]}'
+		},
+		http.Response{
+			status_code: 200
+			body:        '{"meta":{"status":200,"totalCount":1},"data":[]}'
+		},
+	] {
+		client := Client{
+			fetch: fn [fixture] (config http.FetchConfig) !http.Response {
+				assert config.url.starts_with('https://${snapshot_host}${snapshot_path}?')
+				assert !config.allow_redirect
+				return fixture
+			}
+		}
+		expected := match fixture.status_code {
+			403 {
+				ErrorKind.access_denied
+			}
+			429 {
+				.rate_limited
+			}
+			302 {
+				.service
+			}
+			else {
+				if fixture.body.ends_with('"totalCount":0},"data":[]}') {
+					ErrorKind.snapshot_miss
+				} else {
+					ErrorKind.invalid_response
+				}
+			}
+		}
+
+		if _ := client.snapshot_video('sm987650001') {
+			assert false, 'unexpected video'
+		} else {
+			assert err is ServiceError && err.kind == expected
+		}
+	}
+}
+
+fn test_snapshot_rejects_invalid_id_and_experimental_sort_before_http() {
+	client := Client{
+		fetch: fn (_ http.FetchConfig) !http.Response {
+			panic('Unexpected network request')
+		}
+	}
+	for id in ['', 'sm0987650001', 'https://nico.ms/sm987650001', 'sm987650001?x=1'] {
+		if _ := client.snapshot_video(id) {
+			assert false
+		} else {
+			assert err is ServiceError && err.kind == .invalid_input
+		}
+	}
+	if _ := client.search_snapshot(SearchQuery{ text: '合成', sort: .popular }) {
+		assert false
+	} else {
+		assert err is ServiceError && err.kind == .unsupported_sort
+	}
+}

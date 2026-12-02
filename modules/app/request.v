@@ -10,6 +10,7 @@ pub enum LookupStatus {
 	unavailable
 	access_denied
 	rate_limited
+	unsupported
 	failed
 }
 

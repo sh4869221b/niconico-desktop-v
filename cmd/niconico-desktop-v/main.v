@@ -18,8 +18,6 @@ struct Desktop {
 mut:
 	session           app.Session
 	search_lookup     Lookup
-	detail_lookup     Lookup
-	detail            ?app.Video
 	total             i64
 	player            PlayerController
 	player_error      bool
@@ -99,7 +97,7 @@ fn (desktop &Desktop) layout() &ui.Stack {
 						text:       if desktop.fixture {
 							'合成フィクスチャ • ログイン未接続'
 						} else {
-							'公開検索 • ログイン未接続'
+							'スナップショット検索（日次）'
 						}
 						text_size:  15
 						text_color: muted
@@ -275,7 +273,7 @@ fn (desktop &Desktop) search_bar() &ui.Stack {
 		id:            'query'
 		height:        40
 		fitted_height: true
-		placeholder:   'キーワードやタグを入力'
+		placeholder:   'キーワード・タグ・動画ID・公式動画URL'
 		text_size:     16
 		bg_color:      gg.white
 		on_enter:      desktop.submit_query
@@ -325,7 +323,6 @@ fn (mut desktop Desktop) show_search(button &ui.Button) {
 		desktop.search_lookup.state.status = desktop.search_status
 		desktop.total = desktop.search_total
 		desktop.session.show(.search)
-		desktop.begin_detail()
 	} else if desktop.session.collection == .mylist {
 		desktop.session.show(.search)
 	}
@@ -340,14 +337,13 @@ fn (mut desktop Desktop) show_mylist(button &ui.Button) {
 		return
 	}
 	desktop.session.show(.mylist)
-	desktop.detail = none
 	desktop.player_error = false
 	desktop.library.panel = .results
 	desktop.refresh_results(button.ui.window)
 }
 
 fn (mut desktop Desktop) search_keyword(button &ui.Button) {
-	desktop.run_search(button.ui.window, .keyword)
+	desktop.submit_search(button.ui.window, .keyword)
 }
 
 fn (mut desktop Desktop) search_tag(button &ui.Button) {
@@ -355,7 +351,20 @@ fn (mut desktop Desktop) search_tag(button &ui.Button) {
 }
 
 fn (mut desktop Desktop) submit_query(mut query ui.TextBox) {
-	desktop.run_search(query.ui.window, desktop.session.mode)
+	desktop.submit_search(query.ui.window, desktop.session.mode)
+}
+
+fn (mut desktop Desktop) submit_search(window &ui.Window, mode app.SearchMode) {
+	if mode == .keyword {
+		input := desktop.search_key(window, mode).text
+		if target := niconico.parse_resource(input) {
+			if target.kind == .video {
+				desktop.open_resource(window, target)
+				return
+			}
+		}
+	}
+	desktop.run_search(window, mode)
 }
 
 fn (mut desktop Desktop) run_search(window &ui.Window, mode app.SearchMode) {
@@ -369,8 +378,6 @@ fn (mut desktop Desktop) run_search(window &ui.Window, mode app.SearchMode) {
 		niconico.SearchQuery{}
 	}
 	desktop.search_lookup.cancel()
-	desktop.detail_lookup.cancel()
-	desktop.detail = none
 	desktop.total = -1
 	desktop.library.panel = .results
 	desktop.library.message = ''
@@ -409,9 +416,6 @@ fn (mut desktop Desktop) poll_lookups(window &ui.Window) {
 			if desktop.library.panel == .links {
 				desktop.library.panel = .results
 			}
-			if result.request.kind != .resource || result.request.target.kind != .video {
-				desktop.begin_detail()
-			}
 			desktop.refresh_results(window)
 		} else {
 			desktop.refresh_search_status(window)
@@ -419,28 +423,13 @@ fn (mut desktop Desktop) poll_lookups(window &ui.Window) {
 	} else if search_status != desktop.search_lookup.state.status {
 		desktop.refresh_search_status(window)
 	}
-	detail_status := desktop.detail_lookup.state.status
-	if result := desktop.detail_lookup.poll(desktop.client) {
-		if result.status == .ready {
-			desktop.detail = result.detail
-		}
-		if desktop.library.panel == .links {
-			desktop.update_description_links()
-			desktop.refresh_results(window)
-		} else {
-			desktop.refresh_details(window)
-		}
-	} else if detail_status != desktop.detail_lookup.state.status {
-		desktop.refresh_details(window)
-	}
 	desktop.update_redraw(window)
 }
 
 fn (desktop &Desktop) update_redraw(window &ui.Window) {
 	mut state := window.get_ui()
 	mut graphics := state.gg
-	needs_poll := desktop.search_lookup.state.status == .loading
-		|| desktop.detail_lookup.state.status == .loading || desktop.watch_request != none
+	needs_poll := desktop.search_lookup.state.status == .loading || desktop.watch_request != none
 	graphics.ui_mode = !needs_poll
 }
 
@@ -504,7 +493,18 @@ fn (desktop &Desktop) refresh_search_status(window &ui.Window) {
 						}
 					}
 					.empty {
-						'${section} ・ 0件'
+						if desktop.session.collection == .resource {
+							'スナップショットに該当動画なし'
+						} else {
+							'${section} ・ 0件'
+						}
+					}
+					.unsupported {
+						if desktop.session.collection == .resource {
+							'公開APIでの取得は未対応'
+						} else {
+							'公開APIではこの並び順は未対応'
+						}
 					}
 					else {
 						lookup_message(desktop.search_lookup.state.status)
@@ -517,16 +517,6 @@ fn (desktop &Desktop) refresh_search_status(window &ui.Window) {
 	ui_state.refresh()
 }
 
-fn (mut desktop Desktop) begin_detail() {
-	desktop.detail_lookup.cancel()
-	desktop.detail = none
-	if !desktop.fixture {
-		if video := desktop.session.selected_video() {
-			desktop.detail_lookup.start(desktop.client, LookupRequest{ kind: .detail, id: video.id })
-		}
-	}
-}
-
 fn (mut desktop Desktop) select_video(list &ui.ListBox) {
 	if desktop.library.panel != .results {
 		desktop.open_library_row(list)
@@ -534,10 +524,8 @@ fn (mut desktop Desktop) select_video(list &ui.ListBox) {
 	}
 	id, _ := list.selected_item()
 	previous := desktop.session.selected_video() or { app.Video{} }
-	if desktop.session.select_video(id)
-		&& (id != previous.id || desktop.detail_lookup.state.status !in [.ready, .loading]) {
+	if desktop.session.select_video(id) {
 		desktop.player_error = false
-		desktop.begin_detail()
 		if id != previous.id && desktop.player.is_open() {
 			desktop.play_selection(false)
 		}
@@ -554,6 +542,7 @@ fn (mut desktop Desktop) open_player(button &ui.Button) {
 }
 
 fn (mut desktop Desktop) play_selection(explicit bool) {
+	if !desktop.fixture { return }
 	video := desktop.session.selected_video() or { return }
 	desktop.poll_watch_start()
 	desktop.player_error = false
@@ -573,27 +562,25 @@ fn (desktop &Desktop) refresh_details(window &ui.Window) {
 	mut player := window.get_or_panic[ui.Button]('player')
 	mut links := window.get_or_panic[ui.Button]('description-links')
 	mut watched := window.get_or_panic[ui.Label]('last-viewed')
-	status := desktop.detail_lookup.state.status
 	heading.set_text(if desktop.player_error {
 		'プレイヤーを開けませんでした'
-	} else if !desktop.fixture && status !in [.idle, .ready] {
-		'詳細 ・ ' + lookup_message(status)
 	} else {
 		'動画詳細'
 	})
-	if selected := desktop.session.selected_video() {
-		video := desktop.detail or { selected }
+	if video := desktop.session.selected_video() {
 		title.set_text(display_line(video.title, 72))
 		description.set_text(display_description(video.description))
 		date := video.posted_at.all_before('T')
 		metadata := if date != '' { '${date}  ・  ' } else { '' }
 		tags.set_text(display_line(metadata + video.tags.join('  /  '), 85))
-		watched.set_text(desktop.last_viewed_text(selected))
+		watched.set_text(desktop.last_viewed_text(video))
 		links.disabled = description_destinations(video.description).len == 0
-		player.disabled = false
+		player.disabled = !desktop.fixture
 	} else {
 		title.set_text(if desktop.fixture || desktop.search_lookup.state.status == .empty {
 			'該当する動画がありません'
+		} else if desktop.session.collection == .resource {
+			'表示できる動画情報がありません'
 		} else {
 			'動画を検索して選択してください'
 		})

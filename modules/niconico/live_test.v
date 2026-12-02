@@ -76,17 +76,7 @@ fn test_public_snapshot_with_known_video() {
 		}
 		// The organizer's official event page embeds this public video.
 		video_id := 'so44788568'
-		input := SearchQuery{
-			text:  '今日が最高なんだもん'
-			limit: 1
-		}
-		mut params := snapshot_query(input)!
-		params['filters[contentId][0]'] = video_id
-		body := client.get(snapshot_host, snapshot_path, params)!
-		result := parse_snapshot(body, input)!
-		assert result.source == .snapshot
-		assert result.total == 1 && result.videos.len == 1
-		video := result.videos[0]
+		video := client.snapshot_video(video_id)!
 		assert video.id == video_id
 		fields := video.snapshot_fields or { panic('Missing Snapshot field states') }
 		tags_state := if tags := video.tags {
@@ -95,5 +85,11 @@ fn test_public_snapshot_with_known_video() {
 			'unavailable'
 		}
 		println('Snapshot HTTP 200 / API 200 / rows 1 / tags ${tags_state} / posted_at ${fields.posted_at} / thumbnail ${fields.thumbnail_url}')
+		if _ := client.snapshot_video('sm999999999999') {
+			assert false, 'synthetic ID unexpectedly exists in the public index'
+		} else {
+			assert err is ServiceError && err.kind == .snapshot_miss
+		}
+		println('Snapshot exact-ID miss correctly distinguished from a request error')
 	}
 }

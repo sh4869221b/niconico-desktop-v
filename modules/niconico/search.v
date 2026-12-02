@@ -190,7 +190,7 @@ fn parse_snapshot(body string, input SearchQuery) !SearchPage {
 	check_api_status(res.meta.status)!
 	total := res.meta.total_count or { return ServiceError{ kind: .invalid_response } }
 	rows := res.data or { return ServiceError{ kind: .invalid_response } }
-	if total < 0 || rows.len > input.limit {
+	if total < 0 || rows.len > input.limit || i64(rows.len) > total {
 		return ServiceError{ kind: .invalid_response }
 	}
 	mut videos := []Video{cap: rows.len}
@@ -209,7 +209,43 @@ pub fn (c Client) search(input SearchQuery) !SearchPage {
 	if input.sort == .popular {
 		return c.search_popular(input)
 	}
+	return c.search_snapshot(input)
+}
+
+// search_snapshot uses the documented public Snapshot Search v2 API.
+pub fn (c Client) search_snapshot(input SearchQuery) !SearchPage {
 	params := snapshot_query(input)!
 	body := c.get(snapshot_host, snapshot_path, params)!
 	return parse_snapshot(body, input)
+}
+
+// snapshot_video looks up one exact content ID in the daily public index.
+// A successful miss only means that the index has no entry for that ID.
+pub fn (c Client) snapshot_video(id string) !Video {
+	if !valid_video_id(id) {
+		return ServiceError{
+			kind: .invalid_input
+		}
+	}
+	body := c.get(snapshot_host, snapshot_path, {
+		'q':                     ''
+		'filters[contentId][0]': id
+		'fields':                snapshot_fields
+		'_sort':                 '-startTime'
+		'_offset':               '0'
+		'_limit':                '1'
+		'_context':              app_name
+	})!
+	page := parse_snapshot(body, SearchQuery{ limit: 1 })!
+	if page.total == 0 {
+		return ServiceError{
+			kind: .snapshot_miss
+		}
+	}
+	if page.total != 1 || page.videos.len != 1 || page.videos[0].id != id {
+		return ServiceError{
+			kind: .invalid_response
+		}
+	}
+	return page.videos[0]
 }

@@ -2,7 +2,7 @@ name: Native player smoke
 
 on:
   push:
-    branches: [feat/v-media-cabac-integration]
+    branches: [feat/v-supported-public-search]
 
 permissions:
   contents: read

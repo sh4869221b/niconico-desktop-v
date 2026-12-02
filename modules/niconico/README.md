@@ -1,10 +1,11 @@
 # ニコニコ公開メタデータ
 
-`Client` は匿名の読み取り専用クライアントです。呼び出しは同期なので、UI からはワーカーで実行します。タイトル、説明、タグ、公開日時、サムネイル URL と取得できる件数を V の型で返します。本文は表示用テキストとして扱い、HTML として実行しません。
+`Client` は匿名の読み取り専用クライアントです。呼び出しは同期なので、UI からはワーカーで実行します。タイトル、説明、タグ、公開日時、サムネイル URL と取得できる件数を V の型で返します。既定のデスクトップ UI は公式検索の `search_snapshot` と `snapshot_video` を使います。 [公開サービスの対応範囲](../../docs/public-service-contract.md)本文は表示用テキストとして扱い、HTML として実行しません。
 
 | 公開メソッド | 取得元と契約 |
 | --- | --- |
-| `search` の7つの計数・日時順 | [公式スナップショット検索 v2](https://site.nicovideo.jp/search-api-docs/snapshot) の `GET /api/v2/snapshot/video/contents/search`。キーワードはタイトル・説明・タグを対象にし、タグ検索は `tagsExact` にフレーズを渡します。 |
+| `search_snapshot` の7つの計数・日時順 | [公式スナップショット検索 v2](https://site.nicovideo.jp/search-api-docs/snapshot) の `GET /api/v2/snapshot/video/contents/search`。キーワードはタイトル・説明・タグを対象にし、タグ検索は `tagsExact` にフレーズを渡します。 |
+| `snapshot_video` | 公式スナップショット検索 v2 の `contentId` 完全一致。索引にない動画は `.snapshot_miss` を返します。 |
 | `search` の `.popular` | `nvapi.nicovideo.jp/v2/search/video` の匿名カタログ。Web と同じ `hot` を使います。昇降順の指定がないため既定の `.descending` を渡します。offset は limit の整数倍です。 |
 | `video_detail` | `ext.nicovideo.jp/api/getthumbinfo/{video_id}` の従来の匿名 XML。投稿者またはチャンネル、ロケールが日本語のタグ、投稿日時などを含みます。 |
 | `publisher_videos` | `nvapi.nicovideo.jp/v3/users/{id}/videos`。投稿者 ID、公開の通常動画、応答に含まれる投稿者名を取得します。 |
@@ -13,7 +14,7 @@
 
 スナップショット検索は投稿日時、再生数、最終コメント日時、いいね数、コメント数、マイリスト登録数、再生時間の昇順と降順を扱います。検索は `SearchPage.source` で取得元を識別できます。スナップショットは日次更新です。「あなたへのおすすめ」はユーザー別の条件が確認できるまで `.unsupported_sort` を返します。
 
-カタログと従来 XML はサービス運営者のホストにある匿名の公開データ取得先です。公開の開発者向け仕様を確認できたのはスナップショット検索です。2026年12月2日の合成入力で確認した現行カタログは Web のフロントエンド ID とバージョンを要求しました。この識別子は Cookie や利用者の認証情報を伴いません。権限エラー・公開範囲・廃止などで応答が変わったときはエラーを返します。既存 MyGo 版は対応機能の照合に使い、実装は V で新規に作成しました。[機能参照](https://github.com/sh4869221b/niconico-desktop-mygo)
+カタログと従来 XML のメソッドは既存の互換・診断経路です。公開の開発者向け仕様を確認できたのはスナップショット検索です。2026年12月2日の合成入力で確認した現行カタログは Web のフロントエンド ID とバージョンを要求しました。この識別子は Cookie や利用者の認証情報を伴いません。権限エラー・公開範囲・廃止などで応答が変わったときはエラーを返します。既存 MyGo 版は対応機能の照合に使い、実装は V で新規に作成しました。[機能参照](https://github.com/sh4869221b/niconico-desktop-mygo)
 
 ## 統合
 
@@ -24,7 +25,7 @@ import niconico
 
 fn find_videos(text string, mode niconico.SearchMode, offset int) !niconico.SearchPage {
 	client := niconico.new_client()
-	return client.search(niconico.SearchQuery{
+	return client.search_snapshot(niconico.SearchQuery{
 		text:   text
 		mode:   mode
 		sort:   .posted_at
@@ -63,11 +64,11 @@ V 0.5.2 `26dcf9e474007a845354d4c428431639796864dd` を使用しました。
 ```sh
 v test modules/niconico
 v -os windows -check -shared modules/niconico
-v -d niconico_live test modules/niconico/live_test.v
-# Codex Cloud の匿名 CONNECT プロキシ経由
-v -d niconico_live -d niconico_live_proxy test modules/niconico/live_test.v
+v -d niconico_live_snapshot modules/niconico/live_test.v
+# Cloud の匿名 CONNECT プロキシ経由
+v -d niconico_live_snapshot -d niconico_live_proxy modules/niconico/live_test.v
 ```
 
-通常のテストはネットワークを使いません。既存の合成テストに、欠落、`null`、空、値あり、拒否された画像 URL を区別するフィクスチャを追加しました。従来の `niconico_live` は、合成入力に対する各取得先の0件や取得不能応答を確認します。
+通常のテストはネットワークを使いません。既存の合成テストに、欠落、`null`、空、値あり、拒否された画像 URL を区別するフィクスチャを追加しました。定型の匿名スモークは公式検索だけを対象とします。
 
 データ入りのスモークは `v -d niconico_live_snapshot modules/niconico/live_test.v` で別に有効にできます。Cloud では `-d niconico_live_proxy` を追加します。2026年12月2日、公式イベントページ掲載の動画を `contentId` フィルタで1件に絞り、公式スナップショット検索で HTTP 200、API 200、1件の解析に成功しました。タグ、投稿日時、検証済みサムネイル URL に値がありました。応答本文の保存や画像の取得は行っていません。カタログ・旧 XML のデータ入りの応答形は合成フィクスチャで確認しています。[ニコニコ超会議2025の公式企画ページ](https://chokaigi.jp/2025/plan/odottemita/)

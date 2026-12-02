@@ -9,7 +9,6 @@ const lookup_timeout = u64(9 * time.second)
 enum LookupKind {
 	search
 	resource
-	detail
 }
 
 struct LookupRequest {
@@ -17,14 +16,12 @@ struct LookupRequest {
 	generation u64
 	query      niconico.SearchQuery
 	target     niconico.Resource
-	id         string
 }
 
 struct LookupReply {
 	request  LookupRequest
 	status   app.LookupStatus
 	videos   []app.Video
-	detail   app.Video
 	total    i64
 	finished u64
 }
@@ -95,7 +92,7 @@ fn run_lookup(client niconico.Client, req LookupRequest, replies chan LookupRepl
 fn load(client niconico.Client, req LookupRequest) !LookupReply {
 	match req.kind {
 		.search {
-			page := client.search(req.query)!
+			page := client.search_snapshot(req.query)!
 			return LookupReply{
 				request:  req
 				status:   if page.videos.len == 0 { .empty } else { .ready }
@@ -105,43 +102,19 @@ fn load(client niconico.Client, req LookupRequest) !LookupReply {
 			}
 		}
 		.resource {
-			if req.target.kind == .video {
-				video := client.video_detail(req.target.id)!
+			if req.target.kind != .video {
 				return LookupReply{
 					request:  req
-					status:   .ready
-					videos:   [display_video(video)]
-					total:    1
+					status:   .unsupported
 					finished: time.sys_mono_now()
 				}
 			}
-			page := match req.target.kind {
-				.mylist { client.mylist(req.target.id, niconico.PageRequest{})!.videos }
-				.publisher { client.publisher_videos(req.target.id, niconico.PageRequest{})!.videos }
-				.series { client.series(req.target.id, niconico.PageRequest{})!.videos }
-				else { return error('unsupported resource') }
-			}
-
-			mut videos := []app.Video{}
-			for slot in page.items {
-				if video := slot.video {
-					videos << display_video(video)
-				}
-			}
-			return LookupReply{
-				request:  req
-				status:   if videos.len == 0 { .empty } else { .ready }
-				videos:   videos
-				total:    page.total or { i64(-1) }
-				finished: time.sys_mono_now()
-			}
-		}
-		.detail {
-			video := client.video_detail(req.id)!
+			video := client.snapshot_video(req.target.id)!
 			return LookupReply{
 				request:  req
 				status:   .ready
-				detail:   display_video(video)
+				videos:   [display_video(video)]
+				total:    1
 				finished: time.sys_mono_now()
 			}
 		}
@@ -166,6 +139,8 @@ fn service_status(err IError) app.LookupStatus {
 			.unavailable { .unavailable }
 			.access_denied { .access_denied }
 			.rate_limited { .rate_limited }
+			.unsupported_sort { .unsupported }
+			.snapshot_miss { .empty }
 			else { .failed }
 		}
 	}
