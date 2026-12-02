@@ -3,8 +3,15 @@ module main
 import danmaku
 import media
 
-$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? || demo_b_preview ? {
+$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? || demo_b_preview ?
+	|| demo_reference_b ? {
 	import crypto.sha256
+}
+
+$if demo_reference_b ? {
+	import encoding.binary
+	import math
+	import os
 }
 
 fn test_only_moving_fixture_selections_load_synthetic_comments() {
@@ -55,7 +62,7 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 	for rate in [DemoRate.hz44100, .hz48000] {
 		clip := decode_demo_clip(rate)!
 		expected_rate := if rate == .hz44100 { 44100 } else { 48000 }
-		picture_count := $if demo_b_preview ? {
+		picture_count := $if demo_b_preview ? || demo_reference_b ? {
 			4
 		} $else $if demo_fourref ? {
 			96
@@ -69,7 +76,7 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 			36
 		}
 		fps := $if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ?
-			|| demo_b_preview ? {
+			|| demo_b_preview ? || demo_reference_b ? {
 			30
 		} $else {
 			12
@@ -93,7 +100,7 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		assert clip.audio_ns == 0
 		assert clip.pictures.len == picture_count
 		assert clip.pictures[0].pts_ns == 0
-		$if demo_fourref ? && !demo_b_preview ? {
+		$if demo_fourref ? && !demo_b_preview ? && !demo_reference_b ? {
 			assert clip.pictures[0].rgba != clip.pictures[4].rgba
 			assert clip.pictures[4].rgba == clip.pictures[36].rgba
 			assert clip.pictures[4].rgba == clip.pictures[68].rgba
@@ -109,26 +116,29 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 			presentation_ns(clip.pcm.len / clip.channels, u32(expected_rate))
 		end_offset := clip.pictures.last().end_ns - audio_end
 		$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ?
-			|| demo_b_preview ? {
+			|| demo_b_preview ? || demo_reference_b ? {
 			assert clip.pictures.last().end_ns == source_ns
 			assert end_offset == -presentation_ns(1024, u32(expected_rate))
 			for i, picture in clip.pictures {
 				assert picture.pts_ns == presentation_ns(i, 30)
 			}
 			// Reference CABAC planes converted to the player's BT.601 RGBA layout.
-			$if demo_multiref ? || demo_native_preview ? || demo_fourref ? || demo_b_preview ? {
+			$if demo_multiref ? || demo_native_preview ? || demo_fourref ? || demo_b_preview ?
+				|| demo_reference_b ? {
 				mut rgba := sha256.new()
 				for i, picture in clip.pictures {
 					assert picture.rgba.len == 640 * 360 * 4
 					$if demo_native_preview ? && !demo_multiref ? && !demo_fourref ?
-						&& !demo_b_preview ? {
+						&& !demo_b_preview ? && !demo_reference_b ? {
 						if i > 0 {
 							assert picture.rgba != clip.pictures[i - 1].rgba
 						}
 					}
 					rgba.write(picture.rgba)!
 				}
-				expected := $if demo_b_preview ? {
+				expected := $if demo_reference_b ? {
+					'ac1e4a1728c81de48b9b3ba75d42552d6f392227f3d2283b802f7c33e1e88b4e'
+				} $else $if demo_b_preview ? {
 					if rate == .hz44100 {
 						'ece53e68c302f03dc1f463a5674e2a8a6d2c1ab3cf6d6ccb7147b018a7654ac7'
 					} else {
@@ -159,6 +169,81 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		} $else {
 			video_tick := presentation_ns(1, 12288)
 			assert end_offset > -video_tick && end_offset < video_tick
+		}
+	}
+}
+
+$if demo_reference_b ? {
+	fn test_reference_b_preserves_original_access_units_and_seeks_to_b_pictures() ! {
+		original := [
+			'8bb57f4adf95f2f3485dba3794a253d9929685cf568a5df00a5bf0ca2fbae256',
+			'bc7d65a62cb7352edbc0aad525e949f1ac579aabe448a7e334ef18e312356f4c',
+			'c66d21f1642ab666e89814bd0f06147724d7b5c95944f75df6bd8b12128ae40d',
+			'fc5c4341604130b004ed0a21306867ca8e411a0aac1dc0ed2b6543189f8660cd',
+		]
+		for rate in [DemoRate.hz44100, .hz48000] {
+			assets := demo_assets(rate)
+			init := media.parse_init(assets.init)!
+			assert sha256.sum(init.tracks[0].config).hex() == 'a9bf5f28413f81a02d25aaab5a955174ff0ef836cdbfda44cbc4a6818b832e2e'
+			samples := media.demux_fragment(init, assets.fragments[0])!
+			video := samples.filter(it.track_id == init.tracks[0].id)
+			assert video.map(it.dts) == [i64(0), 1, 2, 3]
+			assert video.map(it.pts) == [i64(0), 3, 1, 2]
+			for i, sample in video {
+				assert sample.timescale == 30 && sample.duration == 1
+				assert sample.sync == (i == 0)
+				assert sha256.sum(sample.data).hex() == original[i]
+			}
+			clip := decode_demo_clip(rate)!
+			mut clock := DemoClock{}
+			clock.move_to(clip.duration_ns, false, 0)
+			assert display_index(clip.pictures, clock.at(0), -1) == 3
+			for i in [2, 1] {
+				at_b := presentation_ns(i, 30)
+				clock.move_to(at_b, false, 0)
+				assert display_index(clip.pictures, at_b - 1, -1) == i - 1
+				picture := display_index(clip.pictures, clock.at(0), -1)
+				assert picture == i
+				expected := if i == 1 {
+					'0acd8df2f285562fd9037686b2837d7a02bc563fc3c08325c275159bc7a3bda9'
+				} else {
+					'3f7aa8fadbc664f436d575c6b6513bf5dffe7dcaa3866fa39f055d2e61ab9634'
+				}
+				assert sha256.sum(clip.pictures[picture].rgba).hex() == expected
+			}
+		}
+	}
+
+	fn test_reference_b_virtual_output_has_contiguous_stereo_pcm() ! {
+		directory := os.getenv('NICO_REFERENCE_B_PCM_DIR')
+		if directory == '' {
+			return
+		}
+		period_bytes := 1024 * 2 * 4
+		for rate in [DemoRate.hz44100, .hz48000] {
+			clip := decode_demo_clip(rate)!
+			captured := os.read_bytes(os.join_path(directory, '${clip.sample_rate}.pcm'))!
+			assert captured.len % period_bytes == 0
+			expected_size := ((clip.pcm.len * 4 + period_bytes - 1) / period_bytes) * period_bytes
+			mut expected := []u8{len: expected_size}
+			for i, sample in clip.pcm {
+				value := f32(sample) * (f32(75) / (100.0 * 32768.0))
+				binary.little_endian_put_u32_at(mut expected, math.f32_bits(value), 4 * i)
+			}
+			silence := []u8{len: period_bytes}
+			mut start := 0
+			for start + expected.len <= captured.len
+				&& captured[start..start + expected.len] != expected
+				&& captured[start..start + period_bytes] == silence {
+				start += period_bytes
+			}
+			assert start + expected.len <= captured.len
+			assert captured[start..start + expected.len] == expected
+			for offset := start + expected.len; offset < captured.len; offset += period_bytes {
+				assert captured[offset..offset + period_bytes] == silence
+			}
+			println('Virtual PCM ${clip.sample_rate} Hz: ${clip.pcm.len / 2} stereo frames, ${start / period_bytes} leading silent periods, ${(
+				captured.len - start - expected.len) / period_bytes} trailing silent periods')
 		}
 	}
 }
