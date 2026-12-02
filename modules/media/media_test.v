@@ -203,7 +203,9 @@ fn test_mp4_samples_keep_payloads_when_input_is_reused() ! {
 	init := parse_init(fixture_init())!
 	mut fragment := fixture_fragment(0, 0, 0, 1)
 	samples := demux_fragment(init, fragment)!
-	fragment.fill(0)
+	for i in 0 .. fragment.len {
+		fragment[i] = 0
+	}
 	assert samples.len == 3
 	assert samples[0].data == fixture_avc_sample()
 	assert samples[1].data == fixture_aac_sample()
