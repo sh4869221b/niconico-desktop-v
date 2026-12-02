@@ -168,7 +168,23 @@ def generate_midpoint_bi(frames, scratch, dest):
         write_references(output, 4)
 
 
-def generate_nonmidpoint(frames, scratch, dest, name, phase, suffix, tile):
+def with_split_tiles(frames, past, future, tiles, b_frames):
+    # One half matches L1, the other the rounded average of both anchors.
+    patched = bytearray(frames)
+    for frame in range(1, b_frames + 1):
+        for left, top, horizontal in tiles:
+            for offset, width, _, subsampling in PLANES:
+                edge = 16 // subsampling
+                for y in range(top // subsampling, top // subsampling + edge):
+                    for x in range(left // subsampling, left // subsampling + edge):
+                        pos = offset + y * width + x
+                        first = ((y if horizontal else x) * subsampling) % 16 < 8
+                        value = future[pos] if first else (past[pos] + future[pos] + 1) // 2
+                        patched[frame * FRAME_SIZE + pos] = value
+    return patched
+
+
+def generate_nonmidpoint(frames, scratch, dest, name, phase, suffix, tile, split=False):
     frames = frames[:2 * FRAME_SIZE] + frames[FRAME_SIZE:]
     suffix += ":bframes=2:weightb=1"
     source = scratch / (name + "-cal-source.mp4")
@@ -176,7 +192,11 @@ def generate_nonmidpoint(frames, scratch, dest, name, phase, suffix, tile):
     encode_final(frames, source, suffix, phase=phase)
     packets = select_gop(source, calibration, 4, phase)
     anchors = decode(calibration)
-    patched = with_bi_tile(frames, anchors[:FRAME_SIZE], anchors[-FRAME_SIZE:], (21, 42), tile)
+    past, future = anchors[:FRAME_SIZE], anchors[-FRAME_SIZE:]
+    if split:
+        patched = with_split_tiles(frames, past, future, ((tile[0], tile[1], False),), 2)
+    else:
+        patched = with_bi_tile(frames, past, future, (21, 42), tile)
     source, output = scratch / (name + "-source.mp4"), dest / (name + ".mp4")
     encode_final(patched, source, suffix, phase=phase)
     native_packets = select_gop(source, output, 4, phase)
@@ -234,6 +254,26 @@ def generate_spatial_quadrants(frames, scratch, dest):
     write_references(output, 3)
 
 
+def generate_unweighted_splits(frames, scratch, dest):
+    suffix = ":partitions=b8x8"
+    source, calibration = scratch / "split-cal-source.mp4", scratch / "split-cal.mp4"
+    encode_final(frames, source, suffix)
+    anchor_packets = select_gop(source, calibration, 3)
+    anchors = decode(calibration)
+    past, future = anchors[:FRAME_SIZE], anchors[-FRAME_SIZE:]
+    patched = with_split_tiles(frames, past, future, ((16, 0, False), (0, 16, True)), 1)
+    source, three = scratch / "split-three-source.mp4", scratch / "split-three.mp4"
+    encode_final(patched, source, suffix)
+    packets = select_gop(source, three, 3)
+    assert packets[:2] == anchor_packets[:2]
+
+    source, output = scratch / "split-unweighted-source.mp4", dest / "split-unweighted.mp4"
+    suffix += ":pbratio=8:zones=8,8,q=0/10,10,q=31"
+    encode_final(patched + decode(three)[-FRAME_SIZE:], source, suffix)
+    assert select_gop(source, output, 4)[:3] == packets
+    write_references(output, 4)
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nico-avc-b-") as tmp:
@@ -268,6 +308,8 @@ def generate(dest):
         generate_spatial_pan(frames, scratch, dest)
         generate_spatial_quadrants(frames, scratch, dest)
         generate_nonmidpoint(frames, scratch, dest, "spatial-weighted", 7, ":direct=spatial", (112, 0))
+        generate_unweighted_splits(frames, scratch, dest)
+        generate_nonmidpoint(frames, scratch, dest, "split-weighted", 7, ":partitions=b8x8", (48, 0), split=True)
 
 
 if __name__ == "__main__":
