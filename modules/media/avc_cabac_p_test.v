@@ -150,7 +150,7 @@ fn test_cabac_p_rejects_truncated_and_unsupported_slices_without_advancing_refer
 	if _ := decoder.decode(Sample{ ...samples[2], data: b }) {
 		assert false, 'accepted a B picture'
 	} else {
-		assert err.msg() == 'High AVC CABAC requires a reference P picture'
+		assert err.msg() == 'High AVC B requires picture order count type 0'
 	}
 	b[4] = 0x41
 	if _ := decoder.decode(Sample{ ...samples[2], data: b }) {

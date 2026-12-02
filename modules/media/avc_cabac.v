@@ -35,8 +35,7 @@ mut:
 	allow_x264_padding_bit bool
 }
 
-// The future CABAC slice-header parser can use this reader for ordinary VCL
-// NALs, including non-reference B NALs and escaped trailing zero words.
+// Read CABAC VCL NALs, including non-reference B and escaped trailing zero words.
 fn avc_cabac_vcl_reader(nal []u8) !Bits {
 	if nal.len < 2 || nal.len > max_avc_sample || nal[0] & 0x80 != 0 || nal.last() == 0 {
 		return error('invalid AVC CABAC slice NAL')

@@ -250,7 +250,7 @@ fn test_avc_cabac_multiref_native_360p() ! {
 				// A non-reference slice must never enter the reference window.
 				mut nonref := sample.data.clone()
 				nonref[4] &= 0x1f
-				avc_multiref_reject(mut decoder, Sample{ ...sample, data: nonref }, 'High AVC CABAC requires a reference P picture')!
+				avc_multiref_reject(mut decoder, Sample{ ...sample, data: nonref }, 'unsupported AVC non-reference slice header')!
 				// A reference NAL whose slice_type is B must still fail early.
 				b_slice := [u8(0), 0, 0, 2, 0x41, 0xa0]
 				avc_multiref_reject(mut decoder, Sample{ ...sample, data: b_slice }, 'unsupported AVC P slice header')!

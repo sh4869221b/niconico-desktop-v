@@ -127,7 +127,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	}
 	mut header := avc_cabac_vcl_reader(nal)!
 	slice := avc_p_header(mut header, sps, pps, reference.next_frame)!
-	poc := slice.poc.derive(sps.poc_bits, reference.poc, false)!
+	poc := slice.poc.derive(sps.poc_bits, reference.pocs[0], false)!
 	deblock := slice.deblock
 	if slice.active_refs > reference.count {
 		return error('AVC P active reference list is incomplete')
