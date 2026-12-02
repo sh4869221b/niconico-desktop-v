@@ -1,0 +1,200 @@
+module niconico
+
+import json2
+
+pub enum SearchMode {
+	keyword
+	exact_tag
+}
+
+pub enum SearchSort {
+	posted_at
+	views
+	last_comment_at
+	likes
+	comments
+	mylists
+	duration
+	popular
+	recommended
+}
+
+pub enum SortDirection {
+	descending
+	ascending
+}
+
+pub struct SearchQuery {
+pub:
+	text      string
+	mode      SearchMode
+	sort      SearchSort
+	direction SortDirection
+	offset    int
+	limit     int = 32
+}
+
+pub enum SearchSource {
+	snapshot
+	public_catalog
+}
+
+pub struct SearchPage {
+pub:
+	videos      []Video
+	total       i64
+	next_offset ?int
+	source      SearchSource
+}
+
+const snapshot_path = '/api/v2/snapshot/video/contents/search'
+const snapshot_fields = 'contentId,title,description,thumbnailUrl,startTime,lastCommentTime,tags,lengthSeconds,viewCounter,commentCounter,likeCounter,mylistCounter,userId,channelId'
+
+fn validated_search_text(input SearchQuery) !string {
+	query := input.text.trim_space()
+	if query.len == 0 || query.len > 1024 || input.limit < 1 || input.limit > 100
+		|| input.offset < 0 || input.offset > 100_000 {
+		return ServiceError{ kind: .invalid_input }
+	}
+	for b in query {
+		if b < 32 || b == 127 {
+			return ServiceError{ kind: .invalid_input }
+		}
+	}
+	return query
+}
+
+fn snapshot_query(input SearchQuery) !map[string]string {
+	query := validated_search_text(input)!
+	if input.mode == .exact_tag && query.contains('"') {
+		return ServiceError{ kind: .invalid_input }
+	}
+	sort_field := match input.sort {
+		.posted_at { 'startTime' }
+		.views { 'viewCounter' }
+		.last_comment_at { 'lastCommentTime' }
+		.likes { 'likeCounter' }
+		.comments { 'commentCounter' }
+		.mylists { 'mylistCounter' }
+		.duration { 'lengthSeconds' }
+		.popular, .recommended { return ServiceError{ kind: .unsupported_sort } }
+	}
+	direction := if input.direction == .ascending { '+' } else { '-' }
+	return {
+		'q':        if input.mode == .exact_tag { '"${query}"' } else { query }
+		'targets':  if input.mode == .exact_tag { 'tagsExact' } else { 'title,description,tags' }
+		'fields':   snapshot_fields
+		'_sort':    direction + sort_field
+		'_offset':  input.offset.str()
+		'_limit':   input.limit.str()
+		'_context': app_name
+	}
+}
+
+struct SnapshotMeta {
+	status      int
+	total_count ?i64 @[json: 'totalCount']
+}
+
+struct SnapshotData {
+	meta SnapshotMeta
+	data ?[]SnapshotVideo
+}
+
+struct SnapshotVideo {
+	id              string @[json: 'contentId']
+	title           string
+	description     string
+	thumbnail       string @[json: 'thumbnailUrl']
+	posted          string @[json: 'startTime']
+	last_comment_at string @[json: 'lastCommentTime']
+	tags            ?string
+	duration        ?i64 @[json: 'lengthSeconds']
+	views           ?i64 @[json: 'viewCounter']
+	comments        ?i64 @[json: 'commentCounter']
+	likes           ?i64 @[json: 'likeCounter']
+	mylists         ?i64 @[json: 'mylistCounter']
+	user_id         ?i64 @[json: 'userId']
+	channel_id      ?i64 @[json: 'channelId']
+}
+
+fn tag_names(names []string) []string {
+	mut seen := map[string]bool{}
+	mut tags := []string{cap: names.len}
+	for raw in names {
+		name := raw.trim_space()
+		if name != '' && name !in seen {
+			seen[name] = true
+			tags << name
+		}
+	}
+	return tags
+}
+
+fn publisher_info(kind PublisherKind, id string, name string) ?Publisher {
+	canonical := if kind == .channel { id.trim_string_left('ch') } else { id }
+	if !valid_numeric_id(canonical) {
+		return none
+	}
+	return Publisher{ kind: kind, id: canonical, name: name.trim_space() }
+}
+
+fn snapshot_publisher(row SnapshotVideo) ?Publisher {
+	if id := row.channel_id {
+		if channel := publisher_info(.channel, id.str(), '') {
+			return channel
+		}
+	}
+	if id := row.user_id {
+		return publisher_info(.user, id.str(), '')
+	}
+	return none
+}
+
+fn (row SnapshotVideo) video() Video {
+	tags := if packed := row.tags { ?[]string(tag_names(packed.split(' '))) } else { none }
+	return Video{
+		id:               row.id
+		title:            row.title
+		description:      row.description
+		thumbnail_url:    thumbnail_url(row.thumbnail)
+		posted_at:        row.posted
+		last_comment_at:  row.last_comment_at
+		duration_seconds: row.duration
+		views:            row.views
+		comments:         row.comments
+		likes:            row.likes
+		mylists:          row.mylists
+		tags:             tags
+		publisher:        snapshot_publisher(row)
+	}
+}
+
+fn parse_snapshot(body string, input SearchQuery) !SearchPage {
+	res := json2.decode[SnapshotData](body) or { return ServiceError{ kind: .invalid_response } }
+	check_api_status(res.meta.status)!
+	total := res.meta.total_count or { return ServiceError{ kind: .invalid_response } }
+	rows := res.data or { return ServiceError{ kind: .invalid_response } }
+	if total < 0 || rows.len > input.limit {
+		return ServiceError{ kind: .invalid_response }
+	}
+	mut videos := []Video{cap: rows.len}
+	for row in rows {
+		if valid_video_id(row.id) && row.title != '' {
+			videos << row.video()
+		}
+	}
+	offset := input.offset + input.limit
+	next := if offset < total && offset <= 100_000 { ?int(offset) } else { none }
+	return SearchPage{ videos: videos, total: total, next_offset: next }
+}
+
+// search uses the daily Snapshot Search index and the public catalog for popularity.
+pub fn (c Client) search(input SearchQuery) !SearchPage {
+	if input.sort == .popular {
+		return c.search_popular(input)
+	}
+	params := snapshot_query(input)!
+	body := c.get(snapshot_host, snapshot_path, params)!
+	return parse_snapshot(body, input)
+}
