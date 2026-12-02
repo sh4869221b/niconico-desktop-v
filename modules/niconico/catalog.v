@@ -1,6 +1,6 @@
 module niconico
 
-import json2
+import x.json2
 
 struct ApiPublisher {
 	id         string @[raw]
@@ -67,8 +67,9 @@ fn catalog_tags(raw string) ?[]string {
 	if entries !is []json2.Any {
 		return none
 	}
-	mut names := []string{cap: entries.len}
-	for entry in entries {
+	items := entries.as_array()
+	mut names := []string{cap: items.len}
+	for entry in items {
 		match entry {
 			string {
 				names << entry
@@ -127,8 +128,8 @@ fn (row ApiVideo) video(fallback_id string) ?Video {
 
 struct ApiItem {
 	watch_id  string @[json: 'watchId']
-	essential ApiVideo
-	video     ApiVideo
+	essential ?ApiVideo
+	video     ?ApiVideo
 	is_public ?bool @[json: 'isPublic']
 }
 
@@ -139,8 +140,12 @@ fn video_slots(rows []ApiItem, is_posting_list bool) []VideoSlot {
 			slots << VideoSlot{}
 			continue
 		}
-		item := if is_posting_list { row.essential } else { row.video }
-		slots << VideoSlot{ video: item.video(row.watch_id) }
+		selected := if is_posting_list { row.essential } else { row.video }
+		if item := selected {
+			slots << VideoSlot{ video: item.video(row.watch_id) }
+		} else {
+			slots << VideoSlot{}
+		}
 	}
 	return slots
 }
@@ -163,8 +168,12 @@ fn catalog_query(page PageRequest) !map[string]string {
 }
 
 fn catalog_page[T](items []T, req PageRequest, total ?i64, next ?bool, raw_size int) Page[T] {
-	has_next := next or {
-		if count := total { i64(req.page) * req.size < count } else { raw_size >= req.size }
+	has_next := if more := next {
+		more
+	} else if count := total {
+		i64(req.page) * req.size < count
+	} else {
+		raw_size >= req.size
 	}
 	return Page[T]{ items: items, total: total, has_next: has_next }
 }

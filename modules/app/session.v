@@ -16,7 +16,6 @@ mut:
 	search_results []Video
 	results        []Video
 	selected_id    string
-	player_id      string
 }
 
 pub fn new_demo_session() Session {
@@ -30,10 +29,15 @@ pub fn new_demo_session() Session {
 }
 
 pub fn (mut s Session) search(input string, mode SearchMode) {
+	query := input.trim(' \t\r\n　')
+	comparable := if mode == .keyword { query.to_lower() } else { query }
+	s.set_search_results(query, mode, s.catalog.filter(matches(it, comparable, mode)))
+}
+
+pub fn (mut s Session) set_search_results(query string, mode SearchMode, videos []Video) {
+	s.query = query
 	s.mode = mode
-	s.query = input.trim(' \t\r\n　')
-	query := if mode == .keyword { s.query.to_lower() } else { s.query }
-	s.search_results = s.catalog.filter(matches(it, query, mode))
+	s.search_results = videos
 	s.show(.search)
 }
 
@@ -45,7 +49,6 @@ pub fn (mut s Session) show(collection Collection) {
 	}
 
 	s.selected_id = if s.results.len > 0 { s.results[0].id } else { '' }
-	s.close_player()
 }
 
 pub fn (s &Session) visible_videos() []Video {
@@ -56,10 +59,7 @@ pub fn (mut s Session) select_video(id string) bool {
 	if !s.results.any(it.id == id) {
 		return false
 	}
-	if s.selected_id != id {
-		s.selected_id = id
-		s.close_player()
-	}
+	s.selected_id = id
 	return true
 }
 
@@ -70,18 +70,4 @@ pub fn (s &Session) selected_video() ?Video {
 		}
 	}
 	return none
-}
-
-pub fn (mut s Session) open_player() bool {
-	selected := s.selected_video() or { return false }
-	s.player_id = selected.id
-	return true
-}
-
-pub fn (s &Session) player_open() bool {
-	return s.player_id != ''
-}
-
-pub fn (mut s Session) close_player() {
-	s.player_id = ''
 }

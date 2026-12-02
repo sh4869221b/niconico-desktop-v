@@ -27,9 +27,11 @@ fn (row ApiMylist) summary(id string, owner ?Publisher) Mylist {
 	mut thumbnail := ''
 	for sample in row.samples {
 		if sample.is_public or { true } {
-			thumbnail = sample.video.thumbnail_url()
-			if thumbnail != '' {
-				break
+			if video := sample.video {
+				thumbnail = video.thumbnail_url()
+				if thumbnail != '' {
+					break
+				}
 			}
 		}
 	}

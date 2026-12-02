@@ -4,6 +4,7 @@ pub enum ErrorKind {
 	invalid_input
 	unsupported_sort
 	transport
+	timeout
 	invalid_response
 	access_denied
 	unavailable
@@ -23,6 +24,7 @@ pub fn (e ServiceError) msg() string {
 		.invalid_input { 'Invalid Niconico request' }
 		.unsupported_sort { 'This sorting mode is unavailable in Snapshot Search' }
 		.transport { 'Could not connect to Niconico' }
+		.timeout { 'Niconico request timed out' }
 		.invalid_response { 'Unexpected Niconico response' }
 		.access_denied { 'Access to this Niconico resource was denied' }
 		.unavailable { 'This Niconico resource is unavailable' }

@@ -1,26 +1,16 @@
 module niconico
 
 $if niconico_live_proxy ? {
-	import net.http
-	import net.urllib
 	import os
 }
 
 $if niconico_live_proxy ? {
-	// The Cloud runner can supply an anonymous HTTP CONNECT proxy for egress.
-	fn proxy_smoke_fetch(config http.FetchConfig) !http.Response {
+	fn proxy_smoke_client() !Client {
 		mut proxy_url := os.getenv('https_proxy')
 		if proxy_url == '' {
 			proxy_url = os.getenv('HTTPS_PROXY')
 		}
-		u := urllib.parse(proxy_url) or { return error('Missing smoke test HTTP proxy') }
-		if u.scheme != 'http' || proxy_url.contains('@') {
-			return error('Smoke test requires an anonymous HTTP proxy')
-		}
-		mut proxied := config
-		proxied.verify = os.getenv('SSL_CERT_FILE')
-		proxied.proxy = http.new_http_proxy(proxy_url) or { return error('Invalid smoke test HTTP proxy') }
-		return http.fetch(proxied)
+		return new_proxy_client(proxy_url, os.getenv('SSL_CERT_FILE'))
 	}
 }
 
@@ -28,7 +18,7 @@ fn test_public_endpoints_with_synthetic_inputs() {
 	$if niconico_live ? {
 		mut c := new_client()
 		$if niconico_live_proxy ? {
-			c = Client{ fetch: proxy_smoke_fetch }
+			c = proxy_smoke_client()!
 		}
 		for mode in [SearchMode.keyword, .exact_tag] {
 			results := c.search(SearchQuery{
@@ -53,7 +43,9 @@ fn test_public_endpoints_with_synthetic_inputs() {
 		}
 
 		const_missing_id := '2147483647'
-		page := PageRequest{ size: 1 }
+		page := PageRequest{
+			size: 1
+		}
 		posted := c.publisher_videos(const_missing_id, page)!
 		assert posted.videos.items.len == 0
 		series := c.publisher_series(const_missing_id, page)!
@@ -80,11 +72,14 @@ fn test_public_snapshot_with_known_video() {
 	$if niconico_live_snapshot ? {
 		mut client := new_client()
 		$if niconico_live_proxy ? {
-			client = Client{ fetch: proxy_smoke_fetch }
+			client = proxy_smoke_client()!
 		}
 		// The organizer's official event page embeds this public video.
 		video_id := 'so44788568'
-		input := SearchQuery{ text: '今日が最高なんだもん', limit: 1 }
+		input := SearchQuery{
+			text:  '今日が最高なんだもん'
+			limit: 1
+		}
 		mut params := snapshot_query(input)!
 		params['filters[contentId][0]'] = video_id
 		body := client.get(snapshot_host, snapshot_path, params)!

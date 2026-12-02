@@ -1,6 +1,6 @@
 module niconico
 
-import json2
+import x.json2
 
 pub enum SearchMode {
 	keyword

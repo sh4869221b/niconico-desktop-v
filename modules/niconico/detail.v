@@ -17,7 +17,7 @@ fn direct_text(node xml.XMLNode) string {
 	mut parts := []string{}
 	for child in node.children {
 		match child {
-			string { parts << child }
+			string { parts << (xml.unescape_text(child) or { child }) }
 			xml.XMLCData { parts << child.text }
 			else {}
 		}

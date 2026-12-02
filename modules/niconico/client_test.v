@@ -105,3 +105,18 @@ fn test_transport_errors_and_oversize_responses_are_sanitized() {
 		assert err is ServiceError && err.kind == .invalid_response
 	}
 }
+
+fn test_response_header_requires_identity_before_decompression() {
+	mut allowed := ResponseHeader{}
+	allowed.inspect('HTTP/1.1 200 OK\r\nContent-'.bytes(), 27)!
+	assert !allowed.complete
+	allowed.inspect('Encoding: identity\r\n\r\n{}'.bytes(), 50)!
+	assert allowed.complete
+
+	mut compressed := ResponseHeader{}
+	if _ := compressed.inspect('HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n'.bytes(), 44) {
+		assert false, 'compressed response must be rejected before parsing'
+	} else {
+		assert err is ServiceError && err.kind == .invalid_response
+	}
+}

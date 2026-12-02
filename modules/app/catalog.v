@@ -6,6 +6,7 @@ pub:
 	title       string
 	description string
 	tags        []string
+	posted_at   string
 }
 
 pub enum SearchMode {

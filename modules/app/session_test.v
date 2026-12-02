@@ -20,16 +20,13 @@ fn test_tag_search_requires_a_complete_tag() {
 	assert session.visible_videos().len == 0
 	session.search('', .tag)
 	assert session.visible_videos().len == 0
-	assert !session.open_player()
 }
 
 fn test_mylist_preserves_the_previous_search() {
 	mut session := new_demo_session()
 	session.search('音楽', .tag)
-	assert session.open_player()
 	session.show(.mylist)
 	assert session.visible_videos().map(it.id) == ['demo-002', 'demo-003']
-	assert !session.player_open()
 
 	session.show(.search)
 	assert session.mode == .tag
@@ -37,22 +34,12 @@ fn test_mylist_preserves_the_previous_search() {
 	assert session.visible_videos().map(it.id) == ['demo-001', 'demo-004']
 }
 
-fn test_player_lifecycle_follows_the_visible_selection() {
+fn test_selection_follows_results() {
 	mut session := new_demo_session()
 	assert session.select_video('demo-003')
-	assert session.open_player()
-	assert session.player_open()
 	assert !session.select_video('sm123')
-	assert session.player_open()
+	assert (session.selected_video() or { panic('expected a selection') }).id == 'demo-003'
 
-	assert session.select_video('demo-002')
-	assert !session.player_open()
-	assert session.open_player()
-	session.close_player()
-	assert !session.player_open()
-	assert (session.selected_video() or { panic('expected a selection') }).id == 'demo-002'
-
-	session.search('未収録', .keyword)
-	assert !session.open_player()
-	assert !session.player_open()
+	session.set_search_results('未収録', .keyword, [])
+	assert session.selected_video() == none
 }
