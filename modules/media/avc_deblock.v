@@ -144,8 +144,8 @@ struct AvcDeblockPicture {
 	motion_cells []AvcMotionCell // One per luma 4x4 block. Empty for all-intra.
 }
 
-// 8.7.2.1. All inter partitions use the same reference picture. Only luma
-// coefficients set bS=2. Compare the vectors at the two adjacent 4x4 blocks.
+// 8.7.2.1. Within the single slice, list-0 indices identify distinct pictures.
+// Only luma coefficients set bS=2.
 fn (picture AvcDeblockPicture) strength(mb_p int, mb_q int, block_p int, block_q int) int {
 	if picture.motion_cells.len == 0
 		|| (picture.intra_mbs.len != 0 && (picture.intra_mbs[mb_p] || picture.intra_mbs[mb_q])) {
@@ -154,9 +154,14 @@ fn (picture AvcDeblockPicture) strength(mb_p int, mb_q int, block_p int, block_q
 	if picture.luma_counts[block_p] != 0 || picture.luma_counts[block_q] != 0 {
 		return 2
 	}
-	p := picture.motion_cells[block_p].vector
-	q := picture.motion_cells[block_q].vector
-	return if avc_abs_diff(p.x, q.x) >= 4 || avc_abs_diff(p.y, q.y) >= 4 { 1 } else { 0 }
+	p := picture.motion_cells[block_p]
+	q := picture.motion_cells[block_q]
+	return if p.ref_idx != q.ref_idx || avc_abs_diff(p.vector.x, q.vector.x) >= 4
+		|| avc_abs_diff(p.vector.y, q.vector.y) >= 4 {
+		1
+	} else {
+		0
+	}
 }
 
 // 8.7. Process each macroblock in raster order and its vertical edges before

@@ -185,7 +185,9 @@ fn (f CabacSplitFixture) check_p_syntax(decoder AvcDecoder, sample Sample, frame
 	blocks := width * height
 	nal := avc_sample_nal(sample, decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(nal)!
-	qp, filter := avc_p_header(mut header, decoder.sps, decoder.pps, u32(frame))!
+	p_slice := avc_p_header(mut header, decoder.sps, decoder.pps, u32(frame))!
+	qp := p_slice.qp
+	filter := p_slice.deblock
 	assert qp == f.qp && filter == AvcDeblock{true, 0, 0}
 	mut entropy := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
 	mut models := avc_cabac_p_models(qp)
@@ -199,7 +201,7 @@ fn (f CabacSplitFixture) check_p_syntax(decoder AvcDecoder, sample Sample, frame
 		left := if col > 0 { states[pos - 1] } else { AvcCabacPState{} }
 		above := if row > 0 { states[pos - width] } else { AvcCabacPState{} }
 		mb := avc_cabac_p_macroblock(mut entropy, mut models, decoder.pps.transform8x8,
-			AvcCabacPNeighbors{left, above}, 0, pos, mut deltas)!
+			AvcCabacPNeighbors{left, above}, 0, pos, mut deltas, 1)!
 		shape := if split_picture && col in [1, 2] { u32(col) } else { u32(0) }
 		luma_flags := if frame == 2 {
 			if f.height == 32 && pos == 1 {
@@ -226,7 +228,7 @@ fn (f CabacSplitFixture) check_p_syntax(decoder AvcDecoder, sample Sample, frame
 		part_count := 1 + int(shape != 0)
 		for part_index in 0 .. part_count {
 			part := avc_p_partition(pos, width, mb.mb_type, part_index)
-			pred := motions.predict(part, mb.skipped)
+			pred := motions.predict(part, mb.skipped, 0)
 			delta := mb.parts[part_index].mvd
 			mv := AvcMotion{pred.x + delta.x, pred.y + delta.y}
 			if shape == 1 {
@@ -288,7 +290,7 @@ fn test_cabac_split_uses_the_first_partition_mvd_per_component() ! {
 		mut models := avc_cabac_p_models(24)
 		mut deltas := avc_motion_grid(1, 1)
 		mb := avc_cabac_p_macroblock(mut entropy, mut models, false, AvcCabacPNeighbors{},
-			0, 0, mut deltas)!
+			0, 0, mut deltas, 1)!
 		assert mb.mb_type == u32(index + 1) && !mb.skipped
 		assert mb.parts[0].mvd == AvcMotion{-3, 33} && mb.parts[1].mvd == AvcMotion{-1, 2}
 		assert mb.pattern == 0 && mb.chroma_pattern == 0
@@ -304,7 +306,7 @@ fn test_cabac_split_rejects_truncated_second_mvd() ! {
 		mut models := avc_cabac_p_models(24)
 		mut deltas := avc_motion_grid(1, 1)
 		message := if _ := avc_cabac_p_macroblock(mut entropy, mut models, false, AvcCabacPNeighbors{},
-			0, 0, mut deltas)
+			0, 0, mut deltas, 1)
 		{
 			return error('accepted a truncated split macroblock')
 		} else {

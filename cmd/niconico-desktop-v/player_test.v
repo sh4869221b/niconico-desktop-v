@@ -2,7 +2,7 @@ module main
 
 import danmaku
 
-$if demo_360p ? || demo_native_preview ? {
+$if demo_360p ? || demo_native_preview ? || demo_multiref ? {
 	import crypto.sha256
 }
 
@@ -54,24 +54,22 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 	for rate in [DemoRate.hz44100, .hz48000] {
 		clip := decode_demo_clip(rate)!
 		expected_rate := if rate == .hz44100 { 44100 } else { 48000 }
-		source_ns := $if demo_native_preview ? {
-			2 * ns_per_second
-		} $else $if demo_360p ? {
-			i64(400_000_000)
-		} $else {
-			3 * ns_per_second
-		}
-		picture_count := $if demo_native_preview ? {
+		picture_count := $if demo_multiref ? {
+			if rate == .hz44100 { 4 } else { 18 }
+		} $else $if demo_native_preview ? {
 			60
 		} $else $if demo_360p ? {
 			12
 		} $else {
 			36
 		}
+		fps := $if demo_360p ? || demo_native_preview ? || demo_multiref ? { 30 } $else { 12 }
+		source_ns := presentation_ns(picture_count, u32(fps))
+		source_frames := picture_count * expected_rate / fps
 		assert clip.sample_rate == expected_rate
 		// The mux retains the first AAC priming frame.
 		assert clip.channels == 2
-		assert clip.pcm.len == 2 * (source_ns * expected_rate / ns_per_second + 1024)
+		assert clip.pcm.len == 2 * (source_frames + 1024)
 		mut left_signal, mut right_signal := false, false
 		mut stereo_difference := false
 		for frame in 0 .. clip.pcm.len / 2 {
@@ -94,23 +92,34 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		audio_end := clip.audio_ns +
 			presentation_ns(clip.pcm.len / clip.channels, u32(expected_rate))
 		end_offset := clip.pictures.last().end_ns - audio_end
-		$if demo_360p ? || demo_native_preview ? {
+		$if demo_360p ? || demo_native_preview ? || demo_multiref ? {
 			assert clip.pictures.last().end_ns == source_ns
 			assert end_offset == -presentation_ns(1024, u32(expected_rate))
 			for i, picture in clip.pictures {
 				assert picture.pts_ns == presentation_ns(i, 30)
 			}
 			// Reference CABAC planes converted to the player's BT.601 RGBA layout.
-			$if demo_native_preview ? {
+			$if demo_multiref ? || demo_native_preview ? {
 				mut rgba := sha256.new()
 				for i, picture in clip.pictures {
 					assert picture.rgba.len == 640 * 360 * 4
-					if i > 0 {
-						assert picture.rgba != clip.pictures[i - 1].rgba
+					$if !demo_multiref ? {
+						if i > 0 {
+							assert picture.rgba != clip.pictures[i - 1].rgba
+						}
 					}
 					rgba.write(picture.rgba)!
 				}
-				assert rgba.sum([]).hex() == 'd85b5101e297e78b8ddd0155eda6ee56c2ed4b257ce347afdfa720e6e6f7717b'
+				expected := $if demo_multiref ? {
+					if rate == .hz44100 {
+						'45e7dd03b294a50794eed9423f59640c909aef154d495a8d2460753846f2e3e2'
+					} else {
+						'a1c7f134ca44ba9670ebee5de6ccebf56a34b6fecaac7dbbfff64f3609241554'
+					}
+				} $else {
+					'd85b5101e297e78b8ddd0155eda6ee56c2ed4b257ce347afdfa720e6e6f7717b'
+				}
+				assert rgba.sum([]).hex() == expected
 			} $else {
 				for index, expected in {
 					0:  '17dbc3091d15558786d9c16f45e0234ced3a44ecb8630c9ccb2cb714306f9b82'

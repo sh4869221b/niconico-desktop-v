@@ -1,0 +1,282 @@
+module media
+
+import encoding.binary
+import os
+
+fn test_avc_multiref_reference_context_and_second_entry_defaults() ! {
+	mut models := avc_cabac_p_models(40)
+	// Offset 509 at QP 40 follows the upper sub-interval for both bins,
+	// giving unary 11. Slot 2 would require more than the supported two entries.
+	mut a := avc_cabac_start(Bits{ data: [u8(0xfe), 0xff, 0xff] }, 8)!
+	if _ := models.ref_index(mut a, 0, 0) {
+		assert false, 'accepted an out-of-range CABAC reference index'
+	} else {
+		assert err.msg() == 'High AVC CABAC reference index exceeds the two active references'
+	}
+	// Luma denominator 1, chroma denominator 0, defaults for slot 0,
+	// explicit luma weight 3 / offset -7 only for slot 1.
+	mut r := Bits{
+		data: [u8(0x52), 0x61, 0xe0]
+	}
+	table := avc_pred_weight_table(mut r, 2)!
+	assert table.entries[0].y == AvcPredWeight{1, 2, 0}
+	assert table.entries[1].y == AvcPredWeight{1, 3, -7}
+	assert table.entries[0].cb == table.entries[1].cr
+	assert r.pos == 20
+}
+
+fn test_avc_multiref_predicts_matching_partition_and_skip() {
+	mut grid := avc_motion_grid(3, 2)
+	left := AvcPartition{12, 16, 4, 4}
+	above := AvcPartition{16, 12, 4, 4}
+	right_above := AvcPartition{32, 12, 4, 4}
+	part := AvcPartition{16, 16, 16, 8}
+	grid.store(left, AvcMotion{8, 0})
+	grid.store_cell(above, AvcMotionCell{ vector: AvcMotion{20, 0}, ready: true, ref_idx: 1 })
+	grid.store(right_above, AvcMotion{12, 0})
+	assert grid.predict(part, false, 1) == AvcMotion{20, 0}
+	assert grid.predict(part, false, 0) == AvcMotion{12, 0}
+	// A zero MV on ref 1 cannot trigger the P_Skip ref-0 shortcut.
+	grid.store_cell(above, AvcMotionCell{ ready: true, ref_idx: 1 })
+	assert grid.predict(AvcPartition{16, 16, 16, 16}, true, 0) == AvcMotion{8, 0}
+	grid.store(above, AvcMotion{})
+	assert grid.predict(AvcPartition{16, 16, 16, 16}, true, 0) == AvcMotion{}
+
+	mut top := avc_motion_grid(2, 1)
+	top.store_cell(AvcPartition{0, 0, 16, 16}, AvcMotionCell{
+		vector:  AvcMotion{12, 0}
+		ready:   true
+		ref_idx: 1
+	})
+	// At the top edge, A supplies the predictor even if its ref differs.
+	assert top.predict(AvcPartition{16, 0, 16, 16}, false, 0) == AvcMotion{12, 0}
+}
+
+fn test_avc_multiref_filter_with_equal_vectors_uses_picture_identity() {
+	mut plane := avc_plane(2, 1, 16)
+	for i in 0 .. plane.pixels.len {
+		plane.pixels[i] = if i % 32 < 16 { u8(100) } else { u8(104) }
+	}
+	mut grid := avc_motion_grid(2, 1)
+	grid.store(AvcPartition{0, 0, 16, 16}, AvcMotion{})
+	grid.store_cell(AvcPartition{16, 0, 16, 16}, AvcMotionCell{ ready: true, ref_idx: 1 })
+	picture := AvcDeblockPicture{
+		width:        2
+		height:       1
+		qps:          [u8(36), 36]
+		luma_counts:  []u8{len: 32}
+		motion_cells: grid.cells
+	}
+	assert picture.strength(0, 1, 3, 4) == 1
+
+	AvcDeblock{
+		enabled: true
+	}.plane(mut plane, picture, 0)
+	assert plane.pixels[14..18] == [u8(101), 102, 102, 103]
+	grid.store(AvcPartition{16, 0, 16, 16}, AvcMotion{})
+	assert picture.strength(0, 1, 3, 4) == 0
+}
+
+struct AvcMultirefSyntax {
+	skips   int
+	parents [2]int
+	shapes  [4]int
+	mixed   int
+}
+
+fn avc_multiref_syntax(decoder AvcDecoder, sample Sample, frame_num u32) !AvcMultirefSyntax {
+	nal := avc_sample_nal(sample, decoder.length_size)!
+	mut header := avc_cabac_vcl_reader(nal)!
+	slice := avc_p_header(mut header, decoder.sps, decoder.pps, frame_num)!
+	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, 920)!)!
+	mut models := avc_cabac_p_models(slice.qp)
+	mut deltas := avc_motion_grid(40, 23)
+	mut states := []AvcCabacPState{len: 920}
+	mut previous_delta := 0
+	mut skips := 0
+	mut parents := [2]int{}
+	mut shapes := [4]int{}
+	mut mixed := 0
+	for pos in 0 .. 920 {
+		left := if pos % 40 > 0 { states[pos - 1] } else { AvcCabacPState{} }
+		above := if pos >= 40 { states[pos - 40] } else { AvcCabacPState{} }
+		mb := avc_cabac_p_macroblock(mut a, mut models, decoder.pps.transform8x8, AvcCabacPNeighbors{left, above},
+			previous_delta, pos, mut deltas, slice.active_refs)!
+		assert mb.intra_kind == .none
+		if mb.skipped {
+			assert mb.parts[0].ref_idx == 0
+			skips++
+		} else {
+			shapes[mb.mb_type]++
+			mut selected := [false, false]!
+			mut region_refs := [4]u8{}
+			for part in mb.parts[..mb.part_count] {
+				geometry := part.geometry
+				selected[part.ref_idx] = true
+				if mb.mb_type != 3 {
+					parents[part.ref_idx]++
+				} else {
+					region := 2 * (geometry.y % 16 / 8) + geometry.x % 16 / 8
+					if geometry.x % 8 == 0 && geometry.y % 8 == 0 {
+						parents[part.ref_idx]++
+						region_refs[region] = part.ref_idx
+					}
+					assert region_refs[region] == part.ref_idx
+				}
+			}
+			mixed += int(selected[0] && selected[1])
+		}
+		states[pos] = mb.state()
+		previous_delta = mb.qp_delta
+		a.end_macroblock(pos + 1 == 920)!
+	}
+	return AvcMultirefSyntax{skips, parents, shapes, mixed}
+}
+
+fn avc_multiref_load(dir string, name string, count int) !(Track, []Sample) {
+	data := os.read_bytes(os.join_path(dir, name + '.mp4'))!
+	moofs := boxes(data, 0, data.len)!.filter(it.kind == 'moof')
+	assert moofs.len == count
+	init := parse_init(data[..moofs[0].start])!
+	samples := demux_fragment(init, data[moofs[0].start..])!
+	assert samples.len == count
+	return init.tracks[0], samples.map(Sample{ ...it, data: it.data.clone() })
+}
+
+fn avc_multiref_compare(frame VideoFrame, ref []u8, height int) {
+	assert frame.width == 640 && frame.height == height
+	luma := 640 * height
+	cb_end := luma + luma / 4
+	assert frame.y == ref[..luma]
+	assert frame.cb == ref[luma..cb_end]
+	assert frame.cr == ref[cb_end..]
+}
+
+fn avc_multiref_reject(mut decoder AvcDecoder, sample Sample, reason string) ! {
+	before := decoder.reference or { return error('missing references before test failure') }
+	if _ := decoder.decode(sample) {
+		assert false, 'accepted a two-reference negative test'
+	} else {
+		assert err.msg() == reason
+	}
+	after := decoder.reference or { return error('lost references on test failure') }
+	assert before == after
+}
+
+fn avc_multiref_header_negatives(mut decoder AvcDecoder, sample Sample) ! {
+	// P frame_num=1, then either defaults with no second available frame,
+	// override to three, one with a list modification, or one with adaptive marking.
+	for tail, reason in {
+		u8(0x3e): 'AVC P active reference list is incomplete'
+		u8(0x60): 'AVC P active reference count exceeds the sequence budget'
+		u8(0xc0): 'AVC reference list modifications are unsupported'
+		u8(0xa0): 'AVC adaptive reference marking is unsupported'
+	} {
+		first := if tail == 0x3e { u8(0xe2) } else { u8(0xe3) }
+		data := [u8(0), 0, 0, 3, 0x41, first, tail]
+		avc_multiref_reject(mut decoder, Sample{ ...sample, data: data }, reason)!
+	}
+}
+
+fn test_avc_cabac_multiref_native_360p() ! {
+	dir := os.getenv('NICO_AVC_CABAC_MULTIREF_TESTDATA')
+	if dir == '' {
+		return
+	}
+	for name in ['wrap', 'weighted', 'checker'] {
+		weighted := name == 'weighted'
+		count := match name {
+			'wrap' { 18 }
+			'weighted' { 4 }
+			else { 3 }
+		}
+		track, samples := avc_multiref_load(dir, name, count)!
+		mut decoder := new_avc_decoder(track)!
+		assert decoder.sps.max_refs == 2 && decoder.sps.frame_bits == 4
+		assert decoder.pps.l0_default == 1 && decoder.pps.weighted_pred == weighted
+		visible := os.read_bytes(os.join_path(dir, name + '.yuv'))!
+		coded := os.read_bytes(os.join_path(dir, name + '_coded.yuv'))!
+		size, full_size := 345600, 353280
+		assert visible.len == count * size && coded.len == count * full_size
+		for i, sample in samples {
+			if i == 1 && !weighted {
+				avc_multiref_header_negatives(mut decoder, sample)!
+			}
+			if i == 2 {
+				mut malformed := sample.data.clone()
+				malformed << u8(0x80)
+				binary.big_endian_put_u32(mut malformed, u32(malformed.len - 4))
+				avc_multiref_reject(mut decoder, Sample{ ...sample, data: malformed },
+					'invalid AVC CABAC trailing zero words')!
+				// A non-reference slice must never enter the reference window.
+				mut nonref := sample.data.clone()
+				nonref[4] &= 0x1f
+				avc_multiref_reject(mut decoder, Sample{ ...sample, data: nonref }, 'High AVC CABAC requires a reference P picture')!
+				// A reference NAL whose slice_type is B must still fail early.
+				b_slice := [u8(0), 0, 0, 2, 0x41, 0xa0]
+				avc_multiref_reject(mut decoder, Sample{ ...sample, data: b_slice }, 'unsupported AVC P slice header')!
+			}
+			if i > 0 {
+				nal := avc_sample_nal(sample, decoder.length_size)!
+				mut header := avc_cabac_vcl_reader(nal)!
+				slice := avc_p_header(mut header, decoder.sps, decoder.pps, u32(i % 16))!
+				assert slice.deblock.enabled && slice.active_refs == if i == 1 {
+					1
+				} else {
+					2
+				}
+				if weighted && i == 2 {
+					assert slice.weights.entries[0] == AvcPredWeights{AvcPredWeight{7, 127, 13}, AvcPredWeight{6, 63, 7}, AvcPredWeight{6, 65, 2}}
+					assert slice.weights.entries[1] == AvcPredWeights{AvcPredWeight{7, 128, 0}, AvcPredWeight{6, 64, 0}, AvcPredWeight{6, 64, 0}}
+				}
+			}
+			if i == 2 && !weighted {
+				syntax := avc_multiref_syntax(decoder, sample, 2)!
+				if name == 'wrap' {
+					assert syntax.skips == 786 && syntax.parents == [0, 134]!
+				} else {
+					assert syntax.skips == 642 && syntax.parents == [433, 433]!
+					assert syntax.shapes == [6, 85, 29, 158]! && syntax.mixed == 271
+				}
+			}
+			if (name == 'wrap' && i >= 4) || (weighted && i == 3) {
+				syntax := avc_multiref_syntax(decoder, sample, u32(i % 16))!
+				assert syntax.skips == 920
+			}
+			if (name == 'wrap' && i == 3) || (weighted && i == 2) {
+				// Prove slot 1 supplies pixels, including after the IDR was evicted.
+				prior := decoder.reference or { return error('missing test reference') }
+				mut control := decoder
+				control.reference = AvcReference{
+					...prior
+					older: prior.frame
+				}
+				wrong := control.decode(sample)!
+				assert wrong.y != visible[i * size..i * size + 230400]
+			}
+			out := decoder.decode(sample)!
+			assert out.pts == sample.pts && out.timescale == sample.timescale
+			avc_multiref_compare(out, visible[i * size..(i + 1) * size], 360)
+			ref := decoder.reference or { return error('missing reconstructed reference') }
+			avc_multiref_compare(ref.frame, coded[i * full_size..(i + 1) * full_size],
+				368)
+			assert ref.next_frame == u32((i + 1) % 16)
+			if i == 0 {
+				assert ref.older == none
+			} else {
+				older := ref.older or { return error('missing older reconstructed reference') }
+				assert older.pts == samples[i - 1].pts
+				avc_multiref_compare(older, coded[(i - 1) * full_size..i * full_size],
+					368)
+			}
+		}
+		mut bad_idr := samples[0].data.clone()
+		bad_idr << u8(0x80)
+		binary.big_endian_put_u32(mut bad_idr, u32(bad_idr.len - 4))
+		avc_multiref_reject(mut decoder, Sample{ ...samples[0], data: bad_idr }, 'invalid AVC CABAC trailing zero words')!
+		decoder.decode(samples[0])!
+		ref := decoder.reference or { return error('missing reference after IDR seek') }
+		assert ref.older == none && ref.next_frame == 1
+		avc_multiref_compare(decoder.decode(samples[1])!, visible[size..2 * size], 360)
+	}
+}

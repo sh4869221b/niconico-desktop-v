@@ -84,12 +84,13 @@ fn cabac_i16_verify_syntax(decoder AvcDecoder, samples []Sample, fixture CabacI1
 
 	p := avc_sample_nal(samples[1], decoder.length_size)!
 	mut p_header := avc_cabac_vcl_reader(p)!
-	qp, _ := avc_p_header(mut p_header, decoder.sps, decoder.pps, 1)!
+	p_slice := avc_p_header(mut p_header, decoder.sps, decoder.pps, 1)!
+	qp := p_slice.qp
 	mut entropy := avc_cabac_start(p_header, avc_cabac_single_slice_budget(p.len, 1)!)!
 	mut p_models := avc_cabac_p_models(qp)
 	mut deltas := avc_motion_grid(1, 1)
 	p_mb := avc_cabac_p_macroblock(mut entropy, mut p_models, decoder.pps.transform8x8,
-		AvcCabacPNeighbors{}, 0, 0, mut deltas)!
+		AvcCabacPNeighbors{}, 0, 0, mut deltas, 1)!
 	assert !p_mb.skipped
 	assert p_mb.parts[0].mvd == AvcMotion{}
 	assert p_mb.pattern == 0
@@ -274,7 +275,8 @@ fn cabac_ac_verify_native_syntax(track Track, samples []Sample, fixture CabacAcF
 
 	p := avc_sample_nal(samples[1], decoder.length_size)!
 	mut p_header := avc_cabac_vcl_reader(p)!
-	qp, _ := avc_p_header(mut p_header, decoder.sps, decoder.pps, 1)!
+	p_slice := avc_p_header(mut p_header, decoder.sps, decoder.pps, 1)!
+	qp := p_slice.qp
 	mut p_entropy := avc_cabac_start(p_header, avc_cabac_single_slice_budget(p.len, count)!)!
 	mut p_models := avc_cabac_p_models(qp)
 	mut p_state := AvcCabacPState{}
@@ -284,7 +286,7 @@ fn cabac_ac_verify_native_syntax(track Track, samples []Sample, fixture CabacAcF
 			AvcCabacPNeighbors{
 			left:  if fixture.width == 32 { p_state } else { AvcCabacPState{} }
 			above: if fixture.height == 32 { p_state } else { AvcCabacPState{} }
-		}, 0, i, mut deltas)!
+		}, 0, i, mut deltas, 1)!
 		assert mb.skipped == !motion
 		if motion {
 			assert mb.pattern == 15 && mb.chroma_pattern == 2

@@ -2,7 +2,7 @@ module main
 
 import media
 
-$if demo_360p ? || demo_native_preview ? {
+$if demo_360p ? || demo_native_preview ? || demo_multiref ? {
 	const demo_width = 640
 	const demo_height = 360
 } $else {
@@ -24,6 +24,9 @@ struct DemoAssets {
 }
 
 fn demo_assets(rate DemoRate) DemoAssets {
+	$if demo_multiref ? {
+		return demo_multiref_assets(rate)
+	}
 	$if demo_native_preview ? {
 		return demo_native_preview_assets(rate)
 	}
@@ -51,6 +54,29 @@ fn demo_assets(rate DemoRate) DemoAssets {
 					$embed_file('fixtures/48000/seg1.m4s').to_bytes(),
 					$embed_file('fixtures/48000/seg2.m4s').to_bytes(),
 				]
+			}
+		}
+	}
+}
+
+$if demo_multiref ? {
+	fn demo_multiref_assets(rate DemoRate) DemoAssets {
+		return match rate {
+			.hz44100 {
+				fragment := $embed_file('fixtures/multiref/44100/seg0.m4s').to_bytes()
+				DemoAssets{
+					playlist:  $embed_file('fixtures/multiref/44100/clip.m3u8').to_string()
+					init:      $embed_file('fixtures/multiref/44100/init.mp4').to_bytes()
+					fragments: [fragment]
+				}
+			}
+			.hz48000 {
+				fragment := $embed_file('fixtures/multiref/48000/seg0.m4s').to_bytes()
+				DemoAssets{
+					playlist:  $embed_file('fixtures/multiref/48000/clip.m3u8').to_string()
+					init:      $embed_file('fixtures/multiref/48000/init.mp4').to_bytes()
+					fragments: [fragment]
+				}
 			}
 		}
 	}

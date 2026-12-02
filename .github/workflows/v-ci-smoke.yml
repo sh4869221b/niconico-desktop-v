@@ -2,7 +2,7 @@ name: Native player smoke
 
 on:
   push:
-    branches: [feat/v-native-avc-integration]
+    branches: [feat/v-multiref-integration]
 
 permissions:
   contents: read
@@ -131,6 +131,7 @@ jobs:
           }
           v -cc gcc -d demo_audio -d demo_360p -path "$modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
           v -cc gcc -d demo_audio -d demo_native_preview -path "$modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
+          v -cc gcc -d demo_audio -d demo_multiref -path "$modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
 
       - name: Build and inspect Windows x64 player
         if: runner.os == 'Windows'
@@ -138,10 +139,10 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
-          foreach ($variant in @('stock', '360p', 'native-preview')) {
+          foreach ($variant in @('stock', 'native-preview', 'multiref')) {
             $flags = @()
-            if ($variant -eq '360p') { $flags = @('-d', 'demo_360p') }
             if ($variant -eq 'native-preview') { $flags = @('-d', 'demo_native_preview') }
+            if ($variant -eq 'multiref') { $flags = @('-d', 'demo_multiref') }
             v -arch amd64 -cc gcc -cflags '-static' -d demo_audio @flags -path "$modules|@vlib|@vmodules" -o $exe cmd/niconico-desktop-v
 
             $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))

@@ -43,7 +43,9 @@ fn demo_catalog() []Video {
 		Video{
 			id:          'demo-005'
 			title:       '合成 A/V デモ（48 kHz）'
-			description: $if demo_native_preview ? {
+			description: $if demo_multiref ? {
+				'短期参照2枚と frame_num の折り返しを含む、約0.6秒の合成素材です。'
+			} $else $if demo_native_preview ? {
 				'360p・30 fps の動く合成映像と左右で異なる合成音を約2秒再生します。'
 			} $else $if demo_360p ? {
 				'360p・30 fps の合成映像と左右で異なる合成音を約0.4秒再生します。'
@@ -55,7 +57,9 @@ fn demo_catalog() []Video {
 		Video{
 			id:          'demo-006'
 			title:       '合成 A/V デモ（44.1 kHz）'
-			description: $if demo_native_preview ? {
+			description: $if demo_multiref ? {
+				'重み付き予測と短期参照2枚を含む、約0.13秒の合成素材です。'
+			} $else $if demo_native_preview ? {
 				'360p・30 fps の動く合成映像と 44.1 kHz ステレオの合成音を約2秒再生します。'
 			} $else $if demo_360p ? {
 				'360p・30 fps の合成映像と 44.1 kHz ステレオの合成音を約0.4秒再生します。'

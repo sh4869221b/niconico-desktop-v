@@ -20,13 +20,13 @@ fn test_avc_motion_prediction_preserves_available_intra_neighbors() {
 	grid.store(top, AvcMotion{8, 0})
 	grid.store(top_left, AvcMotion{20, 0})
 	// An available intra A has refIdx=-1, so it does not force a zero skip MV.
-	assert grid.predict(part, true) == AvcMotion{8, 0}
+	assert grid.predict(part, true, 0) == AvcMotion{8, 0}
 	grid.store(left, AvcMotion{4, 0})
 	grid.store(top, AvcMotion{12, 0})
 	// An available intra C contributes zero without falling back to D.
-	assert grid.predict(part, false) == AvcMotion{4, 0}
+	assert grid.predict(part, false, 0) == AvcMotion{4, 0}
 	grid.store_cell(top_right, AvcMotionCell{})
-	assert grid.predict(part, false) == AvcMotion{12, 0}
+	assert grid.predict(part, false, 0) == AvcMotion{12, 0}
 }
 
 fn test_avc_deblock_intra_strength_inside_mixed_picture() {
@@ -118,7 +118,9 @@ fn test_cabac_p_intra_ordinary_360p_matches_ffmpeg() ! {
 	// The last P is native all-skip. Context 11 applies since every neighbour is skipped.
 	nal := avc_sample_nal(samples.last(), decoder.length_size)!
 	mut header := avc_cabac_vcl_reader(nal)!
-	qp, filter := avc_p_header(mut header, decoder.sps, decoder.pps, 12)!
+	p_slice := avc_p_header(mut header, decoder.sps, decoder.pps, 12)!
+	qp := p_slice.qp
+	filter := p_slice.deblock
 	assert qp == 31 && filter.enabled
 	mut entropy := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, 920)!)!
 	mut models := avc_cabac_p_models(qp)
@@ -191,7 +193,9 @@ fn test_cabac_tail_native_frame_index_pair_and_corruption() ! {
 	assert fixed_decoder.pps.initial_qp == 18 && fixed_decoder.pps.cabac
 	mut header := avc_cabac_vcl_reader(original)!
 	assert header.data.len == 7448
-	qp, filter := avc_p_header(mut header, fixed_decoder.sps, fixed_decoder.pps, 2)!
+	p_slice := avc_p_header(mut header, fixed_decoder.sps, fixed_decoder.pps, 2)!
+	qp := p_slice.qp
+	filter := p_slice.deblock
 	assert header.pos == 19 && qp == 18 && filter == AvcDeblock{true, 0, 0}
 	bins := avc_cabac_start(header, avc_cabac_single_slice_budget(original.len, 920)!)!
 	assert bins.bits.pos == 33 && bins.range == 510 && bins.offset == 230

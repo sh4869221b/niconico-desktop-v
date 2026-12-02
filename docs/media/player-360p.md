@@ -40,3 +40,26 @@ v -cc gcc -d demo_audio -d demo_native_preview -path "$PWD/modules|@vlib|@vmodul
 ```
 
 テストは表示用640×360の Y′CbCr、符号化参照640×368、GUI に渡す RGBA を60枚すべて比較します。映像の DTS と PTS は 0〜59 の 1/30 秒刻みで、末尾は2秒です。両レートとも音声の PTS は0から始まり、AAC の先頭フレームを含めて各チャネル89,224または97,024サンプルです。合成プレイヤーは再生開始前に60枚の RGBA を保持します。公開動画は公式スナップショットから詳細を取得し、再生は未対応と表示します。 [公開サービスの範囲](../public-service-contract.md)
+
+## 短期参照2枚のプレビュー
+
+`-d demo_multiref` は、`b9b612a` の stock x264 r3108 で符号化した640×360／30 fpsの `wrap` と `weighted` を、1本の映像とステレオ AAC を持つ fMP4 HLS に多重化します。映像 DTS・PTS は0から1/30秒刻みです。元の VCL と多重化後の全パケットのハッシュを比較します。 [参照選択と元素材](h264-cabac-multiref.md)
+
+| `--fixture` の項目 | 映像 | AAC（各チャネル） |
+| --- | --- | --- |
+| 48 kHz `wrap` | 18枚、0.600秒。P2・P3 が2枚前を使用し、4ビットの `frame_num` が折り返す。P4〜P17 は元から全スキップ。 | 29,824サンプル。最終パケットの有効長128。 |
+| 44.1 kHz `weighted` | 4枚、約0.133秒。P2 が両参照を選び、明示重みを使用。P3 は元から全スキップ。 | 6,904サンプル。最終パケットの有効長760。 |
+
+両素材とも POC type 2 です。POC type 0 は別の構文対照で検証します。両レートとも AAC の先頭1,024サンプルを保持して PTS 0 から再生します。GUI テストは全画素と音声の長さを照合します。長めの操作確認には、単一参照の2秒素材を使います。 [POC type 0 の範囲](h264-poc0.md)
+
+```sh
+reference=$(mktemp -d)
+python3 -B cmd/niconico-desktop-v/fixtures/generate_multiref.py "$reference/mux" \
+  --references "$reference/reference"
+v -cc gcc modules/media/avc_cabac_preview_test.v
+v -cc gcc -d demo_audio -d demo_multiref -path "$PWD/modules|@vlib|@vmodules" \
+  cmd/niconico-desktop-v/player_test.v
+v -cc gcc -d demo_audio -d demo_multiref -path "$PWD/modules|@vlib|@vmodules" \
+  -o "$reference/niconico-v" cmd/niconico-desktop-v
+"$reference/niconico-v" --fixture
+```

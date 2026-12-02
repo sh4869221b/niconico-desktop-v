@@ -4,15 +4,31 @@ import crypto.sha256
 import os
 
 fn test_native_cabac_preview_matches_display_and_reference_planes() ! {
-	dir := os.join_path(@VMODROOT, 'cmd', 'niconico-desktop-v', 'fixtures', 'native-preview',
-		'48000')
+	check_native_cabac_preview('native-preview', '48000', 60, 1, false,
+		'e783b73cd276f0fe41f4b31992d73551f0f7dd69b6cb2d78934fbc2b073e30d2',
+		'f5da80af946f06387e77cf92edaa4bda6c6cc98b8d8a064153c9048216c8690b')!
+}
+
+fn test_native_multiref_mux_matches_display_and_reference_planes() ! {
+	check_native_cabac_preview('multiref', '44100', 4, 2, true,
+		'd02fa65c712b6982175a9d7d45e618136e3d198286b745e2509a26061df059f3',
+		'2c8f08245331ff3cb35af0fdf0575b38ba75a5103c74798d7f680146ba5e577c')!
+	check_native_cabac_preview('multiref', '48000', 18, 2, false,
+		'6e591901ce2e312b1dbb20ebda22e13b149a1ed6dd818c03f74b9f2d5def2d2e',
+		'8a4f80281aaf1d536f796e01f1468762490a78c5cc8a0a13344f5772e51bb2e3')!
+}
+
+fn check_native_cabac_preview(fixture string, rate string, count int, refs u32, weighted bool, visible_sha string, coded_sha string) ! {
+	dir := os.join_path(@VMODROOT, 'cmd', 'niconico-desktop-v', 'fixtures', fixture, rate)
 	init := parse_init(os.read_bytes(os.join_path(dir, 'init.mp4'))!)!
 	assert init.tracks.len == 2 && init.tracks[0].codec == .avc && init.tracks[1].codec == .aac
 	fragment := os.read_bytes(os.join_path(dir, 'seg0.m4s'))!
 	track := init.tracks[0]
 	samples := demux_fragment(init, fragment)!.filter(it.track_id == track.id)
-	assert samples.len == 60
+	assert samples.len == count
 	mut decoder := new_avc_decoder(track)!
+	assert decoder.sps.max_refs == refs
+	assert decoder.sps.poc_bits == 0 && decoder.pps.weighted_pred == weighted
 	mut visible := sha256.new()
 	mut coded := sha256.new()
 	for index, sample in samples {
@@ -27,10 +43,11 @@ fn test_native_cabac_preview_matches_display_and_reference_planes() ! {
 		visible.write(frame.cr)!
 		reference := decoder.reference or { return error('missing coded preview reference') }
 		assert reference.frame.width == 640 && reference.frame.height == 368
+		assert (reference.older != none) == (refs == 2 && index > 0)
 		coded.write(reference.frame.y)!
 		coded.write(reference.frame.cb)!
 		coded.write(reference.frame.cr)!
 	}
-	assert visible.sum([]).hex() == 'e783b73cd276f0fe41f4b31992d73551f0f7dd69b6cb2d78934fbc2b073e30d2'
-	assert coded.sum([]).hex() == 'f5da80af946f06387e77cf92edaa4bda6c6cc98b8d8a064153c9048216c8690b'
+	assert visible.sum([]).hex() == visible_sha
+	assert coded.sum([]).hex() == coded_sha
 }
