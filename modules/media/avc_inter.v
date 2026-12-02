@@ -25,6 +25,19 @@ pub:
 	// after validating the terminating bin and stop bit. B is limited to
 	// the observed six alignment bits (000001) in a supported B slice.
 	allow_x264_cabac_padding_bit bool
+	// Allow the low bit of the final RBSP byte when it belongs to alignment
+	// in a supported compressed I, P or B slice. Strict is the default.
+	allow_x264_cabac_final_alignment_bit bool
+}
+
+fn (options AvcDecoderOptions) cabac_padding_policy(is_b bool) AvcCabacPaddingPolicy {
+	if options.allow_x264_cabac_final_alignment_bit {
+		return .x264_final_byte
+	}
+	if options.allow_x264_cabac_padding_bit {
+		return if is_b { .x264_b } else { .x264_final_byte }
+	}
+	return .strict
 }
 
 struct AvcReference {

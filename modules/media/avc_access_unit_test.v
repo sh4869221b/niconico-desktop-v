@@ -181,6 +181,133 @@ fn avc_au_test_decode_reject(mut decoder AvcDecoder, sample Sample, message stri
 	assert decoder.reference == before && decoder.b_between_references == b_before
 }
 
+fn avc_au_test_corpus_prefix(dir string, name string, count int, options AvcDecoderOptions) !(int, string) {
+	track, samples := avc_au_test_load(dir, name, count)!
+	visible := os.read_bytes(os.join_path(dir, name + '.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, name + '_coded.yuv'))!
+	size, full_size := 345600, 353280
+	assert visible.len == count * size && coded.len == count * full_size
+	mut decoder := new_avc_decoder_with_options(track, options)!
+	for index, sample in samples {
+		before := decoder
+		input := sample.data.clone()
+		frame := decoder.decode(sample) or {
+			assert decoder.reference == before.reference
+			assert decoder.b_between_references == before.b_between_references
+			assert sample.data == input
+			return index, err.msg()
+		}
+		assert frame.pts == sample.pts && frame.timescale == sample.timescale
+		assert sample.data == input
+		display := samples.filter(it.pts < sample.pts).len
+		avc_au_test_pixels(frame, visible[display * size..(display + 1) * size], 360)
+		nal := avc_sample_nal(sample, decoder.length_size)!
+		full := if nal[0] & 0x60 == 0 {
+			anchors := before.reference or { return error('missing corpus B anchors') }
+			avc_cabac_b_picture(nal, sample, decoder.sps, decoder.pps, anchors, options)!.frame
+		} else {
+			reference := decoder.reference or { return error('missing coded corpus picture') }
+			reference.frames[0]
+		}
+		avc_au_test_pixels(full, coded[display * full_size..(display + 1) * full_size],
+			368)
+	}
+	return count, ''
+}
+
+struct AvcX264CorpusCase {
+	name    string
+	count   int
+	passed  [3]int
+	stopped [3]string
+}
+
+fn test_avc_au_x264_corpus_final_alignment_compatibility() ! {
+	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
+	if dir == '' {
+		return
+	}
+	options := [AvcDecoderOptions{}, AvcDecoderOptions{
+		allow_x264_cabac_padding_bit: true
+	}, AvcDecoderOptions{
+		allow_x264_cabac_final_alignment_bit: true
+	}]
+	alignment := 'nonzero codec alignment padding'
+	chain := 'AVC reference B supports only one MMCO 1 before termination'
+	order := 'High AVC dependent B must follow its reference B in picture order'
+	budget := 'AVC CABAC bin budget exhausted'
+	cases := [
+		AvcX264CorpusCase{'default_x264_shifted', 8, [0, 4, 8]!, [alignment, alignment, '']!},
+		AvcX264CorpusCase{'corpus_testsrc2_default', 12, [2, 2, 5]!, [alignment, alignment, chain]!},
+		AvcX264CorpusCase{'corpus_testsrc2_bounded', 12, [0, 2, 5]!, [alignment, alignment, chain]!},
+		AvcX264CorpusCase{'corpus_testsrc_default', 12, [0, 3, 3]!, [alignment, order, order]!},
+		AvcX264CorpusCase{'corpus_testsrc_bounded', 12, [0, 2, 5]!, [alignment, alignment, chain]!},
+		AvcX264CorpusCase{'corpus_scroll_default', 12, [0, 2, 6]!, [alignment, alignment, chain]!},
+		AvcX264CorpusCase{'corpus_scroll_bounded', 12, [0, 2, 5]!, [alignment, alignment, chain]!},
+		AvcX264CorpusCase{'corpus_automaton_default', 12, [0, 0, 0]!, [budget, budget, budget]!},
+		AvcX264CorpusCase{'corpus_automaton_bounded', 12, [0, 0, 0]!, [budget, budget, budget]!},
+	]
+	for item in cases {
+		for policy, option in options {
+			n, stopped := avc_au_test_corpus_prefix(dir, item.name, item.count, option)!
+			assert n == item.passed[policy], '${item.name} policy ${policy}: ${stopped}'
+			assert stopped == item.stopped[policy], '${item.name} policy ${policy}'
+		}
+	}
+}
+
+fn test_avc_au_final_alignment_rejects_corruption_without_committing_reference_b() ! {
+	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'default_x264_shifted', 8)!
+	mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
+		allow_x264_cabac_final_alignment_bit: true
+	})!
+	for sample in samples[..4] {
+		decoder.decode(sample)!
+	}
+	original := samples[4]
+	nal := avc_sample_nal(original, 4)!
+	// Reference B POC 6. Independent FFmpeg CABAC trace finds stop plus
+	// alignment 1001, so both the stop and the middle bits are testable.
+	assert nal[0] == 0x41 && nal.last() == 0x99
+	for tail, message in {
+		u8(0x91): 'High AVC CABAC slice end does not match picture geometry' // Stop cleared.
+		u8(0x9b): 'nonzero codec alignment padding' // Another alignment bit set.
+	} {
+		mut corrupt := nal.clone()
+		corrupt[corrupt.len - 1] = tail
+		avc_au_test_decode_reject(mut decoder, Sample{
+			...original
+			data: avc_au_test_pack([
+				corrupt,
+			], 4)
+		}, message)
+	}
+	mut suffixed := nal.clone()
+	suffixed << [u8(0), 0, 3] // An escaped trailing zero word.
+	avc_au_test_decode_reject(mut decoder, Sample{
+		...original
+		data: avc_au_test_pack([
+			suffixed,
+		], 4)
+	}, 'nonzero codec alignment padding')
+	avc_au_test_decode_reject(mut decoder, Sample{
+		...original
+		data: avc_au_test_pack([
+			nal[..nal.len - 1],
+		], 4)
+	}, 'truncated or invalid codec bit field')
+
+	visible := os.read_bytes(os.join_path(dir, 'default_x264_shifted.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, 'default_x264_shifted_coded.yuv'))!
+	avc_au_test_picture(mut decoder, original, visible[3 * 345600..4 * 345600], coded[3 * 353280..4 * 353280])!
+	refs := decoder.reference or { return error('missing original reference B after retry') }
+	assert refs.count == 3 && refs.pocs[0].top == 6 && refs.frame_nums[..3] == [u32(3), 2, 1]
+}
+
 fn test_avc_au_native_sei_strict_and_synthetic_aud() ! {
 	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
 	if dir == '' {

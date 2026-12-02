@@ -232,6 +232,34 @@ def write_p_mmco1(dest, test_pattern, pyramid):
             (dest / ("p_mmco1_alternate" + suffix)).write_bytes(changed[4 * size:5 * size])
 
 
+def write_x264_corpus(dest):
+    sources = (
+        ("testsrc2", "testsrc2=s=640x360:r=30"),
+        ("testsrc", "testsrc=s=640x360:r=30"),
+        ("scroll", "smptehdbars=s=640x360:r=30,scroll=h=0.013:v=0.007"),
+        ("automaton", "cellauto=s=640x360:r=30:random_seed=7"),
+    )
+    bounded = ("threads=1:ref=2:bframes=2:b-adapt=0:b-pyramid=normal:"
+               "weightp=0:weightb=1:keyint=90:scenecut=0:partitions=none:direct=spatial")
+    for source_name, source in sources:
+        for name, settings in (
+            ("default", ()),
+            ("bounded", ("-preset", "veryfast", "-qp", "18", "-x264-params", bounded)),
+        ):
+            video = dest / f"corpus_{source_name}_{name}.mp4"
+            # Encode directly into the test container. Do not pick stop-bit
+            # phase, retry with other settings, or edit the encoder's packets.
+            ffmpeg("-f", "lavfi", "-i", source, "-frames:v", "12", "-pix_fmt", "yuv420p",
+                   "-c:v", "libx264", "-profile:v", "high", *settings,
+                   "-movflags", "empty_moov+default_base_moof+frag_every_frame", video)
+            for suffix, size, opts in ((".yuv", 345600, ()),
+                                       ("_coded.yuv", 353280, ("-apply_cropping", "0"))):
+                pixels = ffmpeg("-xerror", "-threads", "1", *opts, "-i", video, "-pix_fmt",
+                                "yuv420p", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
+                assert len(pixels) == 12 * size
+                video.with_name(video.stem + suffix).write_bytes(pixels)
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     test_pattern = "testsrc2=s=640x360:r=30"
@@ -262,6 +290,7 @@ def generate(dest):
     write_b_two_l0(dest, test_pattern)
     for pyramid in ("normal", "strict"):
         write_p_mmco1(dest, test_pattern, pyramid)
+    write_x264_corpus(dest)
 
 
 if __name__ == "__main__":

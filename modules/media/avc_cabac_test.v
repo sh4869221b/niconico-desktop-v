@@ -254,6 +254,67 @@ fn test_cabac_termination_checks_the_consumed_stop_bit_and_zero_words() ! {
 	}
 }
 
+fn test_cabac_final_alignment_policy_has_exactly_one_exception_per_nonzero_width() ! {
+	options := [AvcDecoderOptions{}, AvcDecoderOptions{
+		allow_x264_cabac_padding_bit: true
+	}, AvcDecoderOptions{
+		allow_x264_cabac_final_alignment_bit: true
+	}]
+	for is_b in [false, true] {
+		for option_idx, option in options {
+			for padding in 0 .. 8 {
+				for value in 0 .. (1 << padding) {
+					mut a := AvcCabac{
+						bits:           Bits{
+							pos:  16 - padding
+							data: [u8(0xfe), u8((1 << padding) | value)]
+						}
+						range:          510
+						offset:         509
+						bins_left:      1
+						padding_policy: option.cabac_padding_policy(is_b)
+					}
+					want := value == 0 || (value == 1 && (option_idx == 2
+						|| (option_idx == 1 && (!is_b || padding == 6))))
+					if _ := a.end_macroblock(true) {
+						assert want
+					} else {
+						assert !want && err.msg() == 'nonzero codec alignment padding'
+					}
+				}
+			}
+		}
+	}
+}
+
+fn test_cabac_final_alignment_option_keeps_arithmetic_stop_geometry_and_words_checks() ! {
+	inputs := [[u8(0xfe), 0x01], [u8(0xfe), 0x81, 0, 0], [u8(0xfe), 0x80, 0],
+		[u8(0xfe), 0x80, 0, 1]]
+	messages := ['invalid AVC CABAC terminating bit', 'nonzero codec alignment padding',
+		'invalid AVC CABAC trailing zero words', 'invalid AVC CABAC trailing zero words']
+	for index, data in inputs {
+		mut a := avc_cabac_start(Bits{ data: data }, 1)!
+		a.padding_policy = .x264_final_byte
+		if _ := a.end_macroblock(true) {
+			assert false, 'accepted invalid CABAC end under the final alignment policy'
+		} else {
+			assert err.msg() == messages[index]
+		}
+	}
+
+	mut conforming := avc_cabac_start(Bits{ data: [u8(0xfe), 0x80, 0, 0] }, 1)!
+	conforming.padding_policy = .x264_final_byte
+	conforming.end_macroblock(true)!
+
+	mut early := avc_cabac_start(Bits{ data: [u8(0xfe), 0x81] }, 1)!
+	early.padding_policy = .x264_final_byte
+	if _ := early.end_macroblock(false) {
+		assert false, 'accepted an early stop with an otherwise permitted alignment bit'
+	} else {
+		assert err.msg() == 'High AVC CABAC slice end does not match picture geometry'
+	}
+}
+
 fn test_cabac_terminate_zero_refills_exactly_one_bit() ! {
 	mut a := avc_cabac_start(Bits{ data: [u8(0x7e), 0xc0] }, 2)!
 	a.range = 256
@@ -388,6 +449,8 @@ fn test_cabac_reads_real_libx264_p_and_b_skip_and_termination() ! {
 			} else {
 				assert err.msg() == 'nonzero codec alignment padding'
 			}
+			a.padding_policy = .x264_final_byte
+			a.finish_slice()!
 		} else {
 			a.finish_slice()!
 		}
