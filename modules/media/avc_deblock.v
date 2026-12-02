@@ -1,14 +1,16 @@
 module media
 
 // ITU-T H.264 (08/2024), Tables 8-16 and 8-17 for 8-bit samples.
-// Only bS=3 (within a macroblock) and bS=4 (between macroblocks) apply
-// to this decoder's progressive, all-intra slice.
 const avc_deblock_alpha = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 5, 6, 7, 8, 9,
 	10, 12, 13, 15, 17, 20, 22, 25, 28, 32, 36, 40, 45, 50, 56, 63, 71, 80, 90, 101, 113, 127,
 	144, 162, 182, 203, 226, 255, 255]!
 const avc_deblock_beta = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 3, 3, 3, 3,
 	4, 4, 4, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17,
 	17, 18, 18]!
+const avc_deblock_tc1 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+	1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 13]!
+const avc_deblock_tc2 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1,
+	1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 5, 5, 6, 7, 8, 8, 10, 11, 12, 13, 15, 17]!
 const avc_deblock_tc3 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1,
 	1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 23, 25]!
 
@@ -65,7 +67,7 @@ fn avc_deblock_strong_side(p [4]int, q [4]int, extend bool) [3]int {
 }
 
 fn avc_deblock_line(mut pixels []u8, q0 int, step int, alpha int, beta int, tc0 int,
-	macroblock_edge bool, chroma bool) {
+	strong bool, chroma bool) {
 	p := [int(pixels[q0 - step]), int(pixels[q0 - 2 * step]), int(pixels[q0 - 3 * step]),
 		int(pixels[q0 - 4 * step])]!
 	q := [int(pixels[q0]), int(pixels[q0 + step]), int(pixels[q0 + 2 * step]),
@@ -76,7 +78,7 @@ fn avc_deblock_line(mut pixels []u8, q0 int, step int, alpha int, beta int, tc0 
 	}
 	near_p := avc_abs_diff(p[2], p[0]) < beta
 	near_q := avc_abs_diff(q[2], q[0]) < beta
-	if macroblock_edge {
+	if strong {
 		extend := !chroma && across < ((alpha >> 2) + 2)
 		left := avc_deblock_strong_side(p, q, extend && near_p)
 		right := avc_deblock_strong_side(q, p, extend && near_q)
@@ -108,7 +110,10 @@ fn avc_deblock_line(mut pixels []u8, q0 int, step int, alpha int, beta int, tc0 
 }
 
 fn (filter AvcDeblock) edge(mut pixels []u8, start int, across int, along int, length int,
-	qp_p int, qp_q int, macroblock_edge bool, chroma bool) {
+	qp_p int, qp_q int, strength int, chroma bool) {
+	if strength == 0 {
+		return
+	}
 	average := (qp_p + qp_q + 1) >> 1
 	index_a := avc_clip(average + filter.offset_a, 51)
 	index_b := avc_clip(average + filter.offset_b, 51)
@@ -117,42 +122,82 @@ fn (filter AvcDeblock) edge(mut pixels []u8, start int, across int, along int, l
 	if alpha == 0 || beta == 0 {
 		return
 	}
-	for i in 0 .. length {
-		avc_deblock_line(mut pixels, start + along * i, across, alpha, beta, avc_deblock_tc3[index_a],
-			macroblock_edge, chroma)
+	tc0 := match strength {
+		1 { avc_deblock_tc1[index_a] }
+		2 { avc_deblock_tc2[index_a] }
+		3 { avc_deblock_tc3[index_a] }
+		else { 0 } // The strong filter for bS=4 does not use tC0.
 	}
+	for i in 0 .. length {
+		avc_deblock_line(mut pixels, start + along * i, across, alpha, beta, tc0, strength == 4,
+			chroma)
+	}
+}
+
+struct AvcDeblockPicture {
+	width        int // Macroblocks.
+	height       int
+	qps          []u8
+	luma_counts  []u8
+	motion_cells []AvcMotionCell // One per luma 4x4 block. Empty for all-intra.
+}
+
+// 8.7.2.1. All inter partitions use the same reference picture. Only luma
+// coefficients set bS=2. Compare the vectors at the two adjacent 4x4 blocks.
+fn (picture AvcDeblockPicture) strength(mb_p int, mb_q int, block_p int, block_q int) int {
+	if picture.motion_cells.len == 0 {
+		return if mb_p == mb_q { 3 } else { 4 }
+	}
+	if picture.luma_counts[block_p] != 0 || picture.luma_counts[block_q] != 0 {
+		return 2
+	}
+	p := picture.motion_cells[block_p].vector
+	q := picture.motion_cells[block_q].vector
+	return if avc_abs_diff(p.x, q.x) >= 4 || avc_abs_diff(p.y, q.y) >= 4 { 1 } else { 0 }
 }
 
 // 8.7. Process each macroblock in raster order and its vertical edges before
 // its horizontal edges. Each plane uses its own samples. At an outside
 // picture edge skip filtering; at other edges there are four samples per side.
-fn (filter AvcDeblock) plane(mut plane AvcPlane, qps []u8, width int, height int,
-	chroma_offset int) {
+fn (filter AvcDeblock) plane(mut plane AvcPlane, picture AvcDeblockPicture, chroma_offset int) {
 	size := plane.edge
 	stride := plane.stride
 	chroma := size == 8
-	for y in 0 .. height {
-		for x in 0 .. width {
-			mb := y * width + x
+	segment_length := size / 4 // Four luma samples or two 4:2:0 chroma samples.
+	luma_stride := picture.width * 4
+	for y in 0 .. picture.height {
+		for x in 0 .. picture.width {
+			mb := y * picture.width + x
 			base := y * size * stride + x * size
-			qpy := int(qps[mb])
+			luma_base := y * 4 * luma_stride + x * 4
+			qpy := int(picture.qps[mb])
 			qp := if chroma { avc_chroma_qp(qpy, chroma_offset) } else { qpy }
 			for vertical in [true, false] {
 				across, along := if vertical { 1, stride } else { stride, 1 }
+				luma_across, luma_along := if vertical { 1, luma_stride } else { luma_stride, 1 }
+				mb_across := if vertical { 1 } else { picture.width }
 				neighbor := if vertical { x > 0 } else { y > 0 }
 				first := if neighbor { 0 } else { 4 }
 				for offset := first; offset < size; offset += 4 {
+					mb_p := if offset == 0 { mb - mb_across } else { mb }
 					mut prev_qp := qp
-					if offset == 0 {
-						prev_qpy := int(qps[mb - if vertical { 1 } else { width }])
+					if mb_p != mb {
+						prev_qpy := int(picture.qps[mb_p])
 						prev_qp = if chroma {
 							avc_chroma_qp(prev_qpy, chroma_offset)
 						} else {
 							prev_qpy
 						}
 					}
-					filter.edge(mut plane.pixels, base + offset * across, across, along,
-						size, prev_qp, qp, offset == 0, chroma)
+					for segment in 0 .. 4 {
+						block_q := luma_base + (offset / segment_length) * luma_across +
+							segment * luma_along
+						strength := picture.strength(mb_p, mb, block_q - luma_across,
+							block_q)
+						start := base + offset * across + segment * segment_length * along
+						filter.edge(mut plane.pixels, start, across, along, segment_length,
+							prev_qp, qp, strength, chroma)
+					}
 				}
 			}
 		}

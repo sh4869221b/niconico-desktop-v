@@ -15,13 +15,17 @@ struct AvcIntra4Edges {
 }
 
 // H.264 8.3.1.1. For Intra16x16 or I_PCM, the stored neighbor mode is DC.
-fn avc_mode4(mut r Bits, modes []u8, x int, y int, stride int) !u8 {
-	mut predicted := avc_intra4_dc
+fn avc_predicted_mode4(modes []u8, x int, y int, stride int) u8 {
 	if x > 0 && y > 0 {
 		left := modes[y * stride + x - 1]
 		top := modes[(y - 1) * stride + x]
-		predicted = if left < top { left } else { top }
+		return if left < top { left } else { top }
 	}
+	return avc_intra4_dc
+}
+
+fn avc_mode4(mut r Bits, modes []u8, x int, y int, stride int) !u8 {
+	predicted := avc_predicted_mode4(modes, x, y, stride)
 	if r.read(1)! != 0 {
 		return predicted
 	}
@@ -177,6 +181,21 @@ fn avc_predict4(edges AvcIntra4Edges, mode u8) ![16]int {
 	return prediction
 }
 
+fn (mut luma AvcPlane) write_intra4(bx int, by int, index int, mode u8, coeffs AvcCoefficients, qp int) ! {
+	pred := avc_predict4(avc_edges4(luma.pixels, bx * 4, by * 4, luma.stride, index),
+		mode)!
+	// Intra_4x4 scales DC as part of the 4x4 residual.
+	dc := avc_scale4(coeffs.values[0], qp, 0)!
+	residual := avc_inverse_residual(coeffs.values, dc, qp)!
+	for row in 0 .. 4 {
+		for col in 0 .. 4 {
+			i := row * 4 + col
+			luma.pixels[(by * 4 + row) * luma.stride + bx * 4 + col] = u8(avc_clip(pred[i] +
+				residual[i], 255))
+		}
+	}
+}
+
 fn avc_intra4(mut r Bits, mb_x int, mb_y int, chroma_offset int, qp int, mut modes []u8,
 	mut luma AvcPlane, mut cb AvcPlane, mut cr AvcPlane) !int {
 	stride := luma.stride / 4
@@ -205,18 +224,7 @@ fn avc_intra4(mut r Bits, mb_x int, mb_y int, chroma_offset int, qp int, mut mod
 			AvcCoefficients{}
 		}
 		luma.counts[pos] = coeffs.count
-		pred := avc_predict4(avc_edges4(luma.pixels, bx * 4, by * 4, luma.stride, index),
-			modes[pos])!
-		// Intra_4x4 scales the DC term as part of the 4x4 residual.
-		dc := avc_scale4(coeffs.values[0], next_qp, 0)!
-		residual := avc_inverse_residual(coeffs.values, dc, next_qp)!
-		for row in 0 .. 4 {
-			for col in 0 .. 4 {
-				i := row * 4 + col
-				luma.pixels[(by * 4 + row) * luma.stride + bx * 4 + col] = u8(avc_clip(pred[i] +
-					residual[i], 255))
-			}
-		}
+		luma.write_intra4(bx, by, index, modes[pos], coeffs, next_qp)!
 	}
 	avc_decode_chroma(mut r, mb_x, mb_y, chroma_pred, pattern >> 4, next_qp, chroma_offset, mut
 		cb, mut cr)!

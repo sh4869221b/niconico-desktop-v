@@ -15,30 +15,42 @@ pub:
 }
 
 struct Sps {
-	id         u32
-	frame_bits int
-	poc_bits   int
-	mb_width   int
-	mb_height  int
+	id            u32
+	level         u8
+	compatibility u8
+	motion        AvcMotionPolicy
+	frame_bits    int
+	poc_bits      int
+	max_refs      u32
+	mb_width      int
+	mb_height     int
 }
 
 struct Pps {
 	id               u32
 	initial_qp       int
+	l0_default       u32
 	chroma_qp_offset int
 	deblocking_flag  bool
+	cabac            bool
+	transform8x8     bool
 }
 
 fn nal_rbsp(nal []u8, nal_type u8) ![]u8 {
 	if nal.len < 2 || nal[0] & 0x80 != 0 || nal[0] & 0x60 == 0 || nal[0] & 0x1f != nal_type {
 		return error('unsupported or invalid AVC NAL unit')
 	}
-	mut rbsp := []u8{cap: nal.len - 1}
+	return avc_unescape_rbsp(nal[1..], false)
+}
+
+// 7.4.1.1. A final emulation-prevention byte may wrap a CABAC zero word.
+fn avc_unescape_rbsp(ebsp []u8, cabac bool) ![]u8 {
+	mut rbsp := []u8{cap: ebsp.len}
 	mut zeros := 0
-	for pos in 1 .. nal.len {
-		byte := nal[pos]
+	for pos, byte in ebsp {
 		if zeros == 2 && byte <= 3 {
-			if byte != 3 || pos + 1 == nal.len || nal[pos + 1] > 3 {
+			last := pos + 1 == ebsp.len
+			if byte != 3 || (last && !cabac) || (!last && ebsp[pos + 1] > 3) {
 				return error('invalid AVC emulation-prevention byte')
 			}
 			zeros = 0
@@ -50,15 +62,21 @@ fn nal_rbsp(nal []u8, nal_type u8) ![]u8 {
 	return rbsp
 }
 
-fn avc_sps(nal []u8, compatibility u8, level u8) !Sps {
+fn avc_sps(nal []u8, profile u8, compatibility u8, level u8) !Sps {
 	mut r := Bits{
 		data: nal_rbsp(nal, 7)!
 	}
-	if r.read(8)! != 66 || r.read(8)! != compatibility || compatibility & 3 != 0
+	if r.read(8)! != profile || r.read(8)! != compatibility || compatibility & 3 != 0
 		|| r.read(8)! != level {
 		return error('unsupported or inconsistent AVC sequence profile')
 	}
 	id := r.ue()!
+	if profile == 100 {
+		// High profile extension: progressive 8-bit 4:2:0 and flat matrices.
+		if r.ue()! != 1 || r.ue()! != 0 || r.ue()! != 0 || r.read(2)! != 0 {
+			return error('unsupported High AVC chroma, bit depth or scaling')
+		}
+	}
 	frame_bits_minus_four := r.ue()!
 	poc_type := r.ue()!
 	mut poc_bits := 0
@@ -71,7 +89,8 @@ fn avc_sps(nal []u8, compatibility u8, level u8) !Sps {
 	} else if poc_type != 2 {
 		return error('unsupported AVC picture order count type')
 	}
-	if id > 31 || frame_bits_minus_four > 12 || r.ue()! > 16 || r.read(1)! != 0 {
+	max_refs := r.ue()!
+	if id > 31 || frame_bits_minus_four > 12 || max_refs > 16 || r.read(1)! != 0 {
 		return error('unsupported AVC frame number or references')
 	}
 	width := r.ue()! + 1
@@ -83,21 +102,23 @@ fn avc_sps(nal []u8, compatibility u8, level u8) !Sps {
 	if r.read(1)! != 0 {
 		return error('unsupported AVC cropping')
 	}
-	if r.read(1)! != 0 {
-		avc_vui(mut r)!
-	}
+	motion := if r.read(1)! != 0 { avc_vui(mut r)! } else { AvcMotionPolicy{} }
 	r.trailing_rbsp()!
 	return Sps{
-		id:         id
-		frame_bits: int(frame_bits_minus_four) + 4
-		poc_bits:   poc_bits
-		mb_width:   int(width)
-		mb_height:  int(height)
+		id:            id
+		level:         level
+		compatibility: compatibility
+		motion:        motion
+		frame_bits:    int(frame_bits_minus_four) + 4
+		poc_bits:      poc_bits
+		max_refs:      max_refs
+		mb_width:      int(width)
+		mb_height:     int(height)
 	}
 }
 
-// Annex E.1.1 metadata does not change the reconstructed sample planes.
-fn avc_vui(mut r Bits) ! {
+// E.1.1 and E.2.1. Keep the bitstream restrictions relevant to P prediction.
+fn avc_vui(mut r Bits) !AvcMotionPolicy {
 	if r.read(1)! != 0 {
 		aspect := r.read(8)!
 		if aspect == 255 {
@@ -128,30 +149,40 @@ fn avc_vui(mut r Bits) ! {
 		return error('unsupported AVC VUI HRD parameters')
 	}
 	r.read(1)! // pic_struct_present_flag
-	if r.read(1)! != 0 {
-		r.read(1)! // motion vectors over picture boundaries
-		for _ in 0 .. 4 {
-			if r.ue()! > 16 {
-				return error('invalid AVC VUI restriction')
-			}
-		}
-		reorder := r.ue()!
-		buffer := r.ue()!
-		if buffer > 16 || reorder > buffer {
-			return error('invalid AVC VUI buffering restriction')
-		}
+	if r.read(1)! == 0 {
+		return AvcMotionPolicy{}
+	}
+	allow_edges := r.read(1)! != 0
+	if r.ue()! > 16 || r.ue()! > 16 {
+		return error('invalid AVC VUI restriction')
+	}
+	log_x := r.ue()!
+	log_y := r.ue()!
+	if log_x > 15 || log_y > 15 {
+		return error('invalid AVC VUI motion vector limit')
+	}
+	reorder := r.ue()!
+	buffer := r.ue()!
+	if buffer > 16 || reorder > buffer {
+		return error('invalid AVC VUI buffering restriction')
+	}
+	return AvcMotionPolicy{
+		allow_edges: allow_edges
+		max_x:       1 << log_x
+		max_y:       1 << log_y
 	}
 }
 
-fn avc_pps(nal []u8, sps Sps) !Pps {
+fn avc_pps(nal []u8, sps Sps, high bool) !Pps {
 	mut r := Bits{
 		data: nal_rbsp(nal, 8)!
 	}
 	id := r.ue()!
-	if id > 255 || r.ue()! != sps.id || r.read(2)! != 0 || r.ue()! != 0 {
+	if id > 255 || r.ue()! != sps.id || (r.read(1)! == 1) != high || r.read(1)! != 0 || r.ue()! != 0 {
 		return error('unsupported AVC picture parameters or slice groups')
 	}
-	if r.ue()! > 31 || r.ue()! > 31 || r.read(3)! != 0 {
+	l0_default := r.ue()!
+	if l0_default > 31 || r.ue()! > 31 || r.read(3)! != 0 {
 		return error('unsupported AVC reference defaults')
 	}
 	qp := r.se()!
@@ -165,25 +196,46 @@ fn avc_pps(nal []u8, sps Sps) !Pps {
 	if r.read(1)! != 0 {
 		return error('unsupported AVC redundant pictures')
 	}
-	r.trailing_rbsp()!
+	mut transform8x8 := false
+	if high {
+		// The PPS extension is optional. Probe its absence using a copied cursor.
+		mut tail := r
+		tail.trailing_rbsp() or {
+			transform8x8 = r.read(1)! == 1
+			if r.read(1)! != 0 || r.se()! != chroma_qp {
+				return error('unsupported High AVC picture scaling or second chroma offset')
+			}
+			r.trailing_rbsp()!
+		}
+	} else {
+		r.trailing_rbsp()!
+	}
 	return Pps{
 		id:               id
 		initial_qp:       26 + qp
+		l0_default:       l0_default
 		chroma_qp_offset: chroma_qp
 		deblocking_flag:  deblocking
+		cabac:            high
+		transform8x8:     transform8x8
 	}
 }
 
-fn avc_config(data []u8) !(int, Sps, Pps) {
+fn avc_config(data []u8, allow_high bool) !(int, Sps, Pps) {
 	if data.len > 65536 {
 		return error('AVC configuration exceeds size limit')
 	}
 	mut r := Bytes{
 		data: data
 	}
-	if r.read_u8()! != 1 || r.read_u8()! != 66 {
+	if r.read_u8()! != 1 {
+		return error('unsupported AVC configuration version')
+	}
+	profile := r.read_u8()!
+	if profile != 66 && (!allow_high || profile != 100) {
 		return error('only AVC Baseline configuration is supported')
 	}
+	high := profile == 100
 	compatibility := r.read_u8()!
 	level := r.read_u8()!
 	length := r.read_u8()!
@@ -191,12 +243,16 @@ fn avc_config(data []u8) !(int, Sps, Pps) {
 		return error('unsupported AVC NAL length or SPS count')
 	}
 	sps_length := r.read_u16()!
-	sps := avc_sps(r.take(int(sps_length))!, compatibility, level)!
+	sps := avc_sps(r.take(int(sps_length))!, profile, compatibility, level)!
 	if r.read_u8()! != 1 {
 		return error('expected one AVC PPS')
 	}
 	pps_length := r.read_u16()!
-	pps := avc_pps(r.take(int(pps_length))!, sps)!
+	pps := avc_pps(r.take(int(pps_length))!, sps, high)!
+	if high && (r.read_u8()! != 0xfd || r.read_u8()! != 0xf8 || r.read_u8()! != 0xf8
+		|| r.read_u8()! != 0) {
+		return error('unsupported High AVC configuration extension')
+	}
 	if r.pos != data.len {
 		return error('unexpected AVC configuration data')
 	}
@@ -204,8 +260,9 @@ fn avc_config(data []u8) !(int, Sps, Pps) {
 }
 
 struct AvcSliceHeader {
-	qp      int
-	deblock AvcDeblock
+	qp        int
+	deblock   AvcDeblock
+	long_term bool
 }
 
 fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !AvcSliceHeader {
@@ -216,15 +273,21 @@ fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !AvcSliceHeader {
 		return error('unsupported AVC IDR slice header')
 	}
 	r.read(sps.poc_bits)!
-	r.read(2)! // IDR reference marking flags.
+	r.read(1)! // no_output_of_prior_pics_flag: this decoder has no output queue.
+	long_term := r.read(1)! != 0
+	return AvcSliceHeader{
+		qp:        avc_slice_qp(mut r, pps)!
+		deblock:   avc_deblock_header(mut r, pps.deblocking_flag)!
+		long_term: long_term
+	}
+}
+
+fn avc_slice_qp(mut r Bits, pps Pps) !int {
 	qp := pps.initial_qp + r.se()!
 	if qp < 0 || qp > 51 {
 		return error('invalid AVC slice quantization parameter')
 	}
-	return AvcSliceHeader{
-		qp:      qp
-		deblock: avc_deblock_header(mut r, pps.deblocking_flag)!
-	}
+	return qp
 }
 
 fn pcm_plane(mut r Bits, mut plane []u8, mb_x int, mb_y int, edge int, stride int) {
@@ -244,14 +307,10 @@ fn check_sample(track Track, sample Sample, codec Codec) ! {
 	}
 }
 
-// decode_avc decodes one progressive Baseline, 8-bit 4:2:0 IDR access unit
-// containing one slice of I_PCM, I_16x16 or Intra_4x4 macroblocks.
-pub fn decode_avc(track Track, sample Sample) !VideoFrame {
-	check_sample(track, sample, .avc)!
-	if !sample.sync || sample.data.len > max_avc_sample {
-		return error('AVC sample is not a supported sync sample')
+fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
+	if sample.data.len > max_avc_sample {
+		return error('AVC sample exceeds size limit')
 	}
-	length_size, sps, pps := avc_config(track.config)!
 	mut length := u32(0)
 	if sample.data.len < length_size {
 		return error('truncated AVC NAL length')
@@ -259,13 +318,34 @@ pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 	for byte in sample.data[..length_size] {
 		length = (length << 8) | u32(byte)
 	}
-	if length != u32(sample.data.len - length_size) {
+	if length < 2 || length != u32(sample.data.len - length_size) {
 		return error('expected one complete AVC slice NAL')
 	}
+	return sample.data[length_size..]
+}
+
+// decode_avc decodes one progressive Baseline, 8-bit 4:2:0 IDR access unit
+// containing one slice of I_PCM, I_16x16 or Intra_4x4 macroblocks.
+pub fn decode_avc(track Track, sample Sample) !VideoFrame {
+	check_sample(track, sample, .avc)!
+	if !sample.sync || sample.data.len > max_avc_sample {
+		return error('AVC sample is not a supported sync sample')
+	}
+	length_size, sps, pps := avc_config(track.config, false)!
+	return avc_idr(avc_sample_nal(sample, length_size)!, sample, sps, pps, false)
+}
+
+fn avc_idr(nal []u8, sample Sample, sps Sps, pps Pps, short_term_only bool) !VideoFrame {
+	if !sample.sync {
+		return error('AVC IDR needs a sync sample')
+	}
 	mut r := Bits{
-		data: nal_rbsp(sample.data[length_size..], 5)!
+		data: nal_rbsp(nal, 5)!
 	}
 	slice := avc_slice_header(mut r, sps, pps)!
+	if short_term_only && slice.long_term {
+		return error('AVC long-term reference pictures are unsupported')
+	}
 	mut qp := slice.qp
 	blocks := sps.mb_width * sps.mb_height
 	// A compressed macroblock needs at least 6 bits for its header and DC token.
@@ -308,10 +388,15 @@ pub fn decode_avc(track Track, sample Sample) !VideoFrame {
 	r.trailing_rbsp()!
 	// Intra prediction uses the unfiltered reconstruction everywhere.
 	if slice.deblock.enabled {
+		picture := AvcDeblockPicture{
+			width:  sps.mb_width
+			height: sps.mb_height
+			qps:    filter_qps
+		}
 		for_chroma := pps.chroma_qp_offset
-		slice.deblock.plane(mut y, filter_qps, sps.mb_width, sps.mb_height, 0)
-		slice.deblock.plane(mut cb, filter_qps, sps.mb_width, sps.mb_height, for_chroma)
-		slice.deblock.plane(mut cr, filter_qps, sps.mb_width, sps.mb_height, for_chroma)
+		slice.deblock.plane(mut y, picture, 0)
+		slice.deblock.plane(mut cb, picture, for_chroma)
+		slice.deblock.plane(mut cr, picture, for_chroma)
 	}
 	return VideoFrame{
 		width:     y.stride

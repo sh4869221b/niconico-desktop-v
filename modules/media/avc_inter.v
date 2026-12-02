@@ -1,0 +1,364 @@
+module media
+
+// AvcDecoder decodes a single AVC track in decode order. Each successful access
+// unit becomes the one short-term reference. Return frames have independent planes.
+pub struct AvcDecoder {
+	track       Track
+	length_size int
+	sps         Sps
+	pps         Pps
+mut:
+	reference ?AvcReference
+}
+
+struct AvcReference {
+	frame      VideoFrame
+	next_frame u32
+}
+
+const max_avc_cabac_mb_side = 4
+
+// new_avc_decoder opens the bounded Baseline I/P or up-to-4x4-macroblock High
+// CABAC I4/I16/I_PCM/P subset. Both use one short-term reference and POC type 2.
+pub fn new_avc_decoder(track Track) !AvcDecoder {
+	if track.codec != .avc || track.id == 0 || track.timescale == 0 {
+		return error('invalid AVC track')
+	}
+	length_size, sps, pps := avc_config(track.config, true)!
+	if sps.max_refs != 1 || sps.poc_bits != 0 || pps.l0_default != 0 {
+		return error('AVC inter decoding needs POC type 2 and one active short-term reference')
+	}
+	if sps.mb_width * sps.mb_height > max_avc_intra_macroblocks {
+		return error('AVC sequence picture exceeds macroblock limit')
+	}
+	if pps.cabac && (sps.mb_width > max_avc_cabac_mb_side || sps.mb_height > max_avc_cabac_mb_side) {
+		return error('High AVC CABAC picture exceeds the supported macroblock dimensions')
+	}
+	return AvcDecoder{
+		track:       Track{
+			id:        track.id
+			timescale: track.timescale
+			codec:     .avc
+		}
+		length_size: length_size
+		sps:         Sps{
+			...sps
+			motion: avc_inter_motion_policy(sps)!
+		}
+		pps:         pps
+	}
+}
+
+// decode reads one IDR or reference P picture. On an error the current
+// reference is preserved, so a corrected sample or a new IDR can be retried.
+pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
+	check_sample(decoder.track, sample, .avc)!
+	nal := avc_sample_nal(sample, decoder.length_size)!
+	mut number := u32(0)
+	frame := match nal[0] & 0x1f {
+		5 {
+			if decoder.pps.cabac {
+				avc_cabac_idr(nal, sample, decoder.sps, decoder.pps)!
+			} else {
+				avc_idr(nal, sample, decoder.sps, decoder.pps, true)!
+			}
+		}
+		1 {
+			reference := decoder.reference or {
+				return error('AVC P picture needs a decoded reference')
+			}
+
+			number = reference.next_frame
+			if decoder.pps.cabac {
+				avc_cabac_p_picture(nal, sample, decoder.sps, decoder.pps, reference)!
+			} else {
+				avc_p_picture(nal, sample, decoder.sps, decoder.pps, reference)!
+			}
+		}
+		else {
+			return error('unsupported AVC picture NAL type')
+		}
+	}
+	// Commit only after the complete picture and trailing bits have been checked.
+	decoder.reference = AvcReference{
+		frame:      VideoFrame{
+			...frame
+			y:  frame.y.clone()
+			cb: frame.cb.clone()
+			cr: frame.cr.clone()
+		}
+		next_frame: (number + 1) % (u32(1) << decoder.sps.frame_bits)
+	}
+	return frame
+}
+
+// 7.3.4, 7.3.4.1 and 7.3.4.3. POC type 2 has no extra POC fields.
+fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !(int, AvcDeblock) {
+	first_mb := r.ue()!
+	slice_type := r.ue()!
+	if first_mb != 0 || slice_type !in [u32(0), 5] || r.ue()! != pps.id {
+		return error('unsupported AVC P slice header')
+	}
+	if r.read(sps.frame_bits)! != next_frame {
+		return error('AVC P frame_num does not follow its reference')
+	}
+	if r.read(1)! != 0 && r.ue()! != 0 {
+		return error('AVC P slice must use one active reference')
+	}
+	if r.read(1)! != 0 {
+		return error('AVC reference list modifications are unsupported')
+	}
+	if r.read(1)! != 0 {
+		return error('AVC adaptive reference marking is unsupported')
+	}
+	if pps.cabac && r.ue()! != 0 {
+		return error('High AVC CABAC P requires cabac_init_idc 0')
+	}
+	qp := avc_slice_qp(mut r, pps)!
+	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
+	return qp, deblock
+}
+
+struct AvcMotion {
+	x int
+	y int
+}
+
+struct AvcPartition {
+	x      int
+	y      int
+	width  int
+	height int
+}
+
+// Table 7-13 and 6.4.2.1: 16x8 is top then bottom; 8x16 is left then right.
+fn avc_p_partition(mb int, mb_width int, mb_type u32, part_index int) AvcPartition {
+	width := if mb_type == 2 { 8 } else { 16 }
+	height := if mb_type == 1 { 8 } else { 16 }
+	return AvcPartition{
+		x:      (mb % mb_width) * 16 + if width == 8 { part_index * width } else { 0 }
+		y:      (mb / mb_width) * 16 + if height == 8 { part_index * height } else { 0 }
+		width:  width
+		height: height
+	}
+}
+
+struct AvcMotionCell {
+	vector AvcMotion
+	ready  bool
+}
+
+struct AvcMotionGrid {
+	stride int // Luma 4x4 blocks.
+mut:
+	cells []AvcMotionCell
+}
+
+fn avc_motion_grid(mb_width int, mb_height int) AvcMotionGrid {
+	return AvcMotionGrid{
+		stride: mb_width * 4
+		cells:  []AvcMotionCell{len: mb_width * mb_height * 16}
+	}
+}
+
+fn (grid AvcMotionGrid) at(x int, y int) AvcMotionCell {
+	if x < 0 || x >= grid.stride || y < 0 || y >= grid.cells.len / grid.stride {
+		return AvcMotionCell{}
+	}
+	return grid.cells[y * grid.stride + x]
+}
+
+fn (mut grid AvcMotionGrid) store(part AvcPartition, vector AvcMotion) {
+	for y in part.y / 4 .. (part.y + part.height) / 4 {
+		for x in part.x / 4 .. (part.x + part.width) / 4 {
+			grid.cells[y * grid.stride + x] = AvcMotionCell{
+				vector: vector
+				ready:  true
+			}
+		}
+	}
+}
+
+fn avc_median(a int, b int, c int) int {
+	lo := if a < b { a } else { b }
+	hi := if a > b { a } else { b }
+	return if c < lo {
+		lo
+	} else if c > hi {
+		hi
+	} else {
+		c
+	}
+}
+
+// 6.4.11.7, 8.4.1.1 and 8.4.1.3. Only available cells have refIdx=0.
+fn (grid AvcMotionGrid) predict(part AvcPartition, skipped bool) AvcMotion {
+	x := part.x / 4
+	y := part.y / 4
+	a := grid.at(x - 1, y)
+	b := grid.at(x, y - 1)
+	if skipped && (!a.ready || !b.ready || a.vector == AvcMotion{} || b.vector == AvcMotion{}) {
+		return AvcMotion{}
+	}
+	mut c := grid.at(x + part.width / 4, y - 1)
+	if !c.ready {
+		c = grid.at(x - 1, y - 1)
+	}
+
+	preferred := if part.height == 8 { // 16x8: B for the top, A for the bottom.
+		if part.y % 16 == 0 { b } else { a }
+	} else if part.width == 8 { // 8x16: A for the left, C (or D) for the right.
+		if part.x % 16 == 0 { a } else { c }
+	} else {
+		AvcMotionCell{}
+	}
+	if preferred.ready {
+		return preferred.vector
+	}
+	if int(a.ready) + int(b.ready) + int(c.ready) == 1 {
+		if a.ready {
+			return a.vector
+		}
+		if b.ready {
+			return b.vector
+		}
+		return c.vector
+	}
+	// An unavailable candidate contributes a zero vector to the median.
+	return AvcMotion{
+		x: avc_median(a.vector.x, b.vector.x, c.vector.x)
+		y: avc_median(a.vector.y, b.vector.y, c.vector.y)
+	}
+}
+
+fn avc_motion_explicit(mut r Bits, predictor AvcMotion) !AvcMotion {
+	// With one active list-0 reference, ref_idx_l0 is inferred as zero.
+	dx := r.se()!
+	dy := r.se()!
+	if dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767 {
+		return error('AVC motion vector difference is outside the supported range')
+	}
+	return AvcMotion{
+		x: predictor.x + dx
+		y: predictor.y + dy
+	}
+}
+
+fn avc_predict_partition(reference VideoFrame, part AvcPartition, motion AvcMotion, policy AvcMotionPolicy,
+	mut y []u8, mut cb []u8, mut cr []u8) ! {
+	if motion.x < -policy.max_x || motion.x >= policy.max_x || motion.y < -policy.max_y
+		|| motion.y >= policy.max_y {
+		return error('AVC motion vector exceeds level or VUI limits')
+	}
+	width := reference.width / 2
+	height := reference.height / 2
+	luma := AvcReferencePlane{
+		samples: reference.y
+		width:   reference.width
+		height:  reference.height
+	}
+	blue := AvcReferencePlane{
+		samples: reference.cb
+		width:   width
+		height:  height
+	}
+	red := AvcReferencePlane{
+		samples: reference.cr
+		width:   width
+		height:  height
+	}
+	chroma := AvcPartition{
+		x:      part.x / 2
+		y:      part.y / 2
+		width:  part.width / 2
+		height: part.height / 2
+	}
+	avc_predict_plane(luma, part, motion, false, policy.allow_edges, mut y)!
+	avc_predict_plane(blue, chroma, motion, true, policy.allow_edges, mut cb)!
+	avc_predict_plane(red, chroma, motion, true, policy.allow_edges, mut cr)!
+}
+
+fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference) !VideoFrame {
+	// nal_rbsp also requires a nonzero nal_ref_idc (a reference picture).
+	mut r := Bits{
+		data: nal_rbsp(nal, 1)!
+	}
+	slice_qp, deblock := avc_p_header(mut r, sps, pps, reference.next_frame)!
+	mut qp := slice_qp
+	width := sps.mb_width * 16
+	height := sps.mb_height * 16
+	previous := reference.frame
+	if previous.width != width || previous.height != height || previous.y.len != width * height
+		|| previous.cb.len != width * height / 4 || previous.cr.len != width * height / 4 {
+		return error('invalid stored AVC reference plane geometry')
+	}
+	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
+	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
+	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
+	blocks := sps.mb_width * sps.mb_height
+	mut motion_grid := avc_motion_grid(sps.mb_width, sps.mb_height)
+	mut filter_qps := []u8{len: if deblock.enabled { blocks } else { 0 }}
+	mut pos := 0
+	for pos < blocks {
+		skip := r.ue()!
+		if skip > u32(blocks - pos) {
+			return error('AVC P skip run exceeds picture')
+		}
+		for _ in 0 .. int(skip) {
+			part := avc_p_partition(pos, sps.mb_width, 0, 0)
+			motion := motion_grid.predict(part, true)
+			avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
+				cb.pixels, mut cr.pixels)!
+			motion_grid.store(part, motion)
+			if deblock.enabled {
+				filter_qps[pos] = u8(qp)
+			}
+			pos++
+		}
+		if pos == blocks {
+			break
+		}
+		mb_type := r.ue()!
+		if mb_type > 2 {
+			return error('unsupported AVC P macroblock type')
+		}
+		partitions := if mb_type == 0 { 1 } else { 2 }
+		for index in 0 .. partitions {
+			part := avc_p_partition(pos, sps.mb_width, mb_type, index)
+			predictor := motion_grid.predict(part, false)
+			motion := avc_motion_explicit(mut r, predictor)!
+			avc_predict_partition(previous, part, motion, sps.motion, mut y.pixels, mut
+				cb.pixels, mut cr.pixels)!
+			motion_grid.store(part, motion)
+		}
+		qp = avc_inter_residual(mut r, pos % sps.mb_width, pos / sps.mb_width, qp, pps.chroma_qp_offset, mut
+			y, mut cb, mut cr)!
+		if deblock.enabled {
+			filter_qps[pos] = u8(qp)
+		}
+		pos++
+	}
+	r.trailing_rbsp()!
+	// Return the filtered reconstruction for both output and the next reference.
+	if deblock.enabled {
+		picture := AvcDeblockPicture{
+			width:        sps.mb_width
+			height:       sps.mb_height
+			qps:          filter_qps
+			luma_counts:  y.counts
+			motion_cells: motion_grid.cells
+		}
+		deblock.plane(mut y, picture, 0)
+		deblock.plane(mut cb, picture, pps.chroma_qp_offset)
+		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
+	}
+	return VideoFrame{
+		width:     width
+		height:    height
+		y:         y.pixels
+		cb:        cb.pixels
+		cr:        cr.pixels
+		pts:       sample.pts
+		timescale: sample.timescale
+	}
+}

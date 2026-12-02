@@ -78,6 +78,14 @@ fn decode_demo_clip(rate DemoRate) !DemoClip {
 		return error('invalid demo tracks')
 	}
 	video, audio := init.tracks[0], init.tracks[1]
+	mut avc := media.AvcDecoder{}
+	mut stateful := false
+	// The existing all-IDR Baseline fixtures may use a different POC layout.
+	// Select the decoder once per track, before processing any access unit.
+	if sequence := media.new_avc_decoder(video) {
+		avc = sequence
+		stateful = true
+	}
 	mut aac := media.new_aac_decoder(audio)!
 	mut pictures := []DemoPicture{}
 	mut pcm := []i16{}
@@ -90,7 +98,7 @@ fn decode_demo_clip(rate DemoRate) !DemoClip {
 		}
 		for sample in media.demux_fragment(init, assets.fragments[index])! {
 			if sample.track_id == video.id {
-				frame := media.decode_avc(video, sample)!
+				frame := if stateful { avc.decode(sample)! } else { media.decode_avc(video, sample)! }
 				if frame.width != demo_width || frame.height != demo_height {
 					return error('unexpected demo frame size')
 				}
