@@ -74,7 +74,10 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 			if slice.deblock.enabled {
 				return error('High AVC CABAC I_PCM requires disabled deblocking')
 			}
-			return AvcDecodedPicture{avc_cabac_pcm(sample, a)!, poc, []u8{}}
+			return AvcDecodedPicture{
+				frame: avc_cabac_pcm(sample, a)!
+				poc:   poc
+			}
 		}
 		state, next_qp, delta := avc_cabac_apply_intra(mut a, mut models, if is_i16 {
 			AvcCabacIntraKind.i16
@@ -100,8 +103,11 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 		slice.deblock.plane(mut cb, picture, pps.chroma_qp_offset)
 		slice.deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
-	return AvcDecodedPicture{avc_cabac_frame(sample, y.stride, sps.mb_height * 16, y.pixels,
-		cb.pixels, cr.pixels), poc, []u8{}}
+	return AvcDecodedPicture{
+		frame: avc_cabac_frame(sample, y.stride, sps.mb_height * 16, y.pixels, cb.pixels,
+			cr.pixels)
+		poc:   poc
+	}
 }
 
 fn avc_cabac_pcm(sample Sample, a AvcCabac) !VideoFrame {
@@ -130,16 +136,11 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut header := avc_cabac_vcl_reader(nal)!
 	slice := avc_p_header(mut header, sps, pps, reference.next_frame)!
 	poc := slice.poc.derive(sps.poc_bits, reference.pocs[0], false)!
-	if reference.latest_b {
-		for slot in 1 .. reference.count {
-			if poc.first_field() <= reference.pocs[slot].last_field() {
-				return error('AVC P picture order does not follow the reference B group')
-			}
-		}
+	if reference.latest_b && poc.first_field() <= reference.b_group_end {
+		return error('AVC P picture order does not follow the reference B group')
 	}
 	deblock := slice.deblock
-	reference_slots := slice.modifications.slots(slice.active_refs, reference.count, int(reference.next_frame),
-		1 << sps.frame_bits)!
+	reference_slots := slice.modifications.slots(slice.active_refs, reference, 1 << sps.frame_bits)!
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
 	for index in 0 .. slice.active_refs {
@@ -244,8 +245,11 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	} else {
 		[]u8{}
 	}
-	return AvcDecodedPicture{avc_cabac_frame(sample, width, height, y.pixels, cb.pixels,
-		cr.pixels), poc, col_zero}
+	return AvcDecodedPicture{
+		frame:    avc_cabac_frame(sample, width, height, y.pixels, cb.pixels, cr.pixels)
+		poc:      poc
+		col_zero: col_zero
+	}
 }
 
 fn (res AvcCabacInterResidual) reconstruct(x int, row int, qp int, chroma_qp_offset int,

@@ -439,13 +439,16 @@ fn avc_idr(nal []u8, sample Sample, sps Sps, pps Pps, short_term_only bool) !Avc
 		slice.deblock.plane(mut cb, picture, for_chroma)
 		slice.deblock.plane(mut cr, picture, for_chroma)
 	}
-	return AvcDecodedPicture{VideoFrame{
-		width:     y.stride
-		height:    sps.mb_height * 16
-		y:         y.pixels
-		cb:        cb.pixels
-		cr:        cr.pixels
-		pts:       sample.pts
-		timescale: sample.timescale
-	}, poc, []u8{}}
+	return AvcDecodedPicture{
+		frame: VideoFrame{
+			width:     y.stride
+			height:    sps.mb_height * 16
+			y:         y.pixels
+			cb:        cb.pixels
+			cr:        cr.pixels
+			pts:       sample.pts
+			timescale: sample.timescale
+		}
+		poc:   poc
+	}
 }

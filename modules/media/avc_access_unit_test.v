@@ -418,6 +418,87 @@ fn test_avc_au_strict_native_reference_b_and_dependent_b() ! {
 	assert reset.col_zero[0].len == 0 && reset.col_zero[1].len == 0
 }
 
+fn avc_au_test_mmco_sample(dir string, name string, template Sample) !Sample {
+	nal := os.read_bytes(os.join_path(dir, 'mmco1_' + name + '.nal'))!
+	return Sample{
+		...template
+		data: avc_au_test_pack([nal], 4)
+	}
+}
+
+fn test_avc_au_mmco1_commits_after_b_and_preserves_surviving_picnums() ! {
+	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'reference_b', 4)!
+	visible := os.read_bytes(os.join_path(dir, 'reference_b.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, 'reference_b_coded.yuv'))!
+	size, full_size := 345600, 353280
+	mut decoder := new_avc_decoder(track)!
+	avc_au_test_picture(mut decoder, samples[0], visible[..size], coded[..full_size])!
+	avc_au_test_picture(mut decoder, samples[1], visible[3 * size..], coded[3 * full_size..])!
+	anchors := decoder.reference or { return error('missing MMCO 1 anchors') }
+
+	for name, reason in {
+		'unavailable': 'AVC reference B MMCO 1 targets an unavailable short-term picture'
+		'long_term':   'AVC reference B marking operation is unsupported'
+		'repeated':    'AVC reference B supports only one MMCO 1 before termination'
+	} {
+		bad := avc_au_test_mmco_sample(dir, name, samples[2])!
+		avc_au_test_decode_reject(mut decoder, bad, reason)
+	}
+
+	idr_mark := avc_au_test_mmco_sample(dir, 'remove_idr', samples[2])!
+	nal := avc_sample_nal(idr_mark, 4)!
+	mut header := avc_cabac_vcl_reader(nal)!
+	plan := avc_cabac_b_header(mut header, decoder.sps, decoder.pps, anchors, true)!
+	assert plan.marking.remove_slot == 1 && plan.reference_slots[0] == 1
+	native_nal := avc_sample_nal(samples[2], 4)!
+	mut native_header := avc_cabac_vcl_reader(native_nal)!
+	avc_cabac_b_header(mut native_header, decoder.sps, decoder.pps, anchors, true)!
+	assert header.data[(header.pos + 7) / 8..] == native_header.data[(native_header.pos + 7) / 8..]
+	truncated := avc_au_test_pack([nal[..nal.len - 1]], 4)
+	avc_au_test_decode_reject(mut decoder, Sample{ ...idr_mark, data: truncated }, 'truncated or invalid codec bit field')
+
+	mut remove_p := decoder
+	avc_au_test_picture(mut decoder, idr_mark, visible[size..2 * size], coded[full_size..2 * full_size])!
+	stored := decoder.reference or { return error('missing reference after MMCO 1') }
+	assert stored.count == 2 && stored.next_frame == 3 && stored.latest_b
+	assert stored.frame_nums[..stored.count] == [u32(2), 1]
+	assert stored.frames[1] == anchors.frames[0] && stored.col_zero[1] == anchors.col_zero[0]
+	avc_au_test_b_picture(mut decoder, samples[3], visible[2 * size..3 * size], coded[2 * full_size..3 * full_size])!
+
+	p_mark := avc_au_test_mmco_sample(dir, 'remove_p', samples[2])!
+	avc_au_test_picture(mut remove_p, p_mark, visible[size..2 * size], coded[full_size..2 * full_size])!
+	gap := remove_p.reference or { return error('missing references after removing frame 1') }
+	assert gap.count == 2 && gap.next_frame == 3 && gap.frame_nums[..gap.count] == [u32(2), 0]
+	assert gap.b_group_end == 6
+	avc_au_test_decode_reject(mut remove_p, samples[3], 'AVC B picture order does not lie strictly between its anchors')
+
+	p_template := Sample{
+		...samples[3]
+		pts: 2 * samples[1].pts - samples[3].pts
+	}
+	bad_p := avc_au_test_mmco_sample(dir, 'follow_removed', p_template)!
+	avc_au_test_decode_reject(mut remove_p, bad_p, 'AVC P reference list modification selects a missing short-term picture')
+	good_p := avc_au_test_mmco_sample(dir, 'follow_surviving', p_template)!
+	// POC 4 and 6 fail the post-group order check even after POC 6 was removed.
+	for change in [u8(0x06), 0x07] {
+		mut early := avc_sample_nal(good_p, 4)!.clone()
+		early[2] ^= change
+		avc_au_test_decode_reject(mut remove_p, Sample{
+			...p_template
+			data: avc_au_test_pack([
+				early,
+			], 4)
+		}, 'AVC P picture order does not follow the reference B group')
+	}
+	avc_au_test_picture(mut remove_p, good_p, visible[..size], coded[..full_size])!
+	after := remove_p.reference or { return error('missing references after following P') }
+	assert after.frame_nums[..after.count] == [u32(3), 2, 0] && after.next_frame == 4
+}
+
 fn test_avc_reference_b_colocated_mask_prefers_l0_when_both_are_used() {
 	mut l0 := avc_motion_grid(1, 1)
 	mut l1 := avc_motion_grid(1, 1)
@@ -442,6 +523,8 @@ fn test_avc_reference_b_window_evicts_by_decode_order_and_wraps_frame_num() ! {
 		next_frame: 15
 		latest_b:   true
 	}
+	previous.frame_nums[0] = 14
+	previous.frame_nums[1] = 13
 	previous.pocs[0] = AvcPoc0{2, 0, 2, 2}
 	previous.pocs[1] = AvcPoc0{6, 0, 6, 6}
 	previous.col_zero[0] = [u8(1)]
@@ -485,8 +568,7 @@ fn test_avc_au_x264_shifted_default_reorders_p_l0_after_b() ! {
 	vcl := avc_sample_nal(p, 4)!
 	mut header := avc_cabac_vcl_reader(vcl)!
 	slice := avc_p_header(mut header, decoder.sps, decoder.pps, anchors.next_frame)!
-	slots := slice.modifications.slots(slice.active_refs, anchors.count, int(anchors.next_frame),
-		1 << decoder.sps.frame_bits)!
+	slots := slice.modifications.slots(slice.active_refs, anchors, 1 << decoder.sps.frame_bits)!
 	assert slice.active_refs == 3 && slice.modifications.count == 3
 	assert slots[..3] == [u8(0), 0, 1]
 	assert slice.weights.entries[0] == AvcPredWeights{}
@@ -522,8 +604,8 @@ fn test_avc_au_x264_shifted_default_reorders_p_l0_after_b() ! {
 	}, control_visible, control_coded)!
 	mut control_header := avc_cabac_vcl_reader(control_nal)!
 	control_slice := avc_p_header(mut control_header, decoder.sps, decoder.pps, anchors.next_frame)!
-	control_slots := control_slice.modifications.slots(control_slice.active_refs, anchors.count,
-		int(anchors.next_frame), 1 << decoder.sps.frame_bits)!
+	control_slots := control_slice.modifications.slots(control_slice.active_refs, anchors,
+		1 << decoder.sps.frame_bits)!
 	assert control_slots[..3] == [u8(0), 1, 1] && control_slice.weights == slice.weights
 	cabac_start := (header.pos + 7) / 8
 	assert header.pos == control_header.pos
@@ -546,7 +628,7 @@ fn test_avc_au_x264_shifted_default_reorders_p_l0_after_b() ! {
 	first_mb := next_header.ue()!
 	next_type := next_header.ue()!
 	assert first_mb == 0 && next_type == 6
-	avc_au_test_decode_reject(mut decoder, samples[4], 'High AVC reference B adaptive marking is unsupported')
+	avc_au_test_decode_reject(mut decoder, samples[4], 'High AVC B requires one active reference per list')
 }
 
 fn test_cabac_b_native_explicit_list0_list1() ! {

@@ -123,6 +123,49 @@ fn test_avc_multiref_filter_with_equal_vectors_uses_picture_identity() {
 	assert picture.strength(0, 1, 3, 4) == 0
 }
 
+fn avc_multiref_test_window(curr u32, numbers []u32) AvcReference {
+	mut reference := AvcReference{
+		next_frame: curr
+		count:      numbers.len
+	}
+	for slot, number in numbers {
+		reference.frame_nums[slot] = number
+	}
+	return reference
+}
+
+fn test_avc_b_mmco1_resolves_signed_picnum_across_wrap() ! {
+	reference := avc_multiref_test_window(1, [u32(0), 15, 13])
+	mut bits := Bits{
+		data: [u8(0xa5)]
+	} // flag 1, MMCO 1, difference_minus1=1, end.
+	plan := avc_reference_b_marking(mut bits, reference, 16, 4)!
+	assert plan.adaptive && plan.remove_slot == 1 && bits.pos == 8
+	// The target for a distance of three would be signed PicNum -2 (frame 14).
+	bits = Bits{
+		data: [u8(0xa7)]
+	}
+	if _ := avc_reference_b_marking(mut bits, reference, 16, 4) {
+		assert false, 'resolved an absent signed PicNum'
+	} else {
+		assert err.msg() == 'AVC reference B MMCO 1 targets an unavailable short-term picture'
+	}
+	// An adaptive no-op can use spare capacity, but must not evict on its own.
+	bits = Bits{
+		data: [u8(0xc0)]
+	}
+	empty := avc_reference_b_marking(mut bits, reference, 16, 4)!
+	assert empty.adaptive && empty.remove_slot == -1
+	bits = Bits{
+		data: [u8(0xc0)]
+	}
+	if _ := avc_reference_b_marking(mut bits, reference, 16, 3) {
+		assert false, 'accepted adaptive marking without room for the current reference'
+	} else {
+		assert err.msg() == 'AVC reference B adaptive marking exceeds the reference budget'
+	}
+}
+
 fn test_avc_p_reference_modifications_wrap_and_fill_slots() ! {
 	// CurrPicNum 1, DPB frame_num [0,15,14,13]. (0,3),(1,2),(1,15), then 3,
 	// selects [13,0,0] via both wrap directions and a repeat across a full cycle.
@@ -130,7 +173,7 @@ fn test_avc_p_reference_modifications_wrap_and_fill_slots() ! {
 		data: [u8(0x91), 0x34, 0x10, 0x20]
 	}
 	wrapped := avc_p_reference_modifications(mut bits, 3, 16)!
-	slots := wrapped.slots(3, 4, 1, 16)!
+	slots := wrapped.slots(3, avc_multiref_test_window(1, [u32(0), 15, 14, 13]), 16)!
 	assert bits.pos == 29 && slots == [u8(3), 0, 0, avc_missing_reference]!
 
 	// One stored picture and two active entries. Both index slots name PicNum 1.
@@ -138,7 +181,7 @@ fn test_avc_p_reference_modifications_wrap_and_fill_slots() ! {
 		data: [u8(0xe1), 0x02, 0x00]
 	}
 	duplicate := avc_p_reference_modifications(mut bits, 2, 16)!
-	repeated := duplicate.slots(2, 1, 2, 16)!
+	repeated := duplicate.slots(2, avc_multiref_test_window(2, [u32(1)]), 16)!
 	assert bits.pos == 17 && repeated == [u8(0), 0, avc_missing_reference, avc_missing_reference]!
 
 	// Inserting from outside the active prefix preserves the remaining first entry.
@@ -146,7 +189,7 @@ fn test_avc_p_reference_modifications_wrap_and_fill_slots() ! {
 		data: [u8(0x90), 0x80]
 	}
 	outside := avc_p_reference_modifications(mut bits, 2, 16)!
-	reordered := outside.slots(2, 4, 1, 16)!
+	reordered := outside.slots(2, avc_multiref_test_window(1, [u32(0), 15, 14, 13]), 16)!
 	assert bits.pos == 11 && reordered == [u8(3), 0, avc_missing_reference, avc_missing_reference]!
 }
 
@@ -197,7 +240,7 @@ fn test_avc_p_reference_modification_rejects_bad_commands_and_slots() ! {
 			data: data
 		}
 		modifications := avc_p_reference_modifications(mut bits, 2, 16)!
-		if _ := modifications.slots(2, 1, 2, 16) {
+		if _ := modifications.slots(2, avc_multiref_test_window(2, [u32(1)]), 16) {
 			assert false, 'accepted a list with an unavailable reference'
 		} else {
 			assert err.msg() == expected

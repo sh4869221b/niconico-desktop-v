@@ -43,25 +43,22 @@ fn avc_p_reference_modifications(mut r Bits, active int, max_pic_num int) !AvcPR
 
 const avc_missing_reference = u8(max_avc_cabac_references)
 
-// 8.2.4.3.1: modification is local to this slice. The DPB remains in
-// descending PicNum order because the supported short-term frame_nums are consecutive.
-fn (modifications AvcPReferenceModifications) slots(active int, retained int, curr int,
+// 8.2.4.3.1: modification is local to this slice. A discarded frame_num
+// leaves a hole, so PicNum is resolved using the stored frame numbers.
+fn (modifications AvcPReferenceModifications) slots(active int, reference AvcReference,
 	max_pic_num int) ![max_avc_cabac_references]u8 {
-	mut slots := [max_avc_cabac_references]u8{init: avc_missing_reference}
-	for index in 0 .. active {
-		if index < retained {
-			slots[index] = u8(index)
-		}
+	mut slots := reference.short_term_slots(max_pic_num)
+	for index in active .. slots.len {
+		slots[index] = avc_missing_reference
 	}
-
+	curr := int(reference.next_frame)
 	mut pred := curr
 	for index in 0 .. modifications.count {
 		command := modifications.commands[index]
 		step := if command.add { command.difference } else { -command.difference }
 		pred = (pred + step + max_pic_num) % max_pic_num
 		pic_num := if pred > curr { pred - max_pic_num } else { pred }
-		slot := curr - pic_num - 1
-		if slot < 0 || slot >= retained {
+		slot := reference.short_term_slot(i64(pic_num), max_pic_num) or {
 			return error('AVC P reference list modification selects a missing short-term picture')
 		}
 

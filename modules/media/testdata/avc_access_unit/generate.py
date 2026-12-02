@@ -18,11 +18,28 @@ REFERENCE_B_PARAMS = ("threads=1:ref=1:bframes=2:b-adapt=0:b-pyramid=normal:weig
                       "weightb=0:keyint=90:scenecut=0:partitions=none:direct=spatial")
 
 
-def write_shifted_l0_control(video):
+def annex_b_units(video):
     annex_b = ffmpeg("-i", video, "-c:v", "copy", "-bsf:v", "h264_mp4toannexb",
                      "-f", "h264", "pipe:1")
     units = [nal for nal in re.split(b"\x00\x00(?:\x00)?\x01", annex_b) if nal]
     slices = [i for i, nal in enumerate(units) if (nal[0] & 31) in (1, 5)]
+    return units, slices
+
+
+def escape_nal(raw):
+    escaped = bytearray(raw[:1])
+    zeros = 0
+    for byte in raw[1:]:
+        if zeros == 2 and byte <= 3:
+            escaped.append(3)
+            zeros = 0
+        escaped.append(byte)
+        zeros = zeros + 1 if byte == 0 else 0
+    return bytes(escaped)
+
+
+def write_shifted_l0_control(video):
+    units, slices = annex_b_units(video)
     assert len(slices) == 8
     index = slices[3]
     nal = units[index]
@@ -33,15 +50,7 @@ def write_shifted_l0_control(video):
     assert bits[27:46] == "1110000100001100100"
     changed = bits[:30] + bits[40:41] + bits[39:40] + bits[30:39] + bits[41:]
     assert len(changed) == len(bits) and changed[46:] == bits[46:]
-    escaped = bytearray([nal[0]])
-    zeros = 0
-    for start in range(8, len(changed), 8):
-        byte = int(changed[start:start + 8], 2)
-        if zeros == 2 and byte <= 3:
-            escaped.append(3)
-            zeros = 0
-        escaped.append(byte)
-        zeros = zeros + 1 if byte == 0 else 0
+    escaped = escape_nal(int(changed, 2).to_bytes(len(changed) // 8, "big"))
 
     units[index] = escaped
     prefix = b"".join(b"\x00\x00\x00\x01" + unit for unit in units[:slices[4]])
@@ -54,6 +63,53 @@ def write_shifted_l0_control(video):
                         "-f", "rawvideo", "pipe:1", data=prefix)
         assert len(pixels) == 4 * size
         base.with_name(base.name + suffix).write_bytes(pixels[-size:])
+
+
+def write_mmco1_controls(video, visible, coded):
+    units, slices = annex_b_units(video)
+    assert len(slices) == 4
+    index = slices[2]
+    nal = units[index]
+    assert nal[:5].hex() == "419e4142bf"
+    rbsp = nal.replace(b"\x00\x00\x03", b"\x00\x00")
+    bits = "".join(f"{byte:08b}" for byte in rbsp[:5])
+    assert bits[29] == "0" and bits[37:] == "111"
+
+    variants = {
+        "remove_idr": "1 010 010 1",       # MMCO 1, diff_minus1=1, end.
+        "remove_p": "1 010 1 1",          # MMCO 1, diff_minus1=0, end.
+        "unavailable": "1 010 011 1",     # MMCO 1, diff_minus1=2, end.
+        "long_term": "1 011 1 1",        # MMCO 2, long_term_pic_num=0, end.
+        "repeated": "1 010 010 010 010 1",  # Twice remove the same IDR.
+    }
+    marked = {}
+    for name, commands in variants.items():
+        header = bits[:29] + commands.replace(" ", "") + bits[30:37]
+        header += "1" * (-len(header) % 8)
+        # Keep the original (strict) CABAC payload intact.
+        raw = int(header, 2).to_bytes(len(header) // 8, "big") + rbsp[5:]
+        marked[name] = escape_nal(raw)
+        (video.parent / ("mmco1_" + name + ".nal")).write_bytes(marked[name])
+
+    # P frame_num 3, POC 8, one active L0 entry, one short-term reorder,
+    # QP 31 and CABAC init 0. The all-skip payload is 00 00 00 00 01 0f
+    # before escape insertion, shared by both authored P NALs.
+    surviving = bytes.fromhex("419a64364435ff000003000003010f")
+    removed = bytes.fromhex("419a64344435ff000003000003010f")
+    (video.parent / "mmco1_follow_surviving.nal").write_bytes(surviving)
+    (video.parent / "mmco1_follow_removed.nal").write_bytes(removed)
+
+    unit_sets = (units[:index] + [marked["remove_idr"]] + units[index + 1:],
+                 units[:index] + [marked["remove_p"], surviving])
+    for authored, output_frames in zip(unit_sets, ((0, 1, 2, 3), (0, 1, 3, 0))):
+        stream = b"".join(b"\x00\x00\x00\x01" + unit for unit in authored)
+        for golden, size, options in ((visible, 345600, ()),
+                                      (coded, 353280, ("-apply_cropping", "0"))):
+            decoded = ffmpeg("-xerror", "-threads", "1", *options, "-f", "h264",
+                             "-i", "pipe:0", "-pix_fmt", "yuv420p", "-fps_mode",
+                             "passthrough", "-f", "rawvideo", "pipe:1", data=stream)
+            expected = b"".join(golden[i * size:(i + 1) * size] for i in output_frames)
+            assert decoded == expected
 
 
 def generate(dest):
@@ -81,6 +137,8 @@ def generate(dest):
         (dest / (name + "_coded.yuv")).write_bytes(coded)
         if name == "default_x264_shifted":
             write_shifted_l0_control(video)
+        if name == "reference_b":
+            write_mmco1_controls(video, visible, coded)
 
 
 if __name__ == "__main__":

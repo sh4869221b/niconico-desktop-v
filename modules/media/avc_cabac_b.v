@@ -6,6 +6,7 @@ struct AvcBSliceHeader {
 	poc             AvcPoc0
 	spatial_direct  bool
 	reference_slots [2]int
+	marking         AvcReferenceMarking
 }
 
 // 7.3.3 and 8.2.4.2.3. This subset uses the default lists and activates
@@ -60,8 +61,10 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 	if pps.weighted_bipred == 1 {
 		return error('High AVC B explicit prediction weights are unsupported')
 	}
-	if is_reference && r.read(1)! != 0 {
-		return error('High AVC reference B adaptive marking is unsupported')
+	marking := if is_reference {
+		avc_reference_b_marking(mut r, reference, 1 << sps.frame_bits, int(sps.max_refs))!
+	} else {
+		AvcReferenceMarking{}
 	}
 	if l0 != 0 || l1 != 0 {
 		return error('High AVC B requires one active reference per list')
@@ -74,7 +77,7 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
-	return AvcBSliceHeader{qp, deblock, poc, spatial_direct, slots}
+	return AvcBSliceHeader{qp, deblock, poc, spatial_direct, slots, marking}
 }
 
 // 8.2.4.2.3: the first default L0/L1 entries are the nearest past/future
@@ -591,6 +594,10 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	} else {
 		[]u8{}
 	}
-	return AvcDecodedPicture{avc_cabac_frame(sample, width, height, y.pixels, cb.pixels,
-		cr.pixels), slice.poc, col_zero}
+	return AvcDecodedPicture{
+		frame:    avc_cabac_frame(sample, width, height, y.pixels, cb.pixels, cr.pixels)
+		poc:      slice.poc
+		col_zero: col_zero
+		marking:  slice.marking
+	}
 }
