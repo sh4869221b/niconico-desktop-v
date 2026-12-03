@@ -1,5 +1,8 @@
 module main
 
+$if stream_perf ? {
+	import crypto.sha256
+}
 import sync.stdatomic
 import time
 import ui
@@ -26,6 +29,7 @@ mut:
 	device      bool
 	high_pcm    int
 	status      string
+	perf        StreamRenderPerf
 }
 
 fn (mut player StreamPlayer) retire() {
@@ -113,6 +117,9 @@ fn (mut player StreamPlayer) poll(now i64, volume int, muted bool) {
 				} else if index := result.index {
 					player.index = index
 				} else if segment := result.segment {
+					$if stream_perf ? {
+						println('stream perf-accept ${player.generation} ${segment.number} ${stream_perf_now()}')
+					}
 					player.accept(segment, now, volume, muted)
 				}
 			} else {
@@ -226,6 +233,7 @@ fn (mut player StreamPlayer) accept(segment StreamSegment, now i64, volume int, 
 
 fn (mut view PlayerView) draw_stream(window &ui.Window) {
 	mut player := view.stream
+	draw_started := stream_perf_now()
 	now := i64(time.sys_mono_now())
 	if view.scrubbing && !window.get_or_panic[ui.Slider]('player-seek').dragging {
 		view.scrubbing = false
@@ -246,7 +254,13 @@ fn (mut view PlayerView) draw_stream(window &ui.Window) {
 			mut graphics := window.get_ui().gg
 			if view.picture != key {
 				view.picture = key
+				upload_started := stream_perf_now()
 				graphics.update_pixel_data(view.image, current.pictures[picture].rgba.data)
+				$if stream_perf ? {
+					upload_ended := stream_perf_now()
+					digest := sha256.sum(current.pictures[picture].rgba).hex()
+					println('stream perf-frame ${player.generation} ${current.number} ${picture} ${upload_started} ${upload_ended} ${digest}')
+				}
 				$if stream_trace ? {
 					println('stream picture ${player.generation} ${current.number} ${picture} ${position}')
 				}
@@ -285,5 +299,9 @@ fn (mut view PlayerView) draw_stream(window &ui.Window) {
 	mut slider := window.get_or_panic[ui.Slider]('player-seek')
 	if !slider.dragging && duration > 0 {
 		slider.val = f32(f64(position) * slider.max / duration)
+	}
+	$if stream_perf ? {
+		number := if current := player.current { current.number } else { -1 }
+		player.perf.record(player.generation, number, draw_started)
 	}
 }

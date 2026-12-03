@@ -97,7 +97,13 @@ fn decode_stream_segment(init media.InitSegment, data []u8, number int, epoch &S
 	video, audio := init.tracks[0], init.tracks[1]
 	aac_count := stream_segment_frames / stream_aac_frames
 	preroll := if number == 0 { 0 } else { 1 }
+	started := stream_perf_now()
+	cpu_started := stream_perf_thread_cpu()
 	samples := media.demux_fragment(init, data)!
+	parse_ns := stream_perf_now() - started
+	mut avc_ns := u64(0)
+	mut rgba_ns := u64(0)
+	mut aac_ns := u64(0)
 	if samples.len != stream_picture_count + aac_count + preroll {
 		return error('unexpected loopback sample count')
 	}
@@ -115,14 +121,19 @@ fn decode_stream_segment(init media.InitSegment, data []u8, number int, epoch &S
 				return error('loopback video requires an independent GOP and continuous DTS')
 			}
 			start, end := demo_sample_times(sample)!
+			decode_started := stream_perf_now()
 			frame := avc.decode(sample)!
+			avc_ns += stream_perf_now() - decode_started
 			if frame.width != stream_width || frame.height != stream_height {
 				return error('unsupported loopback picture dimensions')
 			}
+			rgba_started := stream_perf_now()
+			rgba := demo_rgba(frame)
+			rgba_ns += stream_perf_now() - rgba_started
 			pictures << DemoPicture{
 				pts_ns: start
 				end_ns: end
-				rgba:   demo_rgba(frame)
+				rgba:   rgba
 			}
 		} else {
 			expected := i64(number * stream_segment_frames +
@@ -132,7 +143,9 @@ fn decode_stream_segment(init media.InitSegment, data []u8, number int, epoch &S
 				|| sample.duration != stream_aac_frames {
 				return error('unexpected loopback AAC timeline')
 			}
+			decode_started := stream_perf_now()
 			frame := aac.decode(sample)!
+			aac_ns += stream_perf_now() - decode_started
 			if frame.sample_rate != stream_rate || frame.channels != 2
 				|| frame.pcm.len != stream_aac_frames * 2 {
 				return error('unsupported loopback AAC output format')
@@ -153,6 +166,12 @@ fn decode_stream_segment(init media.InitSegment, data []u8, number int, epoch &S
 			|| picture.end_ns != picture.pts_ns + picture_ns {
 			return error('noncontiguous loopback presentation timestamps')
 		}
+	}
+	$if stream_perf ? {
+		ended := stream_perf_now()
+		cpu_ns := stream_perf_thread_cpu() - cpu_started
+		heap := gc_heap_usage()
+		println('stream perf-decode ${generation} ${number} ${started} ${ended} ${parse_ns} ${avc_ns} ${rgba_ns} ${aac_ns} ${cpu_ns} ${heap.heap_size} ${heap.free_bytes} ${heap.unmapped_bytes} ${heap.total_bytes}')
 	}
 	return StreamSegment{
 		number:   number

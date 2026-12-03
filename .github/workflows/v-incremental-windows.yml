@@ -2,7 +2,7 @@ name: Incremental player on Windows
 
 on:
   push:
-    branches: [feat/v-incremental-loopback]
+    branches: [feat/v-incremental-loopback, feat/v-incremental-playback-profile]
 
 permissions:
   contents: read
@@ -70,7 +70,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
-          v -arch amd64 -cc gcc -cflags '-static' -d demo_audio -path "$modules|@vlib|@vmodules" -o $exe cmd/niconico-desktop-v
+          v -arch amd64 -cc gcc -cflags '-static' -d demo_audio -d stream_trace -d stream_perf -path "$modules|@vlib|@vmodules" -o $exe cmd/niconico-desktop-v
           $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
           try {
             if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }
@@ -80,6 +80,7 @@ jobs:
             if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
               throw 'Expected a Windows x64 PE header'
             }
+            Write-Host 'Windows x64 PE header verified'
           } finally {
             $reader.Dispose()
           }

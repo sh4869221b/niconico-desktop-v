@@ -122,7 +122,11 @@ fn load_stream_index(port int, epoch &StreamEpoch, generation u64) !StreamIndex 
 
 fn load_stream_segment(port int, number int, index StreamIndex, epoch &StreamEpoch,
 	generation u64) !StreamSegment {
+	fetch_start := stream_perf_now()
 	data := stream_get(port, 'seg${number}.m4s', stream_fragment_cap, epoch, generation)!
+	$if stream_perf ? {
+		println('stream perf-fetch ${generation} ${number} ${fetch_start} ${stream_perf_now()}')
+	}
 	return decode_stream_segment(index.init, data, number, epoch, generation)
 }
 
