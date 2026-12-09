@@ -15,6 +15,14 @@ fn new_local_vod_ui_probe() &LocalVodUiProbe {
 		file:           file
 		software_clock: os.getenv('NICO_LOCAL_VOD_UI_SOFTWARE_CLOCK') == '1'
 	}
+	$if vod_dxgi_trace ? {
+		if os.getenv('NICO_LOCAL_VOD_FRAME_TRACE') == '1' {
+			probe.frame_trace = &LocalVodFrameTrace{
+				frames: []LocalVodFrameRow{len: 961}
+			}
+			local_vod_present_trace = probe.frame_trace
+		}
+	}
 	probe.log('probe_init')
 	probe.file.flush()
 	return probe
@@ -79,7 +87,7 @@ fn (mut probe LocalVodUiProbe) sample(window &ui.Window, read i64, written i64, 
 }
 
 fn (mut probe LocalVodUiProbe) picture(picture SplitVodPicture, origin i64, read i64) {
-	probe.id = int((picture.at - origin) / (picture.end - picture.at)) + 1
+	probe.id = local_vod_frame_id(picture.at, picture.end, origin)
 	probe.at = picture.at
 	probe.end = picture.end
 	probe.origin = origin
@@ -93,6 +101,13 @@ fn (mut probe LocalVodUiProbe) draw_marker(ctx &gg.Context) {
 	if probe.id != probe.committed {
 		probe.painted = true
 		probe.canvas_at = local_probe_now()
+		$if vod_dxgi_trace ? {
+			if probe.frame_trace != unsafe { nil } && probe.id > 0
+				&& probe.id < probe.frame_trace.frames.len {
+				probe.frame_trace.frames[probe.id].canvas_at = time.sys_mono_now()
+				probe.frame_trace.present_id = probe.id
+			}
+		}
 	}
 	ctx.draw_rect_filled(12, 4, 6, 8, gg.magenta)
 	for bit in 0 .. 11 {
@@ -148,5 +163,11 @@ fn (mut probe LocalVodUiProbe) join_clock() {
 }
 
 fn (mut probe LocalVodUiProbe) close() {
+	$if vod_dxgi_trace ? {
+		if probe.frame_trace != unsafe { nil } {
+			local_vod_present_trace = unsafe { nil }
+			probe.dump_frame_trace()
+		}
+	}
 	probe.file.close()
 }

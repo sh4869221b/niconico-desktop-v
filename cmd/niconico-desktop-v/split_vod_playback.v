@@ -24,6 +24,7 @@ struct SplitVodPlayback {
 	local_path       string
 	x264_tail_compat bool
 mut:
+	frame_trace     &LocalVodFrameTrace = unsafe { nil }
 	queue           &StreamAudioQueue
 	lock            &sync.Mutex
 	pictures        []SplitVodPicture
@@ -57,6 +58,11 @@ fn (mut p SplitVodPlayback) snapshot() SplitVodSnapshot {
 fn (mut p SplitVodPlayback) take(position i64) ?SplitVodPicture {
 	p.lock.lock()
 	defer { p.lock.unlock() }
+	$if vod_dxgi_trace ? {
+		if p.frame_trace != unsafe { nil } {
+			p.frame_trace.before_take(position)
+		}
+	}
 	for p.pictures.len > 0 && p.pictures[0].at <= position {
 		picture := p.pictures[0]
 		for i in 1 .. p.pictures.len {
@@ -64,6 +70,11 @@ fn (mut p SplitVodPlayback) take(position i64) ?SplitVodPicture {
 		}
 		p.pictures[p.pictures.len - 1] = SplitVodPicture{}
 		p.pictures.delete_last()
+		$if vod_dxgi_trace ? {
+			if p.frame_trace != unsafe { nil } {
+				p.frame_trace.pop(local_vod_frame_id(picture.at, picture.end, p.origin), position >= picture.end)
+			}
+		}
 		if position < picture.end {
 			p.leased = true
 			return picture
@@ -300,6 +311,18 @@ fn (mut p SplitVodPlayback) accept_picture(mut mux SplitVodMux, event media.VodS
 	}
 	p.lock.lock()
 	p.pictures << SplitVodPicture{frame, first, last}
+	$if vod_dxgi_trace ? {
+		if p.frame_trace != unsafe { nil } {
+			id := local_vod_frame_id(first, last, p.origin)
+			if id > 0 && id < p.frame_trace.frames.len {
+				mut row := &p.frame_trace.frames[id]
+				row.pts = first
+				row.deadline = last
+				row.queued_at = time.sys_mono_now()
+				row.queued_cursor = p.origin + p.queue.read_frames()
+			}
+		}
+	}
 	p.lock.unlock()
 	mux.video_end = last
 }

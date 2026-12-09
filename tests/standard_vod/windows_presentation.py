@@ -204,7 +204,7 @@ def wait(process, trace, condition, timeout):
 
 
 def summarize(trace, observed, fps, pause, resume, *, picture_count=None,
-              selected_ids=()):
+              selected_ids=(), report_ids=False):
     frames = [list(map(int, row)) for row in trace.events['commit']]
     duration = RATE // fps
     picture_count = PLAY_SECONDS * fps if picture_count is None else picture_count
@@ -241,6 +241,8 @@ def summarize(trace, observed, fps, pause, resume, *, picture_count=None,
     confirmed = [(number, (observed[number] - ns) / 1e6) for number, _, _, _, ns in frames
                  if number in observed and observed[number] >= ns]
     output['desktop_observed_pictures_lower_bound'] = len(confirmed)
+    if report_ids:
+        output['desktop_picture_ids'] = [number for number, _ in confirmed]
     if selected_ids:
         output.update(selected_pictures=len(selected_ids),
                       selected_canvas_pictures=len(set(committed).intersection(selected_ids)),
@@ -252,13 +254,18 @@ def summarize(trace, observed, fps, pause, resume, *, picture_count=None,
 
 
 def play(desktop, app, font, master, folder, fps, software, *, capture_paused_palette=True,
-         picture_count=None, exercise_pause=True, selected_ids=()):
+         picture_count=None, exercise_pause=True, selected_ids=(), capture_screen=True,
+         frame_trace=False, report_ids=False, settle_seconds=0):
     folder.mkdir()
     trace = Trace(folder / 'frames.tsv')
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_LOCAL_VOD_UI_TRACE=str(trace.path),
                NICO_LOCAL_VOD_UI_SOFTWARE_CLOCK='1' if software else '0')
-    screen = Screen(desktop)
-    video_capture = Screen(desktop, 840, 610) if selected_ids else None
+    if frame_trace:
+        env['NICO_LOCAL_VOD_FRAME_TRACE'] = '1'
+    else:
+        env.pop('NICO_LOCAL_VOD_FRAME_TRACE', None)
+    screen = Screen(desktop) if capture_screen else None
+    video_capture = Screen(desktop, 840, 610) if capture_screen and selected_ids else None
     hwnd = None
     result = {'fps': fps, 'clock': 'software-null' if software else 'WASAPI'}
     process = subprocess.Popen([app, '--local-split-vod'], env=env,
@@ -273,6 +280,8 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
         if float(ready[-1]) != 1:
             return dict(result, result='desktop-scale-unverified', scale=ready[-1])
         desktop.user.SetForegroundWindow(hwnd)
+        if settle_seconds:
+            time.sleep(settle_seconds)
         if video_capture is not None:
             composed = wait(process, trace, lambda: screen.sample(hwnd) == 0, 5)
             if composed is None:
@@ -292,7 +301,7 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
         deadline = time.monotonic() + 65
         input_deadline = time.monotonic() + 6
         while process.poll() is None and time.monotonic() < deadline:
-            number = screen.sample(hwnd)
+            number = screen.sample(hwnd) if screen is not None else None
             if number:
                 observed.setdefault(number, time.perf_counter_ns())
                 if video_capture is not None and selected_video_sample is None and number in selected_ids:
@@ -329,11 +338,13 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
             if stage and stage[-1] == '再生完了':
                 assert not exercise_pause or (pause and resume)
                 summary = summarize(trace, observed, fps, pause, resume, picture_count=picture_count,
-                                    selected_ids=selected_ids)
+                                    selected_ids=selected_ids, report_ids=report_ids)
                 if selected_ids:
                     summary['selected_video_sample'] = selected_video_sample
-                return dict(result, **summary, desktop_marker_samples=screen.counts, marker_ids_sampled=len(observed),
-                            first_bad_strip=screen.first_bad_strip, paused_client_palette=paused_palette)
+                return dict(result, **summary, desktop_marker_samples=screen.counts if screen is not None else None,
+                            marker_ids_sampled=len(observed),
+                            first_bad_strip=screen.first_bad_strip if screen is not None else None,
+                            paused_client_palette=paused_palette)
             if stage and stage[-1].startswith('取得・復号エラー'):
                 raise AssertionError(stage)
             time.sleep(.005)
@@ -348,7 +359,8 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
         if process.poll() is None:
             process.kill()
         process.wait(timeout=6)
-        screen.close()
+        if screen is not None:
+            screen.close()
         if video_capture is not None:
             video_capture.close()
 

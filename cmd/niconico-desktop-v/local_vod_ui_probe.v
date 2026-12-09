@@ -7,6 +7,7 @@ import os
 struct LocalVodUiProbe {
 	software_clock bool
 mut:
+	frame_trace &LocalVodFrameTrace = unsafe { nil }
 	file       os.File
 	clock      ?thread
 	ready      bool

@@ -217,6 +217,9 @@ fn (mut view SplitVodView) open_local(path string) {
 	$if local_vod_ui_probe ? {
 		if view.local_probe != unsafe { nil } {
 			view.local_probe.opened()
+			$if vod_dxgi_trace ? {
+				view.playback.frame_trace = view.local_probe.frame_trace
+			}
 		}
 	}
 	view.wants_play = true
@@ -376,7 +379,23 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 		if picture := playback.take(state.origin + read) {
 			fill_demo_rgba(picture.frame, mut view.rgba)
 			mut graphics := window.get_ui().gg
+			$if vod_dxgi_trace ? {
+				if playback.frame_trace != unsafe { nil } {
+					id := local_vod_frame_id(picture.at, picture.end, state.origin)
+					if id > 0 && id < playback.frame_trace.frames.len {
+						playback.frame_trace.frames[id].upload_begin = time.sys_mono_now()
+					}
+				}
+			}
 			graphics.update_pixel_data(view.texture, view.rgba.data)
+			$if vod_dxgi_trace ? {
+				if playback.frame_trace != unsafe { nil } {
+					id := local_vod_frame_id(picture.at, picture.end, state.origin)
+					if id > 0 && id < playback.frame_trace.frames.len {
+						playback.frame_trace.frames[id].upload_end = time.sys_mono_now()
+					}
+				}
+			}
 			view.has_image = true
 			view.visible_end = picture.end
 			$if local_vod_ui_probe ? {
