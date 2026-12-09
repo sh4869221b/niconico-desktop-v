@@ -46,24 +46,25 @@ class Fixture:
     composition_bias: int
 
 
-def generate(case, source, preset, params, *, save_planes=False):
+def generate(case, source, preset, params, *, save_planes=False, picture_count=PICTURES,
+             encoder_env=None):
     case.mkdir()
     native = case / 'native.mp4'
     encode = ['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', source,
-              '-frames:v', str(PICTURES), '-c:v', 'libx264', '-preset', preset,
+              '-frames:v', str(picture_count), '-c:v', 'libx264', '-preset', preset,
               '-crf', '23', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
               '-threads:v', '1', '-video_track_timescale', str(FPS)]
     if params:
         encode.extend(('-x264-params', params))
     encode.extend(('-movflags', 'empty_moov+default_base_moof+frag_every_frame',
                    '-use_editlist', '0', str(native)))
-    subprocess.run(encode, check=True)
+    subprocess.run(encode, check=True, env=encoder_env)
     data = native.read_bytes()
     first_moof = next(lo - 8 for kind, lo, _ in boxes(data, 0, len(data)) if kind == b'moof')
     packets = json.loads(subprocess.check_output(
         ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
          'packet=dts,pts,pos,size,flags', '-of', 'json', native]))['packets']
-    assert [p['dts'] for p in packets] == list(range(PICTURES))
+    assert [p['dts'] for p in packets] == list(range(picture_count))
     assert [i for i, packet in enumerate(packets) if 'K' in packet['flags']] == [0]
     units = []
     for packet in packets:
@@ -82,9 +83,11 @@ def generate(case, source, preset, params, *, save_planes=False):
     init = single_track_init(data[:first_moof], 1)
     # Shift the source clock to share an epoch with the AAC lane. Keep the
     # native access-unit bytes and relative presentation times unchanged.
-    video = write_lane(root / 'video/main.m3u8', init, units, FPS, 1, PICTURES, FPS, False,
-                       gop_size=PICTURES, composition_bias=bias)
-    ai, au = audio_source(PICTURES * RATE // (FPS * 1024), 431, 773)
+    video = write_lane(root / 'video/main.m3u8', init, units, FPS, 1, picture_count, FPS, False,
+                       gop_size=picture_count, composition_bias=bias)
+    # A short video can end partway through the last AAC packet.
+    audio_packets = (picture_count * RATE + FPS * 1024 - 1) // (FPS * 1024)
+    ai, au = audio_source(audio_packets, 431, 773)
     audio = write_lane(root / 'audio/main.m3u8', ai, au, RATE, 1024, len(au),
                        (FPS + origin + bias) * RATE // FPS, False)
     timing, pts, yuv = oracle(video, 'video', FPS)
@@ -96,8 +99,8 @@ def generate(case, source, preset, params, *, save_planes=False):
             '-apply_cropping', '0', '-i', native, '-an', '-pix_fmt', 'yuv420p',
             '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1',
         ])
-        assert len(yuv) == PICTURES * 640 * 360 * 3 // 2
-        assert len(coded) == PICTURES * 640 * 368 * 3 // 2
+        assert len(yuv) == picture_count * 640 * 360 * 3 // 2
+        assert len(coded) == picture_count * 640 * 368 * 3 // 2
         (case / 'native.yuv').write_bytes(yuv)
         (case / 'native_coded.yuv').write_bytes(coded)
         (case / 'native.packets').write_text(
@@ -105,7 +108,7 @@ def generate(case, source, preset, params, *, save_planes=False):
     _, _, pcm = oracle(audio, 'audio', RATE)
     expected = array('f', (sample * (0.75 / 32768) for sample in np.frombuffer(pcm, '<i2'))).tobytes()
     pictures = list(zip((value * RATE // FPS for value in pts), rgba_reference(yuv)))
-    assert len(pictures) == PICTURES
+    assert len(pictures) == picture_count
     return Fixture(master, pictures, expected, units, bias)
 
 

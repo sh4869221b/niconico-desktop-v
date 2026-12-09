@@ -98,7 +98,11 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 			return error('High AVC B with two L0 references requires two past pictures and one future picture')
 		}
 	} else if reference.count != 2 && !reference.latest_b {
-		return error('High AVC B picture requires exactly two decoded reference anchors')
+		// The existing straddling list order leaves the older past picture
+		// outside the single active entry on each list.
+		if is_reference || reference.count != 3 || past_count != 2 {
+			return error('High AVC B picture requires exactly two decoded reference anchors')
+		}
 	}
 	if r.ue()! != 0 {
 		return error('High AVC CABAC B requires cabac_init_idc 0')
