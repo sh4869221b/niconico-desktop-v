@@ -68,3 +68,71 @@ fn test_vod_seek_candidate_does_not_advance_the_validated_cursor() ! {
 		assert false
 	}
 }
+
+fn test_vod_seek_boundary_only_discards_preroll_on_a_matched_failure() ! {
+	previous := Segment{
+		uri:      'previous.m4s'
+		init_uri: 'audio-init.mp4'
+		sequence: 1
+	}
+	target := Segment{
+		uri:      'target.m4s'
+		init_uri: 'audio-init.mp4'
+		sequence: 2
+	}
+	request := VodStreamNeed{
+		codec:      .aac
+		segment:    target
+		generation: 9
+		request_id: 2
+	}
+	preroll := Sample{
+		pts:      2048
+		duration: aac_frame_samples
+		data:     [u8(1)]
+	}
+	mut stream := SplitVodStream{
+		audio:   SplitVodRendition{
+			playlist: Playlist{
+				segments: [previous, target]
+			}
+		}
+		seek:    VodStreamSeek{
+			generation:        request.generation
+			audio_index:       1
+			audio_pending:     true
+			audio_boundary:    VodSeekAudioBoundary{
+				start: 3072
+			}
+			audio_preroll:     preroll
+			boundary_requests: request.request_id
+		}
+		request: request
+	}
+	before := stream.stats()
+	wrong_map := VodStreamNeed{
+		...request
+		segment: Segment{
+			...target
+			init_uri: 'other-init.mp4'
+		}
+	}
+	mut map_rejected := false
+	stream.supply(wrong_map, []u8{}) or {
+		assert err.msg().contains('does not match')
+		map_rejected = true
+	}
+	retained := stream.seek.audio_preroll or { return error('stale request discarded preroll') }
+	pending := stream.request or { return error('stale request consumed the current request') }
+	assert map_rejected && retained == preroll && pending == request
+	mut rejected := false
+	stream.supply(request, []u8{len: split_vod_stream_fragment_cap + 1}) or {
+		assert err.msg().contains('exceeds 256 KiB')
+		rejected = true
+	}
+	assert rejected && stream.seek.audio_preroll == none
+	assert stream.audio_chunk.samples.len == 0 && stream.audio.index == 0
+		&& stream.stats() == before
+	next := stream.pull(0)!
+	assert next is VodStreamNeed && next.segment == previous && next.request_id > request.request_id
+}

@@ -4,6 +4,7 @@ import csv
 from fractions import Fraction
 import hashlib
 import math
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -24,6 +25,8 @@ TARGETS = (
     (169599, 48000, 1, 1),
     (341247, 96000, 1, 2),
 )
+BOUNDARY = 169600
+BOUNDARY_TARGETS = ((BOUNDARY, 48000, 1, 2), (BOUNDARY + 1, 48000, 1, 2))
 
 
 def command(probe, root, output, point):
@@ -48,20 +51,26 @@ def assert_pcm_reference(actual, expected):
     return sum(delta != 0 for delta in difference), max(difference)
 
 
-def verify_target(probe, root, point, baseline_video, baseline_packets, baseline_pcm, independent):
-    output = root / f'seek-{point[0]}-{point[1]}'
+def verify_target(probe, root, point, baseline_video, baseline_packets, baseline_pcm, independent,
+                  recovery=False):
+    suffix = '-recovery' if recovery else ''
+    output = root / f'seek-{point[0]}-{point[1]}{suffix}'
+    env = dict(os.environ, NICO_TEST_AAC_BOUNDARY_RETRY='1' if recovery else '0')
     result = subprocess.run(command(probe, root, output, point), check=True, capture_output=True,
-                            text=True)
+                            text=True, env=env)
     report, span = result.stdout.splitlines()
     stats = {key: int(value) for key, value in (item.split('=') for item in report.split())}
     ticks, scale, _, audio_index = point
     target = Fraction(ticks, scale)
     audio_from = math.ceil(target * AUDIO_RATE)
     first_pcm_byte = (audio_from - AUDIO_ORIGIN) * 4
+    selected_start = AUDIO_ORIGIN + audio_index * TRACKS['audio'][3] * AUDIO_AU
+    extra = 2 if audio_index and selected_start <= audio_from < selected_start + AUDIO_AU else 0
     assert span == f'common={ticks}/{scale}..122/30'
     assert stats['stale'] == 1 and stats['blocked'] > 0
-    assert stats['video_requests'] == 1 and stats['audio_requests'] == 3 - audio_index
-    assert stats['retried'] == stats['video_requests'] + stats['audio_requests']
+    assert stats['video_requests'] == 1 and stats['audio_requests'] == 3 - audio_index + extra
+    assert stats['boundary_requests'] == extra and stats['boundary_recovery'] == int(recovery)
+    assert stats['retried'] + extra == stats['video_requests'] + stats['audio_requests']
     assert 1 <= stats['held_peak'] <= 12 and 1 <= stats['dpb_peak'] <= 4
     assert stats['combined_peak'] <= 12
     expected_video = [(pts, digest) for pts, digest in baseline_video if Fraction(pts, VIDEO_RATE) >= target]
@@ -101,6 +110,7 @@ def assert_failure(probe, root, name, point, message, empty=True):
     if empty:
         assert (output / 'video.sha256').stat().st_size == 0
         assert (output / 'audio.s16le').stat().st_size == 0
+        assert (output / 'packets.csv').stat().st_size == 0
     print(f'reject: {name}')
     return output
 
@@ -129,10 +139,19 @@ def put_pts_before_idr(data):
     return mutable
 
 
+def pns_access_unit():
+    # Synthetic AAC-LC stereo with a shared long window and PNS codebook 13.
+    header = '0010000' + '1' + '0000' + '000001' + '0' + '10'
+    channel = '10101010' + '110100001' + '100000000' + '000'
+    bits = header + channel + channel + '111'
+    bits += '0' * (-len(bits) % 8)
+    return int(bits, 2).to_bytes(len(bits) // 8, 'big')
+
+
 def verify_rejections(probe, root, baseline_pcm):
     assert_failure(probe, root, 'target-before-idr', (97, 30, 1, 1), 'target precedes the candidate IDR')
     assert_failure(probe, root, 'target-after-last-pts', (195, 60, 0, 1), 'no picture in the candidate fragment')
-    assert_failure(probe, root, 'missing-aac-preroll', (169600, 48000, 1, 2), 'needs the preceding AAC access unit')
+    assert_failure(probe, root, 'no-prior-aac-fragment', (74, 30, 0, 0), 'requires a preceding AAC fragment')
 
     video = root / 'video1.m4s'
     original_video = video.read_bytes()
@@ -144,13 +163,7 @@ def verify_rejections(probe, root, baseline_pcm):
     finally:
         video.write_bytes(original_video)
 
-    # Synthetic AAC-LC stereo with a shared long window and PNS codebook 13.
-    # The parser must reject it in either bootstrap AU or later in the suffix.
-    header = '0010000' + '1' + '0000' + '000001' + '0' + '10'
-    channel = '10101010' + '110100001' + '100000000' + '000'
-    bits = header + channel + channel + '111'
-    bits += '0' * (-len(bits) % 8)
-    pns = int(bits, 2).to_bytes(len(bits) // 8, 'big')
+    pns = pns_access_unit()
     source, track, _, per_segment, _, first_dts, duration, _, _ = TRACKS['audio']
     units = [sample for i in range(2) for sample in source_samples(source / f'seg{i}.m4s', track, duration)]
     audio_index = 1
@@ -173,6 +186,45 @@ def verify_rejections(probe, root, baseline_pcm):
                 assert (output / 'audio.s16le').read_bytes() == baseline_pcm[first:last]
     finally:
         audio.write_bytes(original_audio)
+
+
+def verify_cross_boundary_rejections(probe, root):
+    point = BOUNDARY_TARGETS[0]
+    previous = root / 'audio1.m4s'
+    original = previous.read_bytes()
+    try:
+        previous.unlink()
+        assert_failure(probe, root, 'missing-predecessor-resource', point, 'missing seek probe fragment audio1.m4s')
+        previous.write_bytes((root / 'audio0.m4s').read_bytes())
+        assert_failure(probe, root, 'wrong-predecessor-bytes', point, 'not contiguous with the target')
+        altered = bytearray(original)
+        struct.pack_into('>I', altered, altered.index(b'tfhd') + 8, 2)
+        previous.write_bytes(altered)
+        assert_failure(probe, root, 'wrong-predecessor-track', point, 'unknown MP4 fragment track')
+        for name, shift in (('gap-before-target', -1), ('overlap-before-target', 1)):
+            altered = bytearray(original)
+            position = altered.index(b'tfdt') + 8
+            first, = struct.unpack_from('>Q', altered, position)
+            struct.pack_into('>Q', altered, position, first + shift)
+            previous.write_bytes(altered)
+            assert_failure(probe, root, name, point, 'not contiguous with the target')
+
+        source, track, _, per_segment, _, first_dts, duration, _, _ = TRACKS['audio']
+        units = [x for i in range(2)
+                 for x in source_samples(source / f'seg{i}.m4s', track, duration)]
+        chunk = units[per_segment:2 * per_segment]
+        dts = first_dts + per_segment * duration
+        tagged = bytearray(chunk[-1][0])
+        assert tagged[0] >> 5 == 1  # Channel-pair element, followed by its four-bit element tag.
+        tagged[0] ^= 2
+        for name, payload, message in (
+            ('pns-in-predecessor', pns_access_unit(), 'cannot restore AAC PNS state'),
+            ('changed-tag-before-target', tagged, 'audio tag changed across the boundary'),
+        ):
+            previous.write_bytes(fragment(2, dts, duration, chunk[:-1] + [(payload, 0)], False))
+            assert_failure(probe, root, name, point, message)
+    finally:
+        previous.write_bytes(original)
 
 
 def main():
@@ -198,9 +250,12 @@ def main():
             assert baseline_video == ff_video and len(yuv) == len(pts) * PICTURE_BYTES
             assert_pcm_reference(baseline_pcm, pcm)
             independent = ff_video, pcm
-        for point in TARGETS:
+        for point in TARGETS + BOUNDARY_TARGETS:
             verify_target(probe, root, point, baseline_video, baseline_packets, baseline_pcm, independent)
+        verify_target(probe, root, BOUNDARY_TARGETS[0], baseline_video, baseline_packets,
+                      baseline_pcm, independent, recovery=True)
         verify_rejections(probe, root, baseline_pcm)
+        verify_cross_boundary_rejections(probe, root)
 
 
 if __name__ == '__main__':

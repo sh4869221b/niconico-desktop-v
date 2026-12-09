@@ -1,5 +1,7 @@
 module media
 
+import crypto.sha256
+
 // VodSeekPoint names candidate fragment indices (zero-based per rendition)
 // and a target on their shared source clock. Each candidate in a caller's
 // request domain must have a distinct, nonzero generation.
@@ -16,6 +18,12 @@ struct VodSeekVideoStart {
 	slots              int
 }
 
+struct VodSeekAudioBoundary {
+	start  i64
+	digest []u8
+	tag    u32
+}
+
 struct VodStreamSeek {
 	generation  u64
 	target      VodTime
@@ -23,17 +31,21 @@ struct VodStreamSeek {
 	video_index int
 	audio_index int
 mut:
-	video_pending bool
-	audio_pending bool
-	video_primed  bool
-	video_start   VodSeekVideoStart
-	first_audio   ?AudioFrame
+	video_pending     bool
+	audio_pending     bool
+	video_primed      bool
+	video_start       VodSeekVideoStart
+	first_audio       ?AudioFrame
+	audio_boundary    ?VodSeekAudioBoundary
+	audio_preroll     ?Sample
+	boundary_requests u64
 }
 
 // new_split_vod_seek starts from the supplied fragment candidates. It needs
 // an IDR followed by sufficient video preroll, and a complete AAC AU directly
-// before the target AU in the selected audio fragment. Expose only events at
-// or after the target. Each request echoes the candidate's generation.
+// before the target AU. For a fragment's first AU, the immediately preceding
+// fragment can provide that preroll. Expose only events at or after the target.
+// Each request echoes the candidate's generation.
 pub fn new_split_vod_seek(video SplitVodRendition, audio SplitVodRendition, point VodSeekPoint) !SplitVodStream {
 	if point.generation == 0 || point.target.ticks < 0 || point.target.timescale == 0
 		|| point.video_segment < 0 || point.video_segment >= video.playlist.segments.len
@@ -112,30 +124,96 @@ fn (mut s SplitVodStream) preroll_video(video_slots int) !int {
 	return 0
 }
 
-fn (mut s SplitVodStream) prepare_seek_audio(samples []Sample) !int {
+fn (s &SplitVodStream) seek_audio_index(samples []Sample) !int {
 	tick := s.seek.audio_from
 	for index, sample in samples {
-		if tick < sample.pts || tick >= sample.pts + i64(sample.duration) {
-			continue
+		if tick >= sample.pts && tick < sample.pts + i64(sample.duration) {
+			return index
 		}
-		if index == 0 {
-			return error('split VOD seek needs the preceding AAC access unit in the candidate fragment')
-		}
-		// The saved tail of this decoder's filterbank uses only the current
-		// AU's window shape. The previous shape affects its discarded head.
-		// With PNS disabled, no earlier state affects the new tail.
-		mut decoder := s.aac
-		decoder.decode_unit(samples[index - 1], false)!
-		frame := decoder.decode_unit(sample, false)!
-		offset := int(tick - sample.pts) * frame.channels
-		s.seek.first_audio = AudioFrame{
-			...frame
-			pts: tick
-			pcm: frame.pcm[offset..]
-		}
-		s.aac = decoder
-		s.audio_decoded += 2
-		return index
 	}
 	return error('split VOD seek target is outside the candidate AAC fragment')
+}
+
+fn (mut s SplitVodStream) prepare_seek_audio(preroll Sample, sample Sample) ! {
+	// The previous shape affects only the discarded head of the preroll AU.
+	// With PNS excluded, the saved tail uses only the preroll AU itself.
+	mut decoder := s.aac
+	decoder.decode_unit(preroll, false)!
+	frame := decoder.decode_unit(sample, false)!
+	tick := s.seek.audio_from
+	offset := int(tick - sample.pts) * frame.channels
+	s.seek.first_audio = AudioFrame{
+		...frame
+		pts: tick
+		pcm: frame.pcm[offset..]
+	}
+	s.aac = decoder
+	s.audio_decoded += 2
+}
+
+fn (mut s SplitVodStream) require_seek_audio() !VodStreamNeed {
+	mut index := s.seek.audio_index
+	mut request_id := u64(0)
+	if s.seek.audio_boundary != none {
+		if s.seek.audio_preroll == none {
+			index--
+		}
+		if s.seek.boundary_requests == u64(-1) {
+			return error('split VOD seek exhausted boundary request IDs')
+		}
+		s.seek.boundary_requests++
+		request_id = s.seek.boundary_requests
+	}
+	return s.require_fragment(.aac, s.audio.playlist.segments[index], request_id)
+}
+
+fn (mut s SplitVodStream) inspect_audio_boundary(data []u8, first Sample) ! {
+	index := s.seek.audio_index
+	if index == 0 {
+		return error('split VOD seek requires a preceding AAC fragment')
+	}
+	previous := s.audio.playlist.segments[index - 1]
+	target := s.audio.playlist.segments[index]
+	if previous.init_uri != target.init_uri || target.discontinuity
+		|| previous.discontinuity_sequence != target.discontinuity_sequence
+		|| previous.sequence == u64(-1) || previous.sequence + 1 != target.sequence {
+		return error('split VOD seek requires an adjacent AAC fragment under the same initialization')
+	}
+	// Check the AU and record its tag without keeping its bytes or PCM.
+	mut decoder := s.aac
+	decoder.decode_unit(first, false)!
+	tag := decoder.audio_tag or { return error('split VOD seek AAC target has no audio tag') }
+	s.seek.audio_boundary = VodSeekAudioBoundary{first.pts, sha256.sum(data), tag}
+}
+
+fn (b &VodSeekAudioBoundary) matches(data []u8) bool {
+	return b.digest == sha256.sum(data)
+}
+
+fn (mut s SplitVodStream) save_boundary_preroll(data []u8, boundary VodSeekAudioBoundary) ! {
+	mut cursor := s.audio
+	cursor.index = s.seek.audio_index - 1
+	samples := cursor.demux_from(data, true)!
+	vod_sample_order(samples, .aac, s.aac.config.rate)!
+	last := samples.last()
+	if last.pts + i64(last.duration) != boundary.start
+		|| last.dts + i64(last.duration) != boundary.start {
+		return error('split VOD seek preceding AAC fragment is not contiguous with the target')
+	}
+	mut decoder := s.aac
+	decoder.decode_unit(last, false)!
+	tag := decoder.audio_tag or { return error('split VOD seek AAC preroll has no audio tag') }
+	if tag != boundary.tag {
+		return error('split VOD seek AAC audio tag changed across the boundary')
+	}
+	// The demuxer copies each AU independently. Keeping this value retains
+	// only its own capped payload, without retaining the preceding fragment.
+	s.seek.audio_preroll = last
+}
+
+fn (mut s SplitVodStream) discard_boundary_preroll(request VodStreamNeed) {
+	if request.request_id != 0 {
+		s.seek.audio_preroll = none
+		s.request = none
+	}
 }

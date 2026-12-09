@@ -68,6 +68,8 @@ fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
 	mut video_count, mut audio_count := 0, 0
 	mut video_requests, mut audio_requests := 0, 0
 	mut rejected_stale, mut retried, mut blocked := 0, 0, 0
+	mut boundary_requests, mut boundary_recovery := 0, 0
+	mut initial_audio := ?media.VodStreamNeed(none)
 	mut combined_peak := 0
 	for {
 		before := stream.stats()
@@ -87,6 +89,8 @@ fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
 		match event {
 			media.VodStreamNeed {
 				check(event.generation == generation, 'seek request lost its generation')!
+				check(os.is_file(os.join_path(root, event.segment.uri)),
+					'missing seek probe fragment ${event.segment.uri}')!
 				data := read_resource(root, event.segment.uri, '.m4s', max_segment_bytes)!
 				if video_requests + audio_requests == 0 {
 					check(event.codec == old_request.codec && event.segment == old_request.segment
@@ -95,9 +99,25 @@ fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
 					check_rejected_delivery(mut stream, event, old_request, data, budget)!
 					rejected_stale++
 				}
-				check_rejected_delivery(mut stream, event, event, data[..data.len - 1], budget)!
-				retried++
-				stream.supply(event, data)!
+				mut current := event
+				if event.request_id == 0 {
+					check_rejected_delivery(mut stream, event, event, data[..data.len - 1], budget)!
+					retried++
+					if event.codec == .aac && initial_audio == none {
+						initial_audio = event
+					}
+				} else {
+					boundary_requests++
+					if boundary_requests == 1 && os.getenv('NICO_TEST_AAC_BOUNDARY_RETRY') == '1' {
+						first := initial_audio or {
+							return error('missing initial AAC target request')
+						}
+						current = exercise_boundary_recovery(root, mut stream, event, first, data,
+							budget)!
+						boundary_recovery++
+					}
+				}
+				stream.supply(current, data)!
 				if event.codec == .avc {
 					video_requests++
 				} else {
@@ -134,10 +154,10 @@ fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
 			media.VodStreamEnd {
 				check(after.video_held == 0 && after.audio_decoded == audio_count + 1
 					&& rejected_stale == 1 && blocked > 0
-					&& retried == video_requests + audio_requests,
+					&& retried + boundary_requests == video_requests + audio_requests,
 					'seek did not drain or exercise the retry and capacity paths')!
 				span := event.overlap
-				println('video=${video_count} audio=${audio_count} video_decoded=${after.video_decoded} audio_decoded=${after.audio_decoded} held_peak=${after.video_in_flight_max} dpb_peak=${after.avc_dpb_max} combined_peak=${combined_peak} blocked=${blocked} stale=${rejected_stale} retried=${retried} video_requests=${video_requests} audio_requests=${audio_requests}')
+				println('video=${video_count} audio=${audio_count} video_decoded=${after.video_decoded} audio_decoded=${after.audio_decoded} held_peak=${after.video_in_flight_max} dpb_peak=${after.avc_dpb_max} combined_peak=${combined_peak} blocked=${blocked} stale=${rejected_stale} retried=${retried} video_requests=${video_requests} audio_requests=${audio_requests} boundary_requests=${boundary_requests} boundary_recovery=${boundary_recovery}')
 				println('common=${span.start.ticks}/${span.start.timescale}..${span.end.ticks}/${span.end.timescale}')
 				return
 			}
