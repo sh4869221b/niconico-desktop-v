@@ -11,6 +11,7 @@ import tempfile
 from urllib.request import urlopen
 
 from prepare_v053_d3d11 import PATCHED_SHA, SHADER, prepare as prepare_windows
+from webview2 import ensure as ensure_webview2
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -116,7 +117,12 @@ def main():
         output = args.output.resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
         backend = ('-d', 'sokol_d3d11') if args.d3d11 else ()
-        flags = [*BUILD_FLAGS, *backend, *flags, '-o', output, PROJECT / 'cmd/niconico-desktop-v']
+        signin = ()
+        if os.name == 'nt':
+            ensure_webview2(output.parent)
+            if 'official_signin' not in flags:
+                signin = ('-d', 'official_signin')
+        flags = [*BUILD_FLAGS, *backend, *signin, *flags, '-o', output, PROJECT / 'cmd/niconico-desktop-v']
         print(f'Building {output.name} with {version} ({"D3D11" if args.d3d11 else "default backend"})',
               flush=True)
     return subprocess.run([binary, '-path', MODULE_PATH, *flags], env=env, cwd=PROJECT).returncode
