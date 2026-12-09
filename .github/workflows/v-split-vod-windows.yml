@@ -7,6 +7,7 @@ on:
       - feat/v-resume-split-vod-gui-20261209
       - feat/v-resume-split-vod-endurance-20261209
       - feat/v-resume-split-vod-gui-seek-20261209
+      - feat/v-resume-split-vod-gui-boundary-20261209
 
 permissions:
   contents: read
@@ -61,7 +62,7 @@ jobs:
           python -B tests/standard_vod/verify_seek.py --native-only $probe
 
       - name: Pin official UI and build and test the x64 diagnostic player
-        if: github.ref_name == 'feat/v-resume-split-vod-gui-20261209' || github.ref_name == 'feat/v-resume-split-vod-endurance-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-seek-20261209'
+        if: github.ref_name == 'feat/v-resume-split-vod-gui-20261209' || github.ref_name == 'feat/v-resume-split-vod-endurance-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-seek-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-boundary-20261209'
         env:
           UI_REVISION: 2f6fd14e67cf3da8cae1dff162493b762ffc8289
         run: |

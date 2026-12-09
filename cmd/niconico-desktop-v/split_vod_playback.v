@@ -31,6 +31,8 @@ mut:
 	preroll_blocked bool
 	finished        bool
 	failure         string
+	retry_id        u64
+	retry_pressed   bool
 }
 
 struct SplitVodSnapshot {
@@ -40,12 +42,13 @@ struct SplitVodSnapshot {
 	preroll_blocked bool
 	finished        bool
 	failure         string
+	retry_id        u64
 }
 
 fn (mut p SplitVodPlayback) snapshot() SplitVodSnapshot {
 	p.lock.lock()
 	defer { p.lock.unlock() }
-	return SplitVodSnapshot{p.origin, p.configured, p.fixture_proved, p.preroll_blocked, p.finished, p.failure}
+	return SplitVodSnapshot{p.origin, p.configured, p.fixture_proved, p.preroll_blocked, p.finished, p.failure, p.retry_id}
 }
 
 fn (mut p SplitVodPlayback) take(position i64) ?SplitVodPicture {
@@ -96,26 +99,73 @@ fn split_vod_resource(name string, ext string) !string {
 	return name
 }
 
-fn (p &SplitVodPlayback) read_resource(name string, ext string, limit int) ![]u8 {
+fn (mut p SplitVodPlayback) read_resource(name string, ext string, limit int, request_id u64) ![]u8 {
 	path := split_vod_resource(name, ext)!
-	data := stream_get(p.port, path, limit, p.epoch, p.generation)!
+	data := stream_get(p.port, path, limit, p.epoch, p.generation) or {
+		if !p.seek_fixture || request_id == 0 {
+			return err
+		}
+		// No response was supplied to media. Retry this transport request
+		// once with its original identity, without changing the cursor.
+		p.wait_for_retry(request_id, path)!
+		stream_get(p.port, path, limit, p.epoch, p.generation)!
+	}
 	if p.seek_fixture {
 		verify_split_seek_fixture(path, data)!
 	}
 	return data
 }
 
-fn (p &SplitVodPlayback) read_playlist(uri string) !media.Playlist {
-	return media.parse_split_vod_playlist(p.read_resource(uri, '.m3u8', stream_playlist_cap)!.bytestr())
+fn (mut p SplitVodPlayback) wait_for_retry(id u64, path string) ! {
+	p.epoch.check(p.generation)!
+	p.lock.lock()
+	p.retry_id = id
+	p.retry_pressed = false
+	p.lock.unlock()
+	defer {
+		p.lock.lock()
+		p.retry_id = 0
+		p.retry_pressed = false
+		p.lock.unlock()
+	}
+	$if stream_trace ? {
+		println('splitseek retry-wait ${p.generation} ${id} ${path}')
+	}
+	for {
+		p.epoch.check(p.generation)!
+		p.lock.lock()
+		pressed := p.retry_pressed
+		p.lock.unlock()
+		if pressed {
+			break
+		}
+		time.sleep(10 * time.millisecond)
+	}
+	p.epoch.check(p.generation)!
+	$if stream_trace ? {
+		println('splitseek retry-resume ${p.generation} ${id} ${path}')
+	}
 }
 
-fn (p &SplitVodPlayback) open_lane(uri string, codec media.Codec) !media.SplitVodRendition {
+fn (mut p SplitVodPlayback) request_retry() {
+	p.lock.lock()
+	if p.retry_id != 0 {
+		p.retry_pressed = true
+	}
+	p.lock.unlock()
+}
+
+fn (mut p SplitVodPlayback) read_playlist(uri string) !media.Playlist {
+	return media.parse_split_vod_playlist(p.read_resource(uri, '.m3u8', stream_playlist_cap, 0)!.bytestr())
+}
+
+fn (mut p SplitVodPlayback) open_lane(uri string, codec media.Codec) !media.SplitVodRendition {
 	playlist := p.read_playlist(uri)!
 	if playlist.segments.len > stream_max_segments {
 		return error('分離VODの断片数が上限を超えています。')
 	}
 	map_uri := media.split_vod_init_uri(playlist)!
-	init := p.read_resource(map_uri, '.mp4', stream_init_cap)!
+	init := p.read_resource(map_uri, '.mp4', stream_init_cap, 0)!
 	return media.new_split_vod_rendition(playlist, init, codec)
 }
 
@@ -319,9 +369,11 @@ fn (mut p SplitVodPlayback) decode() ! {
 					println('split fetch ${int(event.codec)} ${event.segment.sequence} ${time.sys_mono_now()}')
 					if p.seek_fixture {
 						println('splitseek fetch ${p.generation} ${event.generation} ${event.segment.uri}')
+						println('splitseek request ${p.generation} ${event.request_id} ${event.segment.uri}')
 					}
 				}
-				data := p.read_resource(event.segment.uri, '.m4s', stream_fragment_cap)!
+				data := p.read_resource(event.segment.uri, '.m4s', stream_fragment_cap,
+					event.request_id)!
 				p.epoch.check(p.generation)!
 				stream.supply(event, data)!
 			}
@@ -341,6 +393,12 @@ fn (mut p SplitVodPlayback) decode() ! {
 				p.accept_picture(mut mux, event)!
 			}
 			media.VodStreamAudio {
+				$if stream_trace ? {
+					if mux.first_seek_pcm > 0 {
+						// The committed decoder counts one preroll plus its first output AU.
+						println('splitseek preroll ${p.generation} ${after.audio_decoded - 1}')
+					}
+				}
 				mux.accept_audio(event)!
 			}
 			media.VodStreamEnd {

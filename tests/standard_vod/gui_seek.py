@@ -17,8 +17,11 @@ from verify import generate, oracle
 
 ORIGIN = 118400
 END = 195200
-POINTS = {'idr': 156800, 'b': 158400, 'aac': 169599}
-BUTTONS = {'play': 85, 'idr': 232, 'b': 385, 'aac': 567}
+POINTS = {'idr': 156800, 'b': 158400, 'aac': 169599, 'boundary': 169600, 'after': 169601}
+BUTTONS = {'play': (85, 184), 'idr': (232, 184), 'b': (385, 184), 'retry': (545, 184),
+           'aac': (110, 234), 'boundary': (310, 234), 'after': (510, 234)}
+CASES = ('idr', 'b', 'aac', 'boundary', 'after', 'active', 'error', 'boundary-retry',
+         'boundary-stale', 'paused')
 
 
 @contextmanager
@@ -40,8 +43,19 @@ def seek_server(fixture, mode):
                 return
             with lock:
                 first_video = name == 'video1.m4s' and name not in requested
+                target_seen = 'audio2.m4s' in requested
                 requested.append(name)
+                target_attempt = requested.count('audio2.m4s')
+                stale_predecessor = (mode == 'boundary-stale' and name == 'audio1.m4s'
+                                     and target_seen and not blocked.is_set())
+                if stale_predecessor:
+                    blocked.set()
             data = files[name]
+            declared = len(data)
+            if stale_predecessor:
+                release.wait(8)
+            if mode == 'boundary-retry' and name == 'audio2.m4s' and target_attempt == 2:
+                data = data[:len(data) // 2]
             if first_video and mode == 'active':
                 blocked.set()
                 release.wait(8)
@@ -50,7 +64,7 @@ def seek_server(fixture, mode):
                 data = data[:-1] + bytes([data[-1] ^ 1])
             try:
                 self.send_response(200)
-                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Content-Length', str(declared))
                 self.end_headers()
                 self.wfile.write(data)
             except OSError:
@@ -184,7 +198,7 @@ def trial(args, screen, fixture, refs, expected, mode):
                 window = window.splitlines()[0]
                 def click(name):
                     subprocess.run(['xdotool', 'windowfocus', window, 'mousemove', '--window', window,
-                                    str(BUTTONS[name]), '184', 'click', '1'],
+                                    *map(str, BUTTONS[name]), 'click', '1'],
                                    env=env, check=True, timeout=5)
 
                 wait_for(log, proc, 'stage', 1, lambda p: p == ['0', '停止中'])
@@ -199,8 +213,28 @@ def trial(args, screen, fixture, refs, expected, mode):
                     click('b')
                     wait_for(log, proc, 'generation', 3, lambda p: p[:2] == ['158400', '1'])
                     completed = 3
+                elif mode == 'boundary-stale':
+                    click('boundary')
+                    wait_for(log, proc, 'request', 2, lambda p: p == ['1', 'audio1.m4s'])
+                    assert blocked.wait(5)
+                    click('play')
+                    assert not any(row[0] == 'start' for row in events(log))
+                    click('after')
+                    wait_for(log, proc, 'request', 3, lambda p: p == ['0', 'audio2.m4s'])
+                    release.set()
+                    completed = 3
                 else:
-                    click('idr' if mode == 'error' else mode)
+                    if mode == 'paused':
+                        click('play')
+                        wait_for(log, proc, 'picture', 1, lambda p: int(p[2]) > 0)
+                        click('play')
+                        wait_for(log, proc, 'stage', 1, lambda p: p[-1] == '一時停止')
+                    click({'error': 'idr', 'paused': 'after', 'boundary-retry': 'boundary'}.get(mode, mode))
+                    if mode == 'boundary-retry':
+                        wait_for(log, proc, 'retry-wait', 2, lambda p: p == ['2', 'audio2.m4s'])
+                        assert not any(row[0] == 'start' for row in events(log))
+                        click('retry')
+                        wait_for(log, proc, 'retry-resume', 2, lambda p: p == ['2', 'audio2.m4s'])
                     if mode == 'error':
                         wait_for(log, proc, 'error', 2, lambda p: '検証済みシーク素材と一致しません' in p)
                         click('idr')
@@ -209,8 +243,9 @@ def trial(args, screen, fixture, refs, expected, mode):
                         completed = 2
                     wait_for(log, proc, 'stage', completed, lambda p: p == ['0', '停止中'])
                     time.sleep(.16)
-                    assert not any(row[0] == 'start' for row in events(log))
-                    assert not (folder / 'backend.pcm').exists()
+                    assert not any(row[:2] == ['start', str(completed)] for row in events(log))
+                    if mode != 'paused':
+                        assert not (folder / 'backend.pcm').exists()
                     click('play')
                 wait_for(log, proc, 'stage', completed, lambda p: p[-1] == '再生完了')
                 time.sleep(.15)
@@ -222,14 +257,27 @@ def trial(args, screen, fixture, refs, expected, mode):
                     proc.wait()
 
     records = events(log)
-    audio = verify_audio(folder, records, expected, mode != 'active', completed)
+    audio = verify_audio(folder, records, expected, mode not in ('active', 'paused'), completed)
     video = verify_pictures(records, refs, completed)
     start = next(row for row in records if row[:2] == ['generation', str(completed)])
-    expected_target = POINTS['b' if mode == 'active' else 'idr' if mode == 'error' else mode]
+    expected_target = POINTS[{'active': 'b', 'error': 'idr', 'boundary-stale': 'after',
+                              'boundary-retry': 'boundary', 'paused': 'after'}.get(mode, mode)]
     assert int(start[2]) == expected_target
     assert audio[completed]['pcm'] == END - expected_target
     fetches = [row[2:] for row in records if row[:2] == ['fetch', str(completed)]]
     assert all(g == str(completed) and uri != 'video0.m4s' for g, uri in fetches)
+    if expected_target >= POINTS['boundary']:
+        sequence = [row[2:] for row in records if row[:2] == ['request', str(completed)]]
+        assert sequence == [['0', 'video1.m4s'], ['0', 'audio2.m4s'],
+                            ['1', 'audio1.m4s'], ['2', 'audio2.m4s']]
+        assert [row[2:] for row in records if row[:2] == ['preroll', str(completed)]] == [['1']]
+    if mode == 'boundary-retry':
+        assert requests.count('audio2.m4s') == 3
+        assert requests.count('audio1.m4s') == 1
+    if mode == 'boundary-stale':
+        assert audio[2]['pcm'] == 0 and not any(row[:2] == ['picture', '2'] for row in records)
+    if mode == 'paused':
+        assert 0 < audio[1]['pcm'] < END - ORIGIN and start[3] == '0'
     if mode == 'active':
         assert 0 < audio[1]['pcm'] < END - ORIGIN and 0 < audio[2]['pcm'] < END - POINTS['b']
         assert requests.count('video1.m4s') == 3
@@ -246,7 +294,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     for name in ('player', 'font', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--case', choices=('idr', 'b', 'aac', 'active', 'error'), action='append')
+    parser.add_argument('--case', choices=CASES, action='append')
     args = parser.parse_args()
     for key in ('player', 'font', 'output'):
         setattr(args, key, getattr(args, key).resolve())
@@ -263,7 +311,7 @@ def main():
                     '-o', args.output / 'backend.so', TESTS / 'audio_gap/trace_backend.c',
                     '-ldl'], check=True)
     with display(args.output) as screen:
-        for mode in args.case or ('idr', 'b', 'aac', 'active', 'error'):
+        for mode in args.case or CASES:
             trial(args, screen, fixture, refs, expected, mode)
 
 

@@ -94,3 +94,38 @@ fn test_split_vod_seek_accepts_only_the_verified_first_partial_audio_event() ! {
 		assert false
 	}
 }
+
+fn test_split_vod_boundary_plus_one_emits_source_audio_before_first_picture() ! {
+	mut queue := new_stream_audio_queue()
+	mut mux := SplitVodMux{
+		written:        169601
+		video_end:      171200
+		audio_start:    169601
+		audio_end:      169601
+		first_seek_pcm: 1023
+	}
+	first := media.AudioFrame{
+		sample_rate: stream_rate
+		channels:    2
+		pcm:         []i16{len: 2046, init: 17}
+		pts:         169601
+		timescale:   stream_rate
+	}
+	mux.accept_audio(media.VodStreamAudio{first, first.pts, 1023})!
+	mux.flush(mut queue, false, false)!
+	assert mux.written == 170624
+	second := media.AudioFrame{
+		...first
+		pcm: []i16{len: 2048, init: 34}
+		pts: 170624
+	}
+	mux.accept_audio(media.VodStreamAudio{second, second.pts, 1024})!
+	mux.flush(mut queue, false, false)!
+	assert mux.written == 171200
+	assert queue.queued_frames() == 1599
+	queue.set_running(true)
+	buffer := []f32{len: 3198}
+	assert queue.fill(buffer.data, 1599, 2) == 1599
+	assert buffer[..2046].all(it == f32(17) / 32768)
+	assert buffer[2046..].all(it == f32(34) / 32768)
+}

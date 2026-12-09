@@ -81,14 +81,14 @@ fn (mut view SplitVodView) split_layout() &ui.Stack {
 		),
 	]
 	if view.seek_fixture {
-		heights << [f64(28), 42]
+		heights << [f64(28), 42, 42]
 		widgets << ui.label(
 			id:   'split-seek-position'
 			text: '選択 先頭 • 再生位置 0.000 秒'
 		)
 		widgets << ui.row(
 			spacing:  8
-			widths:   [135.0, 144.0, 144.0, 218.0]
+			widths:   [135.0, 144.0, 144.0, 185.0]
 			heights:  ui.stretch
 			children: [
 				ui.button(
@@ -107,8 +107,30 @@ fn (mut view SplitVodView) split_layout() &ui.Stack {
 					on_click: view.seek_button
 				),
 				ui.button(
+					id:       'split-retry'
+					text:     '断片の再試行'
+					on_click: view.retry_button
+				),
+			]
+		)
+		widgets << ui.row(
+			spacing:  8
+			widths:   [184.0, 192.0, 192.0]
+			heights:  ui.stretch
+			children: [
+				ui.button(
 					id:       'split-aac'
 					text:     split_seek_points[2].label
+					on_click: view.seek_button
+				),
+				ui.button(
+					id:       'split-aac-boundary'
+					text:     split_seek_points[3].label
+					on_click: view.seek_button
+				),
+				ui.button(
+					id:       'split-aac-after'
+					text:     split_seek_points[4].label
 					on_click: view.seek_button
 				),
 			]
@@ -123,6 +145,10 @@ fn (mut view SplitVodView) split_layout() &ui.Stack {
 		heights:  ui.Size(heights)
 		children: widgets
 	)
+}
+
+fn (mut view SplitVodView) retry_button(_ &ui.Button) {
+	view.playback.request_retry()
 }
 
 fn (mut view SplitVodView) play_button(_ &ui.Button) {
@@ -143,6 +169,8 @@ fn (mut view SplitVodView) seek_button(button &ui.Button) {
 		'split-idr' { 0 }
 		'split-b' { 1 }
 		'split-aac' { 2 }
+		'split-aac-boundary' { 3 }
+		'split-aac-after' { 4 }
 		else { return }
 	}
 
@@ -262,6 +290,8 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 		'48 kHzステレオ音声を開始できません。'
 	} else if state.failure != '' {
 		'取得・復号エラー: ${state.failure}'
+	} else if state.retry_id != 0 {
+		'断片の受信に失敗 • 再試行できます'
 	} else if view.started && state.finished && read == written && playback.occupancy() == 0 {
 		view.wants_play = false
 		'再生完了'

@@ -5,7 +5,7 @@ import media
 
 const split_seek_fixture_origin = i64(118400)
 
-// The three positions are derived from verify_seek.py's synthetic fixture.
+// The positions are derived from verify_seek.py's synthetic fixture.
 struct SplitSeekFixturePoint {
 	label         string
 	sample        i64
@@ -17,7 +17,9 @@ struct SplitSeekFixturePoint {
 const split_seek_points = [
 	SplitSeekFixturePoint{'IDR 0.800 秒', 156800, 156800, 1, 512},
 	SplitSeekFixturePoint{'B 0.833 秒', 158400, 158400, 1, 960},
-	SplitSeekFixturePoint{'AAC 境界直前 1.067 秒', 169599, 169600, 1, 1},
+	SplitSeekFixturePoint{'AAC 境界 −1サンプル', 169599, 169600, 1, 1},
+	SplitSeekFixturePoint{'AAC 断片先頭', 169600, 169600, 2, 1024},
+	SplitSeekFixturePoint{'AAC 境界 +1サンプル', 169601, 171200, 2, 1023},
 ]
 
 const split_seek_fixture_hashes = {
