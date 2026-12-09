@@ -452,6 +452,168 @@ fn test_avc_au_720p_limits_and_failed_retry() ! {
 	assert retry.pts == p.pts && retry.width == 1280 && retry.height == 720
 }
 
+fn avc_au_test_1080p_pixels(frame VideoFrame, pixel []u8, height int) {
+	assert frame.width == 1920 && frame.height == height
+	luma := frame.width * height
+	chroma_end := luma + luma / 4
+	assert frame.y == pixel[..luma] && frame.cb == pixel[luma..chroma_end]
+	assert frame.cr == pixel[chroma_end..]
+}
+
+fn avc_au_test_1080p_prefix(track Track, samples []Sample, timestamps []i64, visible []u8,
+	coded []u8, options AvcDecoderOptions) !(int, string) {
+	mut decoder := new_avc_decoder_with_options(track, options)!
+	assert decoder.sps.mb_width == 120 && decoder.sps.mb_height == 68
+	assert decoder.sps.crop == AvcCrop{
+		bottom: 4
+	} && decoder.sps.level == 40
+	for index, sample in samples {
+		before := decoder
+		original := sample.data.clone()
+		frame := decoder.decode(sample) or {
+			assert decoder.reference == before.reference
+			assert decoder.b_between_references == before.b_between_references
+			assert decoder.earlier_b_used == before.earlier_b_used && sample.data == original
+			return index, err.msg()
+		}
+		assert frame.pts == sample.pts && frame.timescale == track.timescale
+			&& sample.data == original
+		display := timestamps.index(frame.pts)
+		assert display >= 0
+		avc_au_test_1080p_pixels(frame, visible[display * 3110400..(display + 1) * 3110400],
+			1080)
+		nal := avc_sample_nal(sample, decoder.length_size)!
+		full := if nal[0] & 0x60 != 0 {
+			ref := decoder.reference or { return error('missing coded 1080p reference') }
+			assert ref.count <= 4
+			ref.frames[0]
+		} else {
+			assert decoder.reference == before.reference
+			anchors := before.reference or { return error('missing 1080p B references') }
+
+			avc_cabac_b_picture(nal, sample, decoder.sps, decoder.pps, anchors, options,
+				before.earlier_b_used)!.frame
+		}
+		avc_au_test_1080p_pixels(full, coded[display * 3133440..(display + 1) * 3133440],
+			1088)
+	}
+	return samples.len, ''
+}
+
+fn test_avc_au_native_1080p_coded_and_cropped_oracle() ! {
+	dir := os.getenv('NICO_AVC_CABAC_1080P_TESTDATA')
+	if dir == '' {
+		return
+	}
+	for name, counts in {
+		'low':    [0, 2, 20]!
+		'medium': [2, 4, 20]!
+		'strict': [6, 6, 6]!
+	} {
+		track, samples := avc_au_test_load(dir, name, counts[2])!
+		pts := os.read_lines(os.join_path(dir, name + '.pts'))!
+		packets := os.read_lines(os.join_path(dir, name + '.packets'))!
+		visible := os.read_bytes(os.join_path(dir, name + '.yuv'))!
+		coded := os.read_bytes(os.join_path(dir, name + '_coded.yuv'))!
+		assert pts.len == samples.len + 1 && pts[0].u32() == track.timescale
+		assert packets.len == samples.len && visible.len == samples.len * 3110400
+		assert coded.len == samples.len * 3133440
+		timestamps := pts[1..].map(it.i64())
+		for index, sample in samples {
+			packet := packets[index].split(' ')
+			assert sample.dts == packet[0].i64() && sample.pts == packet[1].i64()
+		}
+		for policy, count in counts {
+			n, issue := avc_au_test_1080p_prefix(track, samples, timestamps, visible,
+				coded, AvcDecoderOptions{
+				allow_cabac_1080p_probe:              true
+				allow_x264_cabac_padding_bit:         policy == 1
+				allow_x264_cabac_final_alignment_bit: policy == 2
+			})!
+			assert n == count, '${name} policy ${policy}: ${issue}'
+			assert issue == if n == samples.len {
+				''
+			} else {
+				'nonzero codec alignment padding'
+			}
+		}
+	}
+}
+
+fn test_avc_au_1080p_probe_rejects_outside_its_geometry_and_budget() ! {
+	dir := os.getenv('NICO_AVC_CABAC_1080P_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'strict', 6)!
+	probe := AvcDecoderOptions{
+		allow_cabac_1080p_probe: true
+	}
+	dimensions := 'High AVC CABAC picture exceeds the supported macroblock dimensions'
+	for opts in [AvcDecoderOptions{}, AvcDecoderOptions{
+		allow_cabac_720p:                     true
+		allow_x264_cabac_final_alignment_bit: true
+	}] {
+		if _ := new_avc_decoder_with_options(track, opts) {
+			assert false, '1080p admitted without the probe'
+		} else {
+			assert err.msg() == dimensions
+		}
+	}
+	for fixture, message in {
+		'uncropped': dimensions
+		'narrow':    dimensions
+		'top_crop':  dimensions
+		'five_refs': 'AVC sequence exceeds the supported short-term reference budget'
+	} {
+		other, _ := avc_au_test_load(dir, fixture, 1)!
+		if _ := new_avc_decoder_with_options(other, probe) {
+			assert false, '1080p probe admitted ${fixture}'
+		} else {
+			assert err.msg() == message
+		}
+	}
+	for level in [u8(32), 41] {
+		mut config := track.config.clone()
+		assert config[3] == 40 && config[11] == 40
+		config[3] = level
+		config[11] = level
+		if _ := new_avc_decoder_with_options(Track{ ...track, config: config }, probe) {
+			assert false, '1080p probe admitted another level'
+		} else {
+			assert err.msg() == dimensions
+		}
+	}
+	for enabled in [false, true] {
+		if _ := new_avc_decoder_with_options(track, AvcDecoderOptions{
+			...probe
+			allow_dense_cabac_idr:      enabled
+			allow_dense_cabac_p_bypass: !enabled
+		})
+		{
+			assert false, '1080p probe admitted an expanded CABAC bin budget'
+		} else {
+			assert err.msg() == 'High AVC 1080p probe requires the regular CABAC bin budget'
+		}
+	}
+	assert avc_cabac_single_slice_budget(max_avc_sample, 120 * 68)! == avc_cabac_max_bins
+	multi_track, multi_samples := avc_au_test_load(dir, 'multi_slice', 1)!
+	mut multi := new_avc_decoder_with_options(multi_track, probe)!
+	avc_au_test_decode_reject(mut multi, multi_samples[0], 'AVC access unit allows only filler after its single slice NAL')
+
+	mut decoder := new_avc_decoder_with_options(track, probe)!
+	decoder.decode(samples[0])!
+	p := samples[1]
+	avc_au_test_decode_reject(mut decoder, Sample{ ...p, data: []u8{len: max_avc_sample + 1} },
+		'AVC sample exceeds size limit')
+	avc_au_test_decode_reject(mut decoder, Sample{ ...p, data: p.data[..p.data.len - 2] },
+		'invalid or truncated AVC NAL length')
+	retry := decoder.decode(p)!
+	assert retry.pts == p.pts && retry.height == 1080
+	ref := decoder.reference or { return error('missing 1080p reference after retry') }
+	assert ref.frames[0].height == 1088
+}
+
 fn test_avc_au_native_filler_preserves_the_strict_cabac_result() ! {
 	dir := os.getenv('NICO_AVC_STRICT_INTEROP_TESTDATA')
 	if dir == '' {

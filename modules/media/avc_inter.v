@@ -5,7 +5,9 @@ const max_avc_cabac_mb_height = 23
 const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_height
 const avc_720p_mb_width = 80
 const avc_720p_mb_height = 45
-// Four 4:2:0 references retain at most 1,413,120 default or 5,529,600 720p samples.
+const avc_1080p_mb_width = 120
+const avc_1080p_mb_height = 68
+// Four coded 4:2:0 references retain at most 12,533,760 samples in the 1080p probe.
 const max_avc_cabac_references = 4
 
 // AvcDecoder decodes a single AVC track in decode order. Each successful
@@ -40,6 +42,9 @@ pub:
 	// Admit uncropped 1280x720 High CABAC at level 3.1 or higher.
 	// Keeps the syntax, reference, input and absolute CABAC work limits.
 	allow_cabac_720p bool
+	// Probe level-4.0 High CABAC, coded 1920x1088 and cropped at the bottom to 1080.
+	// Requires the regular CABAC bin budget.
+	allow_cabac_1080p_probe bool
 }
 
 fn (options AvcDecoderOptions) cabac_padding_policy(is_b bool) AvcCabacPaddingPolicy {
@@ -98,8 +103,14 @@ pub fn new_avc_decoder_with_options(track Track, options AvcDecoderOptions) !Avc
 			&& sps.mb_width * sps.mb_height <= max_avc_cabac_macroblocks
 		admitted_720p := options.allow_cabac_720p && sps.mb_width == avc_720p_mb_width
 			&& sps.mb_height == avc_720p_mb_height && sps.crop == AvcCrop{} && sps.level >= 31
-		if !within_default && !admitted_720p {
+		admitted_1080p := options.allow_cabac_1080p_probe && sps.mb_width == avc_1080p_mb_width && sps.mb_height == avc_1080p_mb_height && sps.crop == AvcCrop{
+			bottom: 4
+		} && sps.level == 40
+		if !within_default && !admitted_720p && !admitted_1080p {
 			return error('High AVC CABAC picture exceeds the supported macroblock dimensions')
+		}
+		if admitted_1080p && (options.allow_dense_cabac_idr || options.allow_dense_cabac_p_bypass) {
+			return error('High AVC 1080p probe requires the regular CABAC bin budget')
 		}
 	} else if sps.mb_width * sps.mb_height > max_avc_intra_macroblocks {
 		return error('AVC sequence picture exceeds macroblock limit')
