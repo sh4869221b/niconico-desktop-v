@@ -42,7 +42,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
           $result = Join-Path $env:RUNNER_TEMP 'official-login-check.txt'
-          python -c "import subprocess,sys; from pathlib import Path; r=subprocess.run([sys.argv[1], '--official-login-check', sys.argv[2]], timeout=40); p=Path(sys.argv[2]); print(p.read_text(encoding='utf-8') if p.exists() else 'No WebView2 status'); sys.exit(r.returncode)" $exe $result
+          python -X utf8 -c "import subprocess,sys; from pathlib import Path; r=subprocess.run([sys.argv[1], '--official-login-check', sys.argv[2]], timeout=40); p=Path(sys.argv[2]); print(p.read_text(encoding='utf-8') if p.exists() else 'No WebView2 status'); sys.exit(r.returncode)" $exe $result
 
       - name: Generate independent normal MP4 controls
         if: always()

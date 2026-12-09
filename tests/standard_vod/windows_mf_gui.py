@@ -95,14 +95,16 @@ def main():
             desktop.click(hwnd, play_x, play_y)
             check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= sought + .3 and not paused))
             desktop.click(hwnd, stop_x, stop_y)
-            stopped = check.until(lambda: check.clock(lambda at, paused, seeking, ended: at < .1 and paused and not seeking))
+            stopped = check.until(lambda: next(iter(check.rows('mf-stopped')), None))
+            assert stopped == ['0'], stopped
             desktop.click(hwnd, play_x, play_y)
+            restarted = check.until(lambda: check.clock(lambda at, paused, seeking, ended: .05 <= at < 1 and not paused))
             end = check.until(lambda: check.clock(lambda at, paused, seeking, ended: ended), 12)
             frames = [row for row in check.rows('mf-frame') if len(row) == 4]
             assert len(frames) >= 60 and all(int(row[2]) == int(args.audio) for row in frames)
             print(json.dumps(dict(backend='media-foundation', source=args.fixture.name, colors=colors,
                                   frame_transfers=len(frames), paused_seconds=pause, sought_seconds=sought,
-                                  stopped_seconds=stopped, end_seconds=end,
+                                  stop_comment_ms=int(stopped[0]), restarted_seconds=restarted, end_seconds=end,
                                   audio_track=args.audio, warp=bool(int(frames[0][3])),
                                   comment_clock='matched Media Foundation position')), flush=True)
         except (AssertionError, OSError, TypeError):

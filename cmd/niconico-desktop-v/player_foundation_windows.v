@@ -9,6 +9,8 @@ import ui
 struct FoundationView {
 	start_path string
 mut:
+	selected_path string
+	stopped bool
 	session ?playback.Session
 	rgba []u8 = []u8{len: playback.preview_width * playback.preview_height * 4}
 	texture int
@@ -101,6 +103,8 @@ fn (mut view FoundationView) open_button(button &ui.Button) {
 fn (mut view FoundationView) open(path string) {
 	if path == '' { return }
 	view.clear()
+	view.selected_path = path
+	view.stopped = false
 	view.failure = ''
 	view.session = playback.open_foundation(path) or {
 		view.failure = err.msg()
@@ -122,6 +126,10 @@ fn (mut view FoundationView) close(_ &ui.Window) {
 }
 
 fn (mut view FoundationView) toggle(_ &ui.Button) {
+	if view.stopped {
+		view.open(view.selected_path)
+		return
+	}
 	if mut session := view.session {
 		state := session.status()
 		if !state.ready { return }
@@ -167,7 +175,11 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 			view.controls_logged = true
 		}
 	}
-	mut message := 'Media Foundation • ローカル MP4 を選択'
+	mut message := if view.stopped {
+		'Media Foundation • 停止 • 0.00 秒'
+	} else {
+		'Media Foundation • ローカル MP4 を選択'
+	}
 	if mut session := view.session {
 		mut state := session.status()
 		mut slider := window.get_or_panic[ui.Slider]('mf-seek')
@@ -188,7 +200,12 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 			// Keep driving the Media Engine frame tick while a paused seek
 			// is outstanding. The displayed image stays hidden until it lands.
 			if state.video && (state.ready || state.seeking) {
-				tick := session.frame(mut view.rgba) or { view.failure = err.msg(); playback.VideoTick{} }
+				tick := session.frame(mut view.rgba) or {
+					if !state.seeking {
+						view.failure = err.msg()
+					}
+					playback.VideoTick{}
+				}
 				if tick.available {
 					window.get_ui().gg.update_pixel_data(view.texture, view.rgba.data)
 					view.image = true
