@@ -161,8 +161,19 @@ pub fn decode_aac(track Track, sample Sample) !AudioFrame {
 // decode emits 1024 signed PCM samples per channel. Rejected access units leave the
 // decoder state intact so the caller can retry or reset at a discontinuity.
 pub fn (mut d AacDecoder) decode(sample Sample) !AudioFrame {
+	return d.decode_unit(sample, true)
+}
+
+fn (mut d AacDecoder) decode_unit(sample Sample, allow_pns bool) !AudioFrame {
 	check_sample(d.track, sample, .aac)!
 	mut unit := aac_access_unit(sample.data, d.config)!
+	if !allow_pns {
+		for channel in 0 .. d.config.channels {
+			if unit.spectra[channel].pns.gains.len != 0 {
+				return error('split VOD seek cannot restore AAC PNS state')
+			}
+		}
+	}
 	if tag := d.audio_tag {
 		if tag != unit.audio_tag {
 			return error('AAC audio element tag changed between access units')

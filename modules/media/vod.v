@@ -119,6 +119,12 @@ struct VodSampleInterval {
 // On failure the cursor stays at the same segment. The caller should keep a
 // separate decoder for each rendition and retain it across segment boundaries.
 pub fn (mut r SplitVodRendition) demux_next(data []u8) ![]Sample {
+	return r.demux_from(data, r.index == 0)
+}
+
+// A seek candidate validates its first fragment independently. Subsequent
+// fragments must continue from the validated end of that fragment.
+fn (mut r SplitVodRendition) demux_from(data []u8, start bool) ![]Sample {
 	if r.index >= r.playlist.segments.len {
 		return error('split VOD rendition is already complete')
 	}
@@ -127,7 +133,7 @@ pub fn (mut r SplitVodRendition) demux_next(data []u8) ![]Sample {
 	if track.codec == .avc && !samples[0].sync {
 		return error('split VOD video segment must start at a sync sample')
 	}
-	mut dts := if r.index == 0 { samples[0].dts } else { r.dts_end }
+	mut dts := if start { samples[0].dts } else { r.dts_end }
 	mut intervals := []VodSampleInterval{cap: samples.len}
 	for sample in samples {
 		if sample.dts != dts || sample.pts > max_timestamp - i64(sample.duration) {
@@ -144,14 +150,14 @@ pub fn (mut r SplitVodRendition) demux_next(data []u8) ![]Sample {
 	}
 	intervals.sort(a.start < b.start)
 	pts_from := intervals[0].start
-	mut pts := if r.index == 0 { pts_from } else { r.pts_end }
+	mut pts := if start { pts_from } else { r.pts_end }
 	for interval in intervals {
 		if interval.start != pts {
 			return error('split VOD has a gap or overlap in its presentation timeline')
 		}
 		pts = interval.end
 	}
-	if r.index == 0 {
+	if start {
 		r.pts_from = pts_from
 	}
 	r.dts_end = dts
