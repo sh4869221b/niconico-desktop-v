@@ -8,12 +8,12 @@ $if local_vod_ci ? {
 
 	// Read through the same worker and consume its bounded presentation and
 	// audio queues without needing an audio device or an interactive desktop.
-	fn check_local_vod(path string, pcm_path string) ! {
+	fn check_local_vod(path string, pcm_path string, x264_tail_compat bool) ! {
 		mut trace := os.create(pcm_path + '.trace')!
 		defer { trace.close() }
 		mut pcm := os.create(pcm_path)!
 		defer { pcm.close() }
-		mut playback := new_split_playback(0, 1, false, none, path)
+		mut playback := new_split_playback(0, 1, false, none, path, x264_tail_compat)
 		playback.queue.set_gain(75)
 		playback.queue.set_running(true)
 		job := spawn split_vod_worker(mut playback)

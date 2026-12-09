@@ -117,10 +117,16 @@ mut:
 // epoch. The stream is single-owner. A caller must stop and discard a stream
 // before replacing it, including any fragment requests or outputs it owns.
 pub fn new_split_vod_stream(video SplitVodRendition, audio SplitVodRendition) !SplitVodStream {
+	return new_split_vod_stream_with_avc_options(video, audio, AvcDecoderOptions{})
+}
+
+// new_split_vod_stream_with_avc_options opens the same bounded stream with an explicit AVC policy.
+pub fn new_split_vod_stream_with_avc_options(video SplitVodRendition, audio SplitVodRendition,
+	options AvcDecoderOptions) !SplitVodStream {
 	if video.index != 0 || audio.index != 0 {
 		return error('split VOD streaming needs two fresh renditions')
 	}
-	avc := new_avc_decoder(video.track()!)!
+	avc := new_avc_decoder_with_options(video.track()!, options)!
 	aac := new_aac_decoder(audio.track()!)!
 	if video.playlist.segments[0].discontinuity_sequence != audio.playlist.segments[0].discontinuity_sequence {
 		return error('split VOD renditions have different discontinuity sequences')

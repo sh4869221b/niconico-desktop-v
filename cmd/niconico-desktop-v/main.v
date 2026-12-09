@@ -11,6 +11,7 @@ const ink = gg.rgb(23, 38, 62)
 const muted = gg.rgb(76, 94, 121)
 const border = gg.rgb(206, 218, 234)
 const accent = gg.rgb(33, 82, 171)
+const local_x264_tail_flag = '--x264-tail-compat'
 
 @[heap]
 struct Desktop {
@@ -32,8 +33,13 @@ mut:
 
 fn main() {
 	$if local_vod_ci ? {
-		if os.args.len == 4 && os.args[1] == '--local-split-vod-check' {
-			check_local_vod(os.args[2], os.args[3]) or {
+		if os.args.len >= 2 && os.args[1] == '--local-split-vod-check' {
+			compat := os.args.len == 5 && os.args[4] == local_x264_tail_flag
+			if os.args.len != 4 && !compat {
+				eprintln('--local-split-vod-check MASTER PCM [${local_x264_tail_flag}]')
+				exit(1)
+			}
+			check_local_vod(os.args[2], os.args[3], compat) or {
 				os.write_file(os.args[3] + '.error', err.msg()) or {}
 				eprintln('local rejected: ${err.msg()}')
 				exit(1)
@@ -42,9 +48,15 @@ fn main() {
 		}
 	}
 	local_split := '--local-split-vod' in os.args
+	x264_tail_compat := os.args.len == 3 && os.args[1] == '--local-split-vod'
+		&& os.args[2] == local_x264_tail_flag
+	if local_x264_tail_flag in os.args && !x264_tail_compat {
+		eprintln('--local-split-vod [${local_x264_tail_flag}]')
+		exit(1)
+	}
 	if local_split {
-		if os.args.len != 2 {
-			eprintln('--local-split-vod')
+		if os.args.len != 2 && !x264_tail_compat {
+			eprintln('--local-split-vod [${local_x264_tail_flag}]')
 			exit(1)
 		}
 		if !localvod.supported() {
@@ -62,7 +74,7 @@ fn main() {
 		exit(1)
 	}
 	if local_split {
-		run_split_vod_player(font_path, 0, false, true)
+		run_split_vod_player(font_path, 0, false, true, x264_tail_compat)
 		return
 	}
 	if '--split-vod-player' in os.args {
@@ -76,7 +88,7 @@ fn main() {
 			eprintln('ループバックのポートを数字で指定してください。')
 			exit(1)
 		}
-		run_split_vod_player(font_path, port, seek_fixture, false)
+		run_split_vod_player(font_path, port, seek_fixture, false, false)
 		return
 	}
 	if '--loopback-player' in os.args {

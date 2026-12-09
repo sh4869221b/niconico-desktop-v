@@ -16,12 +16,13 @@ struct SplitVodPicture {
 
 @[heap]
 struct SplitVodPlayback {
-	port         int
-	epoch        &StreamEpoch
-	generation   u64
-	seek_fixture bool
-	point        ?SplitSeekFixturePoint
-	local_path   string
+	port             int
+	epoch            &StreamEpoch
+	generation       u64
+	seek_fixture     bool
+	point            ?SplitSeekFixturePoint
+	local_path       string
+	x264_tail_compat bool
 mut:
 	queue           &StreamAudioQueue
 	lock            &sync.Mutex
@@ -327,6 +328,10 @@ fn (mut p SplitVodPlayback) decode_input(input SplitVodInput, master_uri string)
 	audio := input.open_lane(mut p, selection.audio_uri, .aac)!
 	mut stream := if point := p.point {
 		media.new_split_vod_seek(video, audio, point.media_point(p.generation))!
+	} else if input.local != none && p.x264_tail_compat {
+		media.new_split_vod_stream_with_avc_options(video, audio, media.AvcDecoderOptions{
+			allow_x264_cabac_padding_bit: true
+		})!
 	} else {
 		media.new_split_vod_stream(video, audio)!
 	}

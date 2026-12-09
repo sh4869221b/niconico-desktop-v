@@ -13,8 +13,8 @@ from local_gui import BYTES, RATE, fixture
 FLAG = '--local-split-vod-check'
 
 
-def launch(exe, master, pcm):
-    return subprocess.run([exe, FLAG, master, pcm], capture_output=True, text=True,
+def launch(exe, master, pcm, *flags):
+    return subprocess.run([exe, FLAG, master, pcm, *flags], capture_output=True, text=True,
                           encoding='utf-8', errors='replace', timeout=55)
 
 
@@ -24,6 +24,11 @@ def verify(exe, root, fps, pictures, nested):
     pcm = root / 'actual.f32le'
     result = launch(exe, master, pcm)
     assert result.returncode == 0, (result.stdout, result.stderr)
+    check_playback(pcm, ref, expected, fps)
+    return master
+
+
+def check_playback(pcm, ref, expected, fps):
     trace = pcm.with_suffix('.f32le.trace').read_text(encoding='ascii').splitlines()
     played = []
     ends = []
@@ -46,7 +51,6 @@ def verify(exe, root, fps, pictures, nested):
     assert f'local complete {observed.nbytes // BYTES}' in trace
     print(f'local {fps} fps: {len(ref)} PTS/RGBA, {observed.nbytes // BYTES} stereo PCM frames, '
           f'max delta {max_lsb:g} LSB', flush=True)
-    return master
 
 
 def reject(exe, root, master, label):
