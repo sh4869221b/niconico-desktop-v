@@ -6,26 +6,25 @@ import math
 import os
 import rand
 
-const master_fixture = '#EXTM3U
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Mono",DEFAULT=YES,URI="audio.m3u8"
-#EXT-X-STREAM-INF:BANDWIDTH=123456,CODECS="avc1.42000a,mp4a.40.2",AUDIO="audio"
-video.m3u8
-'
+// Make the fixture bytes independent of the source checkout's line endings.
+const master_fixture = '#EXTM3U\n' +
+	'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Mono",DEFAULT=YES,URI="audio.m3u8"\n' +
+	'#EXT-X-STREAM-INF:BANDWIDTH=123456,CODECS="avc1.42000a,mp4a.40.2",AUDIO="audio"\n' +
+	'video.m3u8\n'
 
-const media_fixture = '#EXTM3U
-#EXT-X-VERSION:7
-#EXT-X-TARGETDURATION:1
-#EXT-X-MEDIA-SEQUENCE:42
-#EXT-X-DISCONTINUITY-SEQUENCE:11
-#EXT-X-MAP:URI="init.mp4"
-#EXTINF:0.021333,
-first.m4s
-#EXT-X-DISCONTINUITY
-#EXT-X-MAP:URI="new-init.mp4"
-#EXTINF:0.021333,
-second.m4s
-#EXT-X-ENDLIST
-'
+const media_fixture = '#EXTM3U\n' +
+	'#EXT-X-VERSION:7\n' +
+	'#EXT-X-TARGETDURATION:1\n' +
+	'#EXT-X-MEDIA-SEQUENCE:42\n' +
+	'#EXT-X-DISCONTINUITY-SEQUENCE:11\n' +
+	'#EXT-X-MAP:URI="init.mp4"\n' +
+	'#EXTINF:0.021333,\n' +
+	'first.m4s\n' +
+	'#EXT-X-DISCONTINUITY\n' +
+	'#EXT-X-MAP:URI="new-init.mp4"\n' +
+	'#EXTINF:0.021333,\n' +
+	'second.m4s\n' +
+	'#EXT-X-ENDLIST\n'
 
 fn word(value u32) []u8 {
 	mut result := []u8{len: 4}
