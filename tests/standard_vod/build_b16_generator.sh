@@ -37,7 +37,7 @@ printf 'Fixture encoder x264 %s\n' "$x264_revision"
     export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
     ./configure --prefix="$prefix" --cc="${CC:-gcc}" --pkg-config-flags=--static \
         --disable-autodetect --disable-everything --disable-doc --disable-debug \
-        --disable-x86asm --disable-network --disable-ffplay \
+        --disable-network --disable-ffplay \
         --enable-gpl --enable-libx264 \
         --enable-ffmpeg --enable-ffprobe --enable-indev=lavfi \
         --enable-protocol=file,pipe --enable-demuxer=mov \
