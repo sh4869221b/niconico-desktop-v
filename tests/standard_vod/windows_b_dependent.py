@@ -96,7 +96,7 @@ def references(root, *, require_original):
     print(json.dumps(dict(original_mp4_match=original_sha256 == ORIGINAL_SHA256,
                           source_display_pts=source_pts, hls_display_pts_48khz=[at for at, _ in ref])),
           flush=True)
-    return ref, pcm.tobytes()
+    return ref, pcm.tobytes(), fingerprints
 
 
 def check_base_prefix(pcm, ref, expected, exit_code, label):
@@ -149,7 +149,7 @@ def main():
         for playlist in (fixture / 'hls').rglob('*.m3u8'):
             playlist.write_bytes(playlist.read_text(encoding='ascii').encode('ascii'))
         label = 'regenerated-b16'
-    ref, pcm = references(fixture, require_original=not args.regenerate)
+    ref, pcm, _ = references(fixture, require_original=not args.regenerate)
     master = (fixture / 'hls/master.m3u8').resolve()
     base_pcm = (args.output / 'base.f32le').resolve()
     base = launch(args.base.resolve(), master, base_pcm)

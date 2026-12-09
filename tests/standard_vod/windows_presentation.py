@@ -113,6 +113,18 @@ class Screen:
         self.counts['valid_marker'] += 1
         return sum(1 << bit for bit, value in enumerate(bits) if value)
 
+    def video_colors(self, hwnd):
+        user, gdi = self.desktop.user, self.desktop.gdi
+        rect = w.RECT()
+        at = w.POINT(0, 0)
+        if (not self.dc or user.GetForegroundWindow() != hwnd
+                or not user.GetClientRect(hwnd, c.byref(rect))
+                or not user.ClientToScreen(hwnd, c.byref(at))):
+            return set()
+        colors = {gdi.GetPixel(self.dc, at.x + rect.right * x // 16, at.y + rect.bottom * y // 16)
+                  for y in range(7, 11) for x in range(5, 12)}
+        return colors - {0xFFFFFFFF}
+
     def client_palette(self, hwnd):
         # Read a few fixed pixels within the synthetic foreground player's client
         # area. Report counts, with no captured image or desktop artifact.
@@ -177,44 +189,56 @@ def wait(process, trace, condition, timeout):
     return None
 
 
-def summarize(trace, observed, fps, pause, resume):
+def summarize(trace, observed, fps, pause, resume, *, picture_count=None,
+              selected_ids=()):
     frames = [list(map(int, row)) for row in trace.events['commit']]
     duration = RATE // fps
-    expected = set(range(1, PLAY_SECONDS * fps + 1))
+    picture_count = PLAY_SECONDS * fps if picture_count is None else picture_count
+    expected = set(range(1, picture_count + 1))
+    pcm_frames = picture_count * duration
     committed = [number for number, *_ in frames]
     assert committed and committed == sorted(set(committed)) and set(committed) <= expected
     base = frames[0][1] - (frames[0][0] - 1) * duration
     assert all(at == base + (number - 1) * duration and end == at + duration
                and at <= read < end for number, at, end, read, _ in frames)
-    assert trace.last('stage')[:2] == [str(PLAY_SECONDS * RATE)] * 2
+    assert trace.last('stage')[:2] == [str(pcm_frames)] * 2
     clocks = [list(map(int, row)) for row in trace.events['clock']]
     assert all(0 <= written - read <= 230400 and 0 <= pictures <= 12 for read, written, pictures, _ in clocks)
-    paused = [read for read, _, _, ns in clocks if pause[2] + 50_000_000 <= ns < resume[2]]
-    assert len(paused) >= 3 and max(paused) - min(paused) <= 1024, paused
-    assert resume[0] == 1 and pause[0] == 0
+    lateness = [(read - at) / 48 for _, at, _, read, _ in frames]
     output = {
-        'result': 'complete', 'fps': fps, 'media_seconds': PLAY_SECONDS,
-        'pcm_consumed_frames': PLAY_SECONDS * RATE,
+        'result': 'complete', 'fps': fps, 'media_seconds': picture_count / fps,
+        'pcm_consumed_frames': pcm_frames,
         'canvas_committed_pictures': len(committed), 'missed_canvas_pictures': len(expected) - len(committed),
-        'canvas_late_p95_ms': statistics.quantiles([(read - at) / 48 for _, at, _, read, _ in frames], n=100)[94],
-        'canvas_late_max_ms': max((read - at) / 48 for _, at, _, read, _ in frames),
-        'paused_clock_span_frames': max(paused) - min(paused),
-        'pause_wall_seconds': (resume[2] - pause[2]) / 1e9,
+        'canvas_late_p95_ms': statistics.quantiles(lateness, n=100)[94] if len(lateness) > 1 else lateness[0],
+        'canvas_late_max_ms': max(lateness),
         'max_sampled_ready_pictures': max(row[2] for row in clocks),
         'max_sampled_pcm_frames': max(row[1] - row[0] for row in clocks),
     }
+    paused_ns = 0
+    if pause is not None:
+        paused = [read for read, _, _, ns in clocks if pause[2] + 50_000_000 <= ns < resume[2]]
+        assert len(paused) >= 3 and max(paused) - min(paused) <= 1024, paused
+        assert resume[0] == 1 and pause[0] == 0
+        paused_ns = resume[2] - pause[2]
+        output['paused_clock_span_frames'] = max(paused) - min(paused)
+        output['pause_wall_seconds'] = paused_ns / 1e9
     first_motion = next(ns for read, _, _, ns in clocks if read > 0)
-    output['active_wall_seconds'] = (int(trace.last('stage')[2]) - first_motion - (resume[2] - pause[2])) / 1e9
+    output['active_wall_seconds'] = (int(trace.last('stage')[2]) - first_motion - paused_ns) / 1e9
     confirmed = [(number, (observed[number] - ns) / 1e6) for number, _, _, _, ns in frames
                  if number in observed and observed[number] >= ns]
     output['desktop_observed_pictures_lower_bound'] = len(confirmed)
+    if selected_ids:
+        output.update(selected_pictures=len(selected_ids),
+                      selected_canvas_pictures=len(set(committed).intersection(selected_ids)),
+                      selected_desktop_lower_bound=sum(number in selected_ids for number, _ in confirmed))
     if len(confirmed) > 1:
         output['canvas_to_desktop_sample_p95_ms'] = statistics.quantiles(
             [delay for _, delay in confirmed], n=100)[94]
     return output
 
 
-def play(desktop, app, font, master, folder, fps, software, *, capture_paused_palette=True):
+def play(desktop, app, font, master, folder, fps, software, *, capture_paused_palette=True,
+         picture_count=None, exercise_pause=True, selected_ids=()):
     folder.mkdir()
     trace = Trace(folder / 'frames.tsv')
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_LOCAL_VOD_UI_TRACE=str(trace.path),
@@ -244,12 +268,17 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
         observed = {}
         pause = resume = None
         paused_palette = None
+        selected_video_sample = None
         deadline = time.monotonic() + 65
         input_deadline = time.monotonic() + 6
         while process.poll() is None and time.monotonic() < deadline:
             number = screen.sample(hwnd)
             if number:
                 observed.setdefault(number, time.perf_counter_ns())
+                if selected_video_sample is None and number in selected_ids:
+                    colors = screen.video_colors(hwnd)
+                    if len(colors) >= 4 and screen.sample(hwnd) == number:
+                        selected_video_sample = {'picture_id': number, 'distinct_video_colors': len(colors)}
             trace.poll()
             now = time.monotonic()
             opened = bool(trace.last('opened'))
@@ -263,7 +292,7 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
             reads = trace.last('clock')
             if audio_ready_at is not None and now - audio_ready_at >= 6 and int(reads[0]) == 0:
                 return dict(result, result='audio-clock-stalled')
-            if not pause and reads and int(reads[0]) >= 8 * RATE:
+            if exercise_pause and not pause and reads and int(reads[0]) >= 8 * RATE:
                 desktop.click(hwnd, pause_x, pause_y)
                 ack = wait(process, trace, lambda: trace.last('control'), 3)
                 assert ack and ack[0] == '0', ack
@@ -278,9 +307,12 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
                 resume = list(map(int, ack))
             stage = trace.last('stage')
             if stage and stage[-1] == '再生完了':
-                assert pause and resume
-                return dict(result, **summarize(trace, observed, fps, pause, resume),
-                            desktop_marker_samples=screen.counts, marker_ids_sampled=len(observed),
+                assert not exercise_pause or (pause and resume)
+                summary = summarize(trace, observed, fps, pause, resume, picture_count=picture_count,
+                                    selected_ids=selected_ids)
+                if selected_ids:
+                    summary['selected_video_sample'] = selected_video_sample
+                return dict(result, **summary, desktop_marker_samples=screen.counts, marker_ids_sampled=len(observed),
                             first_bad_strip=screen.first_bad_strip, paused_client_palette=paused_palette)
             if stage and stage[-1].startswith('取得・復号エラー'):
                 raise AssertionError(stage)
