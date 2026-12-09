@@ -17,14 +17,17 @@ mut:
 	label string
 	seek_to ?f64
 	comments PlayerView
-	trace bool
+	trace ?os.File
 	controls_logged bool
 }
 
 fn run_foundation_player(font string, path string) {
 	mut view := &FoundationView{ start_path: path }
 	$if mf_ui_probe ? {
-		view.trace = os.getenv('NICO_MF_TEST_TRACE') == '1'
+		trace_path := os.getenv('NICO_MF_TEST_TRACE')
+		if trace_path != '' {
+			view.trace = os.create(trace_path) or { panic(err) }
+		}
 	}
 	mut window := ui.window(
 		title: 'Niconico Desktop V • Media Foundation'
@@ -39,6 +42,9 @@ fn run_foundation_player(font string, path string) {
 	window.get_ui().gg.ui_mode = false
 	ui.run(window)
 	view.close(window)
+	if mut trace := view.trace {
+		trace.close()
+	}
 }
 
 fn (mut view FoundationView) layout() &ui.Stack {
@@ -69,25 +75,19 @@ fn (mut view FoundationView) layout() &ui.Stack {
 }
 
 fn (mut view FoundationView) init(window &ui.Window) {
-	if view.trace {
-		println('mf-init')
-		flush_stdout()
-	}
+	view.log('mf-init')
 	mut gfx := window.get_ui().gg
 	view.texture = gfx.new_streaming_image(playback.preview_width, playback.preview_height, 4,
 		min_filter: .nearest
 		mag_filter: .nearest
 	)
-	if view.trace {
-		view.comments.load_comments(window, PlayerSelection{ id: 'demo-001', fixture: true })
+	if view.trace != none {
+		view.comments.load_comments(window, PlayerSelection{ id: 'demo-005', fixture: true })
 	}
 	if view.start_path != '' {
 		view.open(view.start_path)
 	}
-	if view.trace {
-		println('mf-init-done ${view.failure}')
-		flush_stdout()
-	}
+	view.log('mf-init-done ${view.failure}')
 }
 
 fn (mut view FoundationView) open_text(mut box ui.TextBox) {
@@ -155,14 +155,15 @@ fn (mut view FoundationView) ruler(slider &ui.Slider) {
 }
 
 fn (mut view FoundationView) draw(window &ui.Window) {
-	if view.trace && !view.controls_logged {
+	if view.trace != none && !view.controls_logged {
 		play := window.get_or_panic[ui.Button]('mf-play')
 		stop := window.get_or_panic[ui.Button]('mf-stop')
 		ruler := window.get_or_panic[ui.Slider]('mf-seek')
 		canvas := window.get_or_panic[ui.Canvas]('mf-video')
-		if play.width > 0 && ruler.width > 0 && canvas.width > 0 {
-			println('mf-controls ${play.x + play.width / 2} ${play.y + play.height / 2} ${stop.x + stop.width / 2} ${stop.y + stop.height / 2} ${ruler.x} ${ruler.y + ruler.height / 2} ${ruler.width} ${canvas.x + canvas.width / 2} ${canvas.y + canvas.height / 2}')
-			flush_stdout()
+		path := window.get_or_panic[ui.TextBox]('mf-path')
+		open_btn := window.get_or_panic[ui.Button]('mf-open')
+		if path.width > 0 && play.width > 0 && ruler.width > 0 && canvas.width > 0 {
+			view.log('mf-controls ${path.x + path.width / 2} ${path.y + path.height / 2} ${open_btn.x + open_btn.width / 2} ${open_btn.y + open_btn.height / 2} ${play.x + play.width / 2} ${play.y + play.height / 2} ${stop.x + stop.width / 2} ${stop.y + stop.height / 2} ${ruler.x} ${ruler.y + ruler.height / 2} ${ruler.width} ${canvas.x + canvas.width / 2} ${canvas.y + canvas.height / 2} ${window.get_ui().gg.scale}')
 			view.controls_logged = true
 		}
 	}
@@ -189,9 +190,8 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 				if tick.available {
 					window.get_ui().gg.update_pixel_data(view.texture, view.rgba.data)
 					view.image = true
-					if view.trace {
-						println('mf-frame ${tick.pts} ${state.position:.6f} ${int(state.audio)} ${int(state.warp)}')
-						flush_stdout()
+					if view.trace != none {
+						view.log('mf-frame ${tick.pts} ${state.position:.6f} ${int(state.audio)} ${int(state.warp)}')
 					}
 				}
 			}
@@ -212,9 +212,8 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 			phase := if state.ended { '再生完了' } else if state.seeking { 'シーク中' } else if !state.ready { '読み込み中' } else if state.paused { '一時停止' } else { '再生中' }
 			audio := if state.audio { '音声トラックあり' } else { '音声トラックなし' }
 			message = 'Media Foundation • ${phase} • ${state.position:.2f} / ${state.duration:.2f} 秒 • ${audio}'
-			if view.trace && view.label != message {
-				println('mf-clock ${state.position:.6f} ${state.duration:.6f} ${int(state.ready)} ${int(state.paused)} ${int(state.seeking)} ${int(state.ended)} ${view.comments.comments.position_ms}')
-				flush_stdout()
+			if view.trace != none && view.label != message {
+				view.log('mf-clock ${state.position:.6f} ${state.duration:.6f} ${int(state.ready)} ${int(state.paused)} ${int(state.seeking)} ${int(state.ended)} ${view.comments.comments.position_ms}')
 			}
 		}
 	}
@@ -223,9 +222,13 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 		view.label = message
 		mut label := window.get_or_panic[ui.Label]('mf-status')
 		label.set_text(message)
-		if view.trace {
-			println('mf-state ${message}')
-			flush_stdout()
-		}
+		view.log('mf-state ${message}')
+	}
+}
+
+fn (mut view FoundationView) log(line string) {
+	if mut trace := view.trace {
+		trace.writeln(line) or { panic(err) }
+		trace.flush()
 	}
 }

@@ -64,18 +64,25 @@ def main():
     parser.add_argument('--audio', action='store_true')
     args = parser.parse_args()
     desktop = Desktop()
-    log = args.fixture.with_suffix('.log')
-    env = dict(os.environ, NICONICO_UI_FONT=str(args.font), NICO_MF_TEST_TRACE='1')
-    with log.open('wb') as output:
-        proc = subprocess.Popen([args.app, '--local-video', args.fixture], env=env, stdout=output,
+    log = args.fixture.with_suffix('.trace')
+    log.unlink(missing_ok=True)
+    env = dict(os.environ, NICONICO_UI_FONT=str(args.font), NICO_MF_TEST_TRACE=str(log))
+    with args.fixture.with_suffix('.log').open('wb') as output:
+        proc = subprocess.Popen([args.app, '--local-video'], env=env, stdout=output,
                                 stderr=subprocess.STDOUT)
         check = Probe(log, proc)
         hwnd = None
         try:
             hwnd = check.until(lambda: desktop.window(proc))
             desktop.user.SetForegroundWindow(hwnd)
-            play_x, play_y, stop_x, stop_y, rx, ry, rw, vx, vy = map(
-                int, check.until(lambda: next(iter(check.rows('mf-controls')), None)))
+            controls = check.until(lambda: next(iter(check.rows('mf-controls')), None))
+            assert float(controls[-1]) == 1, controls
+            path_x, path_y, open_x, open_y, play_x, play_y, stop_x, stop_y, rx, ry, rw, vx, vy = map(
+                int, controls[:-1])
+            desktop.click(hwnd, path_x, path_y)
+            for ch in str(args.fixture):
+                desktop.post(hwnd, 0x0102, ord(ch), 1)
+            desktop.click(hwnd, open_x, open_y)
             check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= .7 and not paused))
             assert check.rows('mf-frame'), check.rows('mf-state')[-4:]
             colors = check.until(lambda: n if (n := region_colors(desktop, hwnd, vx, vy)) >= 5 else None, 2)
@@ -99,7 +106,8 @@ def main():
                                   audio_track=args.audio, warp=bool(int(frames[0][3])),
                                   comment_clock='matched Media Foundation position')), flush=True)
         except (AssertionError, OSError, TypeError):
-            print(log.read_text(encoding='utf-8', errors='replace')[-4800:], flush=True)
+            if log.exists():
+                print(log.read_text(encoding='utf-8', errors='replace')[-4800:], flush=True)
             raise
         finally:
             if hwnd and proc.poll() is None:

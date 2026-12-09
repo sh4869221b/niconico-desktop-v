@@ -199,7 +199,11 @@ static HRESULT nico_mf_frame(NicoMf *p, BYTE *rgba, int width, int height, LONGL
         desc.BindFlags = D3D11_BIND_RENDER_TARGET;
         if (FAILED(hr = ID3D11Device_CreateTexture2D(p->device, &desc, NULL, &p->target))) return hr;
         desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        if (FAILED(hr = ID3D11Device_CreateTexture2D(p->device, &desc, NULL, &p->staging))) return hr;
+        if (FAILED(hr = ID3D11Device_CreateTexture2D(p->device, &desc, NULL, &p->staging))) {
+            ID3D11Texture2D_Release(p->target);
+            p->target = NULL;
+            return hr;
+        }
     }
     RECT rect = {0, 0, width, height};
     MFARGB border = {0, 0, 0, 255};
