@@ -83,8 +83,21 @@ fn avc_scale4(coefficient int, qp int, index int) !int {
 fn avc_inverse_residual(coeffs [16]int, dc int, qp int) ![16]int {
 	mut scaled := [16]int{}
 	scaled[0] = dc
+	mut has_ac := false
 	for i in 1 .. 16 {
-		scaled[i] = avc_scale4(coeffs[i], qp, i)!
+		if coeffs[i] != 0 {
+			scaled[i] = avc_scale4(coeffs[i], qp, i)!
+			has_ac = true
+		}
+	}
+	if !has_ac {
+		// With only DC, both integer passes exactly propagate dc to all 16
+		// outputs. Keep the intermediate and pre-rounding range checks.
+		avc_checked_transform(i64(dc))!
+		if dc > 32735 {
+			return error('AVC residual exceeds 8-bit profile range')
+		}
+		return [16]int{init: (dc + 32) >> 6}
 	}
 	mut rows := [16]int{}
 	mut output := [16]int{}
