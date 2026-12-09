@@ -63,7 +63,6 @@ static HRESULT STDMETHODCALLTYPE login_navigation_invoke(ICoreWebView2Navigation
     LPWSTR uri = NULL;
     HRESULT hr = ICoreWebView2NavigationStartingEventArgs_get_Uri(args, &uri);
     BOOL allowed = SUCCEEDED(hr) && login_allowed(uri);
-    if (login_offline && uri && wcscmp(uri, L"about:blank") == 0) allowed = TRUE;
     CoTaskMemFree(uri);
     return ICoreWebView2NavigationStartingEventArgs_put_Cancel(args, !allowed);
 }
@@ -105,13 +104,16 @@ LOGIN_HANDLER(ICoreWebView2LaunchingExternalUriSchemeEventHandler, login_externa
 
 static HRESULT STDMETHODCALLTYPE login_loaded_invoke(ICoreWebView2NavigationCompletedEventHandler *self,
     ICoreWebView2 *web, ICoreWebView2NavigationCompletedEventArgs *args) {
-    (void)self; (void)web;
-    if (login_offline) {
-        BOOL success = FALSE;
-        HRESULT hr = ICoreWebView2NavigationCompletedEventArgs_get_IsSuccess(args, &success);
-        if (SUCCEEDED(hr) && success) PostMessageW(login_window, WM_CLOSE, 0, 0);
-        else login_fail(8, FAILED(hr) ? hr : E_FAIL);
-    }
+    (void)self;
+    BOOL success = FALSE;
+    LPWSTR title = NULL;
+    HRESULT hr = ICoreWebView2NavigationCompletedEventArgs_get_IsSuccess(args, &success);
+    if (SUCCEEDED(hr) && success) hr = ICoreWebView2_get_DocumentTitle(web, &title);
+    if (SUCCEEDED(hr) && success && title && wcscmp(title, L"Local check") == 0)
+        PostMessageW(login_window, WM_CLOSE, 0, 0);
+    else
+        login_fail(8, FAILED(hr) ? hr : E_FAIL);
+    CoTaskMemFree(title);
     return S_OK;
 }
 LOGIN_HANDLER(ICoreWebView2NavigationCompletedEventHandler, login_loaded,
@@ -133,7 +135,10 @@ static HRESULT login_configure(ICoreWebView2 *web) {
     if (SUCCEEDED(hr)) hr = ICoreWebView2Settings4_put_IsGeneralAutofillEnabled(private_settings, FALSE);
     if (private_settings) ICoreWebView2Settings4_Release(private_settings);
     if (settings) ICoreWebView2Settings_Release(settings);
-    if (SUCCEEDED(hr)) hr = ICoreWebView2_add_NavigationStarting(web, &login_navigation, &token);
+    // The offline entry only loads a fixed HTML string. Normal sign-in
+    // subscribes before it navigates and allows only the official origins.
+    if (SUCCEEDED(hr) && !login_offline)
+        hr = ICoreWebView2_add_NavigationStarting(web, &login_navigation, &token);
     if (SUCCEEDED(hr)) hr = ICoreWebView2_add_NewWindowRequested(web, &login_popup, &token);
     if (SUCCEEDED(hr)) hr = ICoreWebView2_add_PermissionRequested(web, &login_permission, &token);
     if (SUCCEEDED(hr)) hr = ICoreWebView2_QueryInterface(web, &login_web4_id, (void **)&downloads);

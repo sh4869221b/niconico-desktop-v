@@ -133,10 +133,9 @@ fn (mut view FoundationView) toggle(_ &ui.Button) {
 	if mut session := view.session {
 		state := session.status()
 		if !state.ready { return }
-		if state.paused || state.ended {
-			if state.ended {
-				session.seek(0) or { view.failure = err.msg(); return }
-			}
+		if state.ended {
+			view.open(view.selected_path)
+		} else if state.paused {
 			session.play() or { view.failure = err.msg() }
 		} else {
 			session.pause() or { view.failure = err.msg() }
@@ -144,13 +143,18 @@ fn (mut view FoundationView) toggle(_ &ui.Button) {
 	}
 }
 
-fn (mut view FoundationView) stop(_ &ui.Button) {
-	if mut session := view.session {
-		if !session.status().ready { return }
-		session.pause() or { view.failure = err.msg(); return }
-		session.seek(0) or { view.failure = err.msg() }
-		view.image = false
+fn (mut view FoundationView) stop(button &ui.Button) {
+	if view.session == none {
+		return
 	}
+	view.clear()
+	view.failure = ''
+	view.stopped = true
+	window := button.ui.window
+	mut slider := window.get_or_panic[ui.Slider]('mf-seek')
+	slider.val = 0
+	view.comments.tick_comments(window, 0)
+	view.log('mf-stopped ${view.comments.comments.position_ms}')
 }
 
 fn (mut view FoundationView) ruler(slider &ui.Slider) {
