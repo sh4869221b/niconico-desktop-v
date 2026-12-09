@@ -1,0 +1,23 @@
+diff --git a/extra_draw.v b/extra_draw.v
+index b9532ae..a519ead 100644
+--- a/extra_draw.v
++++ b/extra_draw.v
+@@ -316,3 +316,3 @@ pub fn create_texture(w int, h int, buf &u8) C.sg_image {
+ 		ptr:  buf
+-		size: usize(sz)
++		size: u64(sz)
+ 	}
+@@ -349,3 +349,3 @@ pub fn update_text_texture(sg_img C.sg_image, w int, h int, buf &u8) {
+ 		ptr:  buf
+-		size: usize(sz)
++		size: u64(sz)
+ 	}
+diff --git a/ui.v b/ui.v
+index 54c441d..72fcc98 100644
+--- a/ui.v
++++ b/ui.v
+@@ -209,3 +209,3 @@ pub fn run(window &Window) {
+ 		if mut gui.dd is DrawDeviceContext {
+-			gui.dd.run()
++			gui.gg.run()
+ 		}

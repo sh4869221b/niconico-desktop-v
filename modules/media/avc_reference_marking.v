@@ -2,7 +2,15 @@ module media
 
 struct AvcReferenceMarking {
 	adaptive     bool
-	remove_slots [2]int = [2]int{init: -1}
+	remove_slots [2]int = [-1, -1]!
+}
+
+// Construct the nested default through a value so V 0.5.3 does not emit
+// a C array expression as a compound initializer for a picture result.
+fn default_avc_reference_marking() AvcReferenceMarking {
+	return AvcReferenceMarking{
+		remove_slots: [-1, -1]!
+	}
 }
 
 // 8.2.4.1: this decoder retains only complete short-term reference frames.

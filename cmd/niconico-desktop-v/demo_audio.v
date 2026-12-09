@@ -61,7 +61,17 @@ fn (mut sink DemoAudio) stop() {
 }
 
 $if demo_audio ? {
-	fn demo_audio_callback(buffer &f32, frames int, channels int, user_data voidptr) {
+	$if legacy_sokol_audio_abi ? {
+		fn demo_audio_callback(buffer &f32, frames int, channels int, user_data voidptr) {
+			fill_demo_audio(buffer, frames, channels, user_data)
+		}
+	} $else {
+		fn demo_audio_callback(buffer &f32, frames i32, channels i32, user_data voidptr) {
+			fill_demo_audio(buffer, int(frames), int(channels), user_data)
+		}
+	}
+
+	fn fill_demo_audio(buffer &f32, frames int, channels int, user_data voidptr) {
 		mut stream := unsafe { &DemoPcmStream(user_data) }
 		if stream.fill(buffer, frames, channels) {
 			stream.acknowledge_eof(time.sys_mono_now())

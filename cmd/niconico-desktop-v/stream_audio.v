@@ -172,7 +172,17 @@ fn (mut sink StreamAudio) stop() {
 }
 
 $if demo_audio ? {
-	fn stream_audio_callback(buffer &f32, frames int, channels int, user_data voidptr) {
+	$if legacy_sokol_audio_abi ? {
+		fn stream_audio_callback(buffer &f32, frames int, channels int, user_data voidptr) {
+			fill_stream_audio(buffer, frames, channels, user_data)
+		}
+	} $else {
+		fn stream_audio_callback(buffer &f32, frames i32, channels i32, user_data voidptr) {
+			fill_stream_audio(buffer, int(frames), int(channels), user_data)
+		}
+	}
+
+	fn fill_stream_audio(buffer &f32, frames int, channels int, user_data voidptr) {
 		queue := unsafe { &StreamAudioQueue(user_data) }
 		queue.fill(buffer, frames, channels)
 	}

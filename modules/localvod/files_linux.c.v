@@ -30,7 +30,7 @@ fn open_path(fd int, path string, flags int, resolution u64) !int {
 		resolve: resolution
 	}
 	result := unsafe {
-		C.syscall(C.SYS_openat2, voidptr(isize(fd)), voidptr(path.str), &how,
+		C.syscall(C.SYS_openat2, voidptr(i64(fd)), voidptr(path.str), &how,
 			voidptr(sizeof(C.open_how)))
 	}
 	if result < 0 {
@@ -111,7 +111,7 @@ fn (src Source) read_linux(path string, limit int) ![]u8 {
 	mut data := []u8{len: int(st.st_size)}
 	mut offset := 0
 	for offset < data.len {
-		n := C.read(fd, unsafe { &u8(data.data) + offset }, usize(data.len - offset))
+		n := C.read(fd, unsafe { &u8(data.data) + offset }, u64(data.len - offset))
 		if n <= 0 {
 			return error('ローカル素材を最後まで読み込めません。')
 		}

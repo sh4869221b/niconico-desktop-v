@@ -1,11 +1,11 @@
 module main
 
 import gg
-import json
 import media
 import os
 import time
 import ui
+import x.json2
 
 struct PlayerController {
 mut:
@@ -40,7 +40,7 @@ fn (mut controller PlayerController) open(id string, title string, fixture bool,
 			return error('プレイヤーを起動できません。')
 		}
 	}
-	controller.child.stdin_write(json.encode(PlayerSelection{
+	controller.child.stdin_write(json2.encode(PlayerSelection{
 		id:           id
 		title:        title.limit(256)
 		fixture:      fixture
@@ -117,7 +117,7 @@ fn read_selections(updates chan PlayerSelection) {
 			end := pending.index('\n') or { break }
 			line := pending[..end]
 			pending = pending[end + 1..]
-			item := json.decode(PlayerSelection, line) or { continue }
+			item := json2.decode[PlayerSelection](line) or { continue }
 			if item.id != '' { updates <- item }
 		}
 	}
