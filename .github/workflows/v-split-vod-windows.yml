@@ -11,6 +11,7 @@ on:
       - feat/v-resume-guest-readiness-20261209
       - feat/v-resume-local-playback-20261209
       - feat/v-resume-windows-local-playback-20261209
+      - feat/v-resume-windows-ui-presentation-20261209
 
 permissions:
   contents: read
@@ -71,7 +72,7 @@ jobs:
           }
 
       - name: Pin official UI and build and test the x64 diagnostic player
-        if: github.ref_name == 'feat/v-resume-split-vod-gui-20261209' || github.ref_name == 'feat/v-resume-split-vod-endurance-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-seek-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-boundary-20261209' || github.ref_name == 'feat/v-resume-guest-readiness-20261209' || github.ref_name == 'feat/v-resume-local-playback-20261209' || github.ref_name == 'feat/v-resume-windows-local-playback-20261209'
+        if: github.ref_name == 'feat/v-resume-split-vod-gui-20261209' || github.ref_name == 'feat/v-resume-split-vod-endurance-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-seek-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-boundary-20261209' || github.ref_name == 'feat/v-resume-guest-readiness-20261209' || github.ref_name == 'feat/v-resume-local-playback-20261209' || github.ref_name == 'feat/v-resume-windows-local-playback-20261209' || github.ref_name == 'feat/v-resume-windows-ui-presentation-20261209'
         env:
           UI_REVISION: 2f6fd14e67cf3da8cae1dff162493b762ffc8289
         run: |
@@ -90,10 +91,12 @@ jobs:
             v -arch amd64 -cc gcc -d demo_audio -path $moduleSearchPath "cmd/niconico-desktop-v/$test"
           }
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
-          if ($env:GITHUB_REF_NAME -eq 'feat/v-resume-windows-local-playback-20261209') {
+          if ($env:GITHUB_REF_NAME -in @('feat/v-resume-windows-local-playback-20261209', 'feat/v-resume-windows-ui-presentation-20261209')) {
             $env:NICO_LOCAL_VOD_WINDOWS_TEST = $env:RUNNER_TEMP
             v -arch amd64 -cc gcc test modules/localvod/paths_test.v modules/localvod/windows_paths_test.v modules/localvod/files_windows_test.v modules/media/local_hls_test.v
-            v -prod -arch amd64 -cc gcc -cflags '-fno-lto' -d demo_audio -d local_vod_ci -path $moduleSearchPath -o $exe cmd/niconico-desktop-v
+            $probeFlags = @()
+            if ($env:GITHUB_REF_NAME -eq 'feat/v-resume-windows-ui-presentation-20261209') { $probeFlags = @('-d', 'local_vod_ui_probe') }
+            v -prod -arch amd64 -cc gcc -cflags '-fno-lto' -d demo_audio -d local_vod_ci @probeFlags -path $moduleSearchPath -o $exe cmd/niconico-desktop-v
           } else {
             v -arch amd64 -cc gcc -d demo_audio -d stream_trace -path $moduleSearchPath -o $exe cmd/niconico-desktop-v
           }
@@ -121,7 +124,7 @@ jobs:
           }
 
       - name: Compare native local playback and reject unsafe paths on NTFS
-        if: github.ref_name == 'feat/v-resume-windows-local-playback-20261209'
+        if: github.ref_name == 'feat/v-resume-windows-local-playback-20261209' || github.ref_name == 'feat/v-resume-windows-ui-presentation-20261209'
         env:
           FFMPEG_SHA256: 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
         run: |
@@ -134,6 +137,7 @@ jobs:
           7z x $archive "-o$env:RUNNER_TEMP" -y
           $env:PATH = "$(Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-essentials_build/bin');$env:PATH"
           python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-essentials_build/bin')
           python -B tests/standard_vod/local_headless.py (Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe') (Join-Path $env:RUNNER_TEMP 'local-vod-evidence')
 
 
@@ -175,3 +179,20 @@ jobs:
             if (!$process.HasExited) { $process.Kill() }
             $process.Dispose()
           }
+
+      - name: Exercise real-time local split HLS in the Windows window
+        if: github.ref_name == 'feat/v-resume-windows-ui-presentation-20261209'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Write-Output "UserInteractive=$([Environment]::UserInteractive)"
+          Get-Service Audiosrv, AudioEndpointBuilder | Select-Object Name, Status | Format-Table
+          if (![Environment]::UserInteractive) {
+            Write-Output 'UI unavailable in this runner session. Only the native headless check ran.'
+            return
+          }
+          $font = Join-Path $env:RUNNER_TEMP 'NotoSansCJKjp-Regular.otf'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
+          if ((Get-FileHash -LiteralPath $font -Algorithm SHA256).Hash -ine '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5') {
+            throw 'Test font SHA-256 mismatch'
+          }
+          python -B tests/standard_vod/windows_presentation.py (Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe') $font (Join-Path $env:RUNNER_TEMP 'windows-presentation')
