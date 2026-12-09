@@ -45,7 +45,8 @@ deltas. A pinned affinity does not control other host workloads.
 
 Generate the fixture and `expected.pcm` using the
 [loopback playback procedure](incremental-loopback.md). Use the same V 0.5.2
-and official UI pins. In two disposable copies of the profiling tree, apply
+and official UI pins. In two disposable copies of the archived profiling tree at
+`e88c8513844fb710a7d8076a5f29ed0be3cbfa67`, apply
 `tests/incremental/mailbox-candidate.patch` only to the candidate. Build each
 using identical flags.
 

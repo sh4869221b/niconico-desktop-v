@@ -387,6 +387,12 @@ fn display_index(pictures []DemoPicture, elapsed_ns i64, previous int) int {
 // The fixture generator writes limited-range BT.601 Y′CbCr 4:2:0.
 fn demo_rgba(frame media.VideoFrame) []u8 {
 	mut pixels := []u8{len: frame.width * frame.height * 4, init: 255}
+	fill_demo_rgba(frame, mut pixels)
+	return pixels
+}
+
+// The caller owns an exact-size buffer with alpha already set to 255.
+fn fill_demo_rgba(frame media.VideoFrame, mut pixels []u8) {
 	for y in 0 .. frame.height {
 		for x in 0 .. frame.width {
 			luma := y * frame.width + x
@@ -399,7 +405,6 @@ fn demo_rgba(frame media.VideoFrame) []u8 {
 			pixels[luma * 4 + 2] = byte_color((gray + 516 * cb + 128) >> 8)
 		}
 	}
-	return pixels
 }
 
 fn byte_color(value int) u8 {

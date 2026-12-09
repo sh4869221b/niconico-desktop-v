@@ -64,9 +64,15 @@ fn stream_init(data []u8) !media.InitSegment {
 	return init
 }
 
+struct StreamPicture {
+	pts_ns i64
+	end_ns i64
+	frame  media.VideoFrame
+}
+
 struct StreamSegment {
 	number   int
-	pictures []DemoPicture
+	pictures []StreamPicture
 	pcm      []i16
 }
 
@@ -102,14 +108,13 @@ fn decode_stream_segment(init media.InitSegment, data []u8, number int, epoch &S
 	samples := media.demux_fragment(init, data)!
 	parse_ns := stream_perf_now() - started
 	mut avc_ns := u64(0)
-	mut rgba_ns := u64(0)
 	mut aac_ns := u64(0)
 	if samples.len != stream_picture_count + aac_count + preroll {
 		return error('unexpected loopback sample count')
 	}
 	mut avc := media.new_avc_decoder(video)!
 	mut aac := media.new_aac_decoder(audio)!
-	mut pictures := []DemoPicture{cap: stream_picture_count}
+	mut pictures := []StreamPicture{cap: stream_picture_count}
 	mut pcm := []i16{cap: stream_segment_frames * 2}
 	mut audio_index := 0
 	for sample in samples {
@@ -127,13 +132,10 @@ fn decode_stream_segment(init media.InitSegment, data []u8, number int, epoch &S
 			if frame.width != stream_width || frame.height != stream_height {
 				return error('unsupported loopback picture dimensions')
 			}
-			rgba_started := stream_perf_now()
-			rgba := demo_rgba(frame)
-			rgba_ns += stream_perf_now() - rgba_started
-			pictures << DemoPicture{
+			pictures << StreamPicture{
 				pts_ns: start
 				end_ns: end
-				rgba:   rgba
+				frame:  frame
 			}
 		} else {
 			expected := i64(number * stream_segment_frames +
@@ -159,7 +161,7 @@ fn decode_stream_segment(init media.InitSegment, data []u8, number int, epoch &S
 	if pictures.len != stream_picture_count || pcm.len != stream_segment_frames * 2 {
 		return error('incomplete loopback presentation segment')
 	}
-	order_demo_pictures(mut pictures)!
+	pictures.sort(a.pts_ns < b.pts_ns)
 	picture_ns := stream_segment_ns / stream_picture_count
 	for i, picture in pictures {
 		if picture.pts_ns != number * stream_segment_ns + i * picture_ns
@@ -171,7 +173,7 @@ fn decode_stream_segment(init media.InitSegment, data []u8, number int, epoch &S
 		ended := stream_perf_now()
 		cpu_ns := stream_perf_thread_cpu() - cpu_started
 		heap := gc_heap_usage()
-		println('stream perf-decode ${generation} ${number} ${started} ${ended} ${parse_ns} ${avc_ns} ${rgba_ns} ${aac_ns} ${cpu_ns} ${heap.heap_size} ${heap.free_bytes} ${heap.unmapped_bytes} ${heap.total_bytes}')
+		println('stream perf-decode ${generation} ${number} ${started} ${ended} ${parse_ns} ${avc_ns} 0 ${aac_ns} ${cpu_ns} ${heap.heap_size} ${heap.free_bytes} ${heap.unmapped_bytes} ${heap.total_bytes}')
 	}
 	return StreamSegment{
 		number:   number

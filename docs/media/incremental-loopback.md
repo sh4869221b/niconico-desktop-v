@@ -43,7 +43,8 @@ playlist updates, arbitrary sources, and encrypted media are outside this mode.
 | --- | ---: |
 | Manifest entries | 40 |
 | Outstanding network/decode jobs and mailbox results | One job with one result slot |
-| Decoded RGBA pictures, including staging | 12 at 640×360 (11,059,200 bytes) |
+| Decoded YUV pictures, including staging | 12 at 640×360 (4,147,200 bytes) |
+| UI RGBA upload scratch | 1 at 640×360 (921,600 bytes) |
 | PCM ring | 230,400 stereo frames (921,600 bytes) |
 | PCM staged with a decoded segment | 76,800 stereo frames (307,200 bytes) |
 | HTTP fragment body and demuxed sample copies | 256 KiB each |
@@ -63,7 +64,10 @@ deadline. The underlying V TCP connect has its own deadline. Seeking joins audio
 and retires the old image before a new one is drawn. During a drag, the previous
 picture stays paused until the seek is committed.
 
-## Cloud verification
+## Original RGBA queue verification
+
+These figures describe `aa31b346535d0f64f1f1a0179cee7bccc86df600`.
+The YUV queue measurements are in [incremental playback verification](resumed-playback.md).
 
 The first two-slot trial played all 80 pictures and delivered all source PCM in
 order. It inserted eight 1,024-frame silent periods near 27.2 s when one decode

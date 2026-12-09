@@ -21,7 +21,6 @@ VIDEO_HASHES = (
     'c66d21f1642ab666e89814bd0f06147724d7b5c95944f75df6bd8b12128ae40d',
     'fc5c4341604130b004ed0a21306867ca8e411a0aac1dc0ed2b6543189f8660cd',
 )
-VIDEO_CTS = (0, 4, -2, -2)
 
 
 def box(kind, data):
@@ -41,7 +40,7 @@ def boxes(data, start, end):
         start += size
 
 
-def retime_init(source):
+def retime_init(source, video_timescale=5):
     data = bytearray(source)
     def children(start, end, name):
         return [(lo, hi) for kind, lo, hi in boxes(data, start, end) if kind == name]
@@ -55,7 +54,7 @@ def retime_init(source):
             mdhd, _ = children(*mdia, b'mdhd')[0]
             if data[mdhd] != 0 or struct.unpack_from('>I', data, mdhd + 12)[0] != 30:
                 raise ValueError('unexpected video mdhd')
-            struct.pack_into('>I', data, mdhd + 12, 5)
+            struct.pack_into('>I', data, mdhd + 12, video_timescale)
             updated += 1
     if updated != 1:
         raise ValueError('expected one video track')
@@ -113,7 +112,7 @@ def continuous_audio():
     return units[:count]
 
 
-def fragment(index, video, audio):
+def fragment(index, video, audio, *, picture_duration=2):
     start = index * AUDIO_UNITS
     first = max(0, start - 1)
     # After segment zero, prime the fresh decoder with the exact preceding AU.
@@ -125,8 +124,13 @@ def fragment(index, video, audio):
         trun = fullbox(b'trun', run_flags, struct.pack('>Ii', len(entries), offset) + b''.join(entries))
         return box(b'traf', tfhd + tfdt + trun)
 
-    video_entries = [struct.pack('>IIi', len(au), 0x02000000 if i == 0 else 0x01010000, cts)
-                     for i, (au, cts) in enumerate(zip(video, VIDEO_CTS))]
+    # Each group is an identical closed four-AU IDR/P/reference-B/B GOP.
+    if not video or len(video) % 4:
+        raise ValueError('expected complete reference-B GOPs')
+    display_offsets = (0, 2, -1, -1)
+    video_entries = [struct.pack('>IIi', len(au), 0x02000000 if i % 4 == 0 else 0x01010000,
+                                 picture_duration * display_offsets[i % 4])
+                     for i, au in enumerate(video)]
     audio_entries = [struct.pack('>I', len(au)) for au in samples]
     video_payload = b''.join(video)
     audio_payload = b''.join(samples)
@@ -134,7 +138,8 @@ def fragment(index, video, audio):
     def moof(offset):
         mfhd = fullbox(b'mfhd', 0, struct.pack('>I', index + 1))
         return box(b'moof', mfhd +
-                   traf(1, index * 8, 2, video_entries, offset, 0x01000e01) +
+                   traf(1, index * len(video) * picture_duration, picture_duration,
+                        video_entries, offset, 0x01000e01) +
                    traf(2, first * 1024, 1024, audio_entries, offset + len(video_payload), 0x0201))
 
     media_offset = len(moof(0)) + 8

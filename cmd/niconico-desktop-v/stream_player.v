@@ -30,6 +30,7 @@ mut:
 	high_pcm    int
 	status      string
 	perf        StreamRenderPerf
+	rgba        []u8
 }
 
 fn (mut player StreamPlayer) retire() {
@@ -231,6 +232,14 @@ fn (mut player StreamPlayer) accept(segment StreamSegment, now i64, volume int, 
 	}
 }
 
+fn stream_picture_at(pictures []StreamPicture, position i64) int {
+	mut index := -1
+	for index + 1 < pictures.len && pictures[index + 1].pts_ns <= position {
+		index++
+	}
+	return index
+}
+
 fn (mut view PlayerView) draw_stream(window &ui.Window) {
 	mut player := view.stream
 	draw_started := stream_perf_now()
@@ -248,17 +257,25 @@ fn (mut view PlayerView) draw_stream(window &ui.Window) {
 	}
 	ended := duration > 0 && position >= duration
 	if current := player.current {
-		picture := display_index(current.pictures, position, -1)
+		picture := stream_picture_at(current.pictures, position)
 		key := current.number * stream_picture_count + picture
 		if picture >= 0 {
 			mut graphics := window.get_ui().gg
 			if view.picture != key {
 				view.picture = key
+				// Only the UI writes this scratch. The pinned Sokol upload consumes
+				// the source pixels before returning.
+				if player.rgba.len == 0 {
+					player.rgba = []u8{len: stream_width * stream_height * 4, init: 255}
+				}
+				convert_started := stream_perf_now()
+				fill_demo_rgba(current.pictures[picture].frame, mut player.rgba)
 				upload_started := stream_perf_now()
-				graphics.update_pixel_data(view.image, current.pictures[picture].rgba.data)
+				graphics.update_pixel_data(view.image, player.rgba.data)
 				$if stream_perf ? {
 					upload_ended := stream_perf_now()
-					digest := sha256.sum(current.pictures[picture].rgba).hex()
+					println('stream perf-convert ${player.generation} ${current.number} ${picture} ${upload_started - convert_started}')
+					digest := sha256.sum(player.rgba).hex()
 					println('stream perf-frame ${player.generation} ${current.number} ${picture} ${upload_started} ${upload_ended} ${digest}')
 				}
 				$if stream_trace ? {

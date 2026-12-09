@@ -105,9 +105,11 @@ def render_report(events, requests, rss, peak, pcm):
     require([r[1] for r in ready] == list(range(SEGMENTS)), 'nonsequential/missing segment results')
     require([(s, i) for _, s, i, _ in photos] == [(s, i) for s in range(SEGMENTS) for i in range(4)],
             'missing or reordered picture presentation')
+    picture_lag_ms = []
     for _, segment, index, position in photos:
         pts = segment * PAGE_NS + index * PAGE_NS // 4
         require(pts <= position < pts + PAGE_NS // 4, 'picture outside PTS interval')
+        picture_lag_ms.append((position - pts) / 1e6)
     for request in media[3:]:
         require(request.started >= photos[(request.segment - 3) * 4 + 3][0], 'fetch ahead exceeded three pages')
     segments = []
@@ -138,7 +140,8 @@ def render_report(events, requests, rss, peak, pcm):
               for (t,pos,name), (next_t,_,_) in zip(stages, stages[1:])
               if name == 'バッファリング' and pos > 0]
     return {'segments': segments, 'ui_stalls': stalls, 'startup_ms': (photos[0][0]-media[0].started)*1000,
-            'rss_peak_kib': peak, 'max_retained_pictures': max(r[2] for r in ready),
+            'rss_peak_kib': peak, 'picture_cursor_lag_ms': distribution(picture_lag_ms),
+            'max_retained_pictures': max(r[2] for r in ready),
             'max_pcm_frames': max(r[3] for r in ready),
             'segments_missing_pcm_deadline': sum(s['gap_periods'] > 0 for s in segments),
             'get_to_ready_ms': distribution([s['get_to_ready_ms'] for s in segments]),
@@ -162,6 +165,7 @@ def profile(events, report, pcm):
     decode = {}
     accept = {}
     uploaded = []
+    conversions = {}
     ui = []
     decode_keys = ('start_ns', 'end_ns', 'parse_ns', 'avc_ns', 'rgba_ns', 'aac_ns',
                    'cpu_ns', 'heap_bytes', 'free_bytes', 'unmapped_bytes', 'allocated_bytes')
@@ -179,6 +183,10 @@ def profile(events, report, pcm):
             seg, ready_at = map(int, fields)
             require(seg not in accept, 'duplicate perf-accept trace')
             accept[seg] = ready_at
+        elif kind == 'perf-convert':
+            seg, index, duration = map(int, fields)
+            require((seg, index) not in conversions, 'duplicate UI conversion trace')
+            conversions[seg, index] = duration
         elif kind == 'perf-frame':
             seg, index, start, end = map(int, fields[:-1])
             require(0 <= index < 4 and fields[-1] == RGBA_HASHES[index],
@@ -194,6 +202,11 @@ def profile(events, report, pcm):
             'missing fetch/decode/accept trace; build both players with -d stream_perf')
     require([(f['segment'], f['index']) for f in uploaded] ==
             [(s, i) for s in indices for i in range(4)], 'missing or reordered RGBA upload')
+    if conversions:
+        require(conversions.keys() == {(f['segment'], f['index']) for f in uploaded},
+                'UI conversion trace does not cover all uploads')
+        for frame in uploaded:
+            frame['conversion_ns'] = conversions[frame['segment'], frame['index']]
     require(bool(ui), 'missing perf-ui trace')
     for i, s in enumerate(segments):
         fstart, fend = fetch[i]
@@ -227,6 +240,7 @@ def profile(events, report, pcm):
             'gc_allocated_between_first_last_decode': decode[SEGMENTS-1]['allocated_bytes']-decode[0]['allocated_bytes'],
             'ui_windows': ui, 'uploaded': uploaded,
             'upload_ms': distribution([(f['end_ns']-f['start_ns'])/1e6 for f in uploaded]),
+            'ui_conversion_ms': distribution([duration/1e6 for duration in conversions.values()]),
             'ui_interval_max_ms_per_window': distribution([w['max_interval_ns']/1e6 for w in ui]),
             'ui_max_draw_ms_per_window': distribution([w['max_draw_ns']/1e6 for w in ui])}
 

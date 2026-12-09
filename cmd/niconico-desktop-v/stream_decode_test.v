@@ -61,10 +61,10 @@ fn test_stream_decode_with_generated_fixture() {
 		segment := decode_stream_segment(init, bytes, i, epoch, 3)!
 		assert segment.number == i
 		assert segment.pictures.len == stream_picture_count
-		assert display_index(segment.pictures, stream_segment_ns * i + 450_000_000, -1) == 1
-		assert display_index(segment.pictures, stream_segment_ns * i + 850_000_000, -1) == 2
-		assert sha256.sum(segment.pictures[1].rgba).hex() == '0acd8df2f285562fd9037686b2837d7a02bc563fc3c08325c275159bc7a3bda9'
-		assert sha256.sum(segment.pictures[2].rgba).hex() == '3f7aa8fadbc664f436d575c6b6513bf5dffe7dcaa3866fa39f055d2e61ab9634'
+		assert stream_picture_at(segment.pictures, stream_segment_ns * i + 450_000_000) == 1
+		assert stream_picture_at(segment.pictures, stream_segment_ns * i + 850_000_000) == 2
+		assert sha256.sum(demo_rgba(segment.pictures[1].frame)).hex() == '0acd8df2f285562fd9037686b2837d7a02bc563fc3c08325c275159bc7a3bda9'
+		assert sha256.sum(demo_rgba(segment.pictures[2].frame)).hex() == '3f7aa8fadbc664f436d575c6b6513bf5dffe7dcaa3866fa39f055d2e61ab9634'
 		mut cursor := 0
 		for sample in media.demux_fragment(init, bytes)! {
 			if sample.track_id != init.tracks[1].id || sample.dts < i * stream_segment_frames {
@@ -128,4 +128,24 @@ fn test_stream_worker_generation_and_exact_pcm_seek_clock() {
 	player.queue = queue
 	player.start_frame = stream_segment_frames - 2
 	assert player.position(0) == stream_segment_ns
+}
+
+fn test_stream_presentation_overwrites_reused_rgba() {
+	mut rgba := []u8{len: 16, init: 255}
+	storage := rgba.data
+	for luminance in [u8(16), 235] {
+		frame := media.VideoFrame{
+			width:  2
+			height: 2
+			y:      [luminance, luminance, luminance, luminance]
+			cb:     [u8(128)]
+			cr:     [u8(128)]
+		}
+		fill_demo_rgba(frame, mut rgba)
+		gray := if luminance == 16 { u8(0) } else { u8(255) }
+		assert rgba.data == storage
+		for offset := 0; offset < rgba.len; offset += 4 {
+			assert rgba[offset..offset + 4] == [gray, gray, gray, 255]
+		}
+	}
 }

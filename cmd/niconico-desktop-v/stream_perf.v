@@ -26,10 +26,12 @@ fn stream_perf_now() u64 {
 
 @[inline]
 fn stream_perf_thread_cpu() u64 {
-	$if stream_perf && linux {
-		mut ts := C.timespec{}
-		if C.clock_gettime(C.CLOCK_THREAD_CPUTIME_ID, &ts) == 0 {
-			return u64(ts.tv_sec) * u64(ns_per_second) + u64(ts.tv_nsec)
+	$if stream_perf ? {
+		$if linux {
+			mut ts := C.timespec{}
+			if C.clock_gettime(C.CLOCK_THREAD_CPUTIME_ID, &ts) == 0 {
+				return u64(ts.tv_sec) * u64(ns_per_second) + u64(ts.tv_nsec)
+			}
 		}
 	}
 	return 0
