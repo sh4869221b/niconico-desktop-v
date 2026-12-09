@@ -1,0 +1,206 @@
+"""Exercise the ordinary Windows search and player against synthetic HLS upstreams."""
+
+from argparse import ArgumentParser
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+from threading import Thread
+from urllib.parse import urlsplit
+
+from windows_mf_gui import Probe, region_colors
+from windows_presentation import Desktop
+
+
+VIDEO_ID = 'sm987650001'
+TITLE = 'Synthetic search and watch'
+
+
+def media(ffmpeg, root):
+    video = ['testsrc2=size=640x360:rate=25:duration=8']
+    audio = ['sine=frequency=440:sample_rate=48000:duration=8']
+    for name, feed, codec in (
+            ('video', video, ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '50', '-sc_threshold', '0']),
+            ('audio', audio, ['-c:a', 'aac', '-ac', '2'])):
+        subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', *feed,
+                        *codec, '-f', 'hls', '-hls_playlist_type', 'vod', '-hls_time', '2',
+                        '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', name + '.mp4',
+                        '-hls_segment_filename', name + '%02d.m4s', name + '.m3u8'],
+                       cwd=root, check=True)
+    (root / 'master.m3u8').write_text(
+        '#EXTM3U\n#EXT-X-VERSION:7\n'
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Synthetic",DEFAULT=YES,'
+        'AUTOSELECT=YES,URI="audio.m3u8"\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360,'
+        'CODECS="avc1.64001e,mp4a.40.2",AUDIO="audio"\nvideo.m3u8\n', encoding='ascii')
+    return {p.name: p.read_bytes() for p in root.iterdir() if p.is_file()}
+
+
+@contextmanager
+def upstream(files):
+    requests = []
+    pairs = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def send(self, code, data, content_type, cookie=False):
+            self.send_response(code)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', len(data))
+            if cookie:
+                self.send_header('Set-Cookie', 'domand_bid=synthetic-grant; '
+                                 'Domain=.domand.nicovideo.jp; Path=/; Max-Age=60; Secure; HttpOnly')
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(data)
+
+        def api(self, data, code=200, cookie=False):
+            body = json.dumps({'meta': {'status': code}, 'data': data}).encode()
+            self.send(code, body, 'application/json', cookie)
+
+        def do_HEAD(self):
+            self.do_GET()
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if self.headers.get('Cookie', '').startswith('user_session='):
+                return self.send_error(400)
+            if path == '/fixture/snapshot.search.nicovideo.jp/api/v2/snapshot/video/contents/search':
+                requests.append('search')
+                data = {'meta': {'status': 200, 'totalCount': 1},
+                        'data': [{'contentId': VIDEO_ID, 'title': TITLE, 'lengthSeconds': 8}]}
+                return self.send(200, json.dumps(data).encode(), 'application/json')
+            if path == f'/fixture/www.nicovideo.jp/api/watch/v3_guest/{VIDEO_ID}':
+                requests.append('guest')
+                return self.api({
+                    'video': {'id': VIDEO_ID, 'title': TITLE},
+                    'client': {'watchTrackId': 'fixture'},
+                    'media': {'domand': {
+                        'videos': [{'id': 'v-high', 'isAvailable': True, 'qualityLevel': 100},
+                                   {'id': 'v-low', 'isAvailable': True, 'qualityLevel': 10},
+                                   {'id': 'v-denied', 'isAvailable': False, 'qualityLevel': 999}],
+                        'audios': [{'id': 'a', 'isAvailable': True, 'qualityLevel': 10}],
+                        'accessRightKey': 'fixture-key',
+                    }},
+                    'comment': {'nvComment': {'server': 'https://public.nvcomment.nicovideo.jp',
+                                               'threadKey': 'fixture-thread', 'params': {'targets': []}}},
+                })
+            name = path.removeprefix('/fixture/delivery.domand.nicovideo.jp/')
+            if name in files:
+                if self.headers.get('Cookie') != 'domand_bid=synthetic-grant':
+                    return self.send_error(403)
+                requests.append(name)
+                mime = 'application/vnd.apple.mpegurl' if name.endswith('.m3u8') else 'video/mp4'
+                return self.send(200, files[name], mime)
+            self.send_error(404)
+
+        def do_POST(self):
+            path = urlsplit(self.path).path
+            payload = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+            if path == f'/fixture/nvapi.nicovideo.jp/v1/watch/{VIDEO_ID}/access-rights/hls':
+                if self.headers.get('X-Access-Right-Key') != 'fixture-key' or self.headers.get('Cookie'):
+                    return self.send_error(403)
+                pairs.append(json.loads(payload)['outputs'])
+                return self.api({'contentUrl': 'https://delivery.domand.nicovideo.jp/master.m3u8'}, 201, True)
+            if path == '/fixture/public.nvcomment.nicovideo.jp/v1/threads':
+                if self.headers.get('Cookie') or json.loads(payload)['threadKey'] != 'fixture-thread':
+                    return self.send_error(403)
+                requests.append('comments')
+                return self.api({'threads': [{'comments': [
+                    {'vposMs': 500, 'body': 'Synthetic comment', 'userId': 'fixture-user',
+                     'commands': ['ue', 'yellow']}
+                ]}]})
+            self.send_error(404)
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server.server_port, requests, pairs
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def exercise(app, font, work, port, requests, pairs):
+    trace = work / 'trace.txt'
+    env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_WATCH_UI_TRACE=str(trace))
+    desktop = Desktop()
+    process = subprocess.Popen([app, '--watch-ui-fixture', str(port)], env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    check = Probe(trace, process)
+    hwnd = None
+    try:
+        hwnd = check.until(lambda: desktop.window(process))
+        desktop.user.SetForegroundWindow(hwnd)
+        search = check.until(lambda: next(iter(check.rows('service-search')), None))
+        assert float(search[-1]) == 1, search
+        qx, qy, sx, sy, lx, ly, bx, by = map(int, search[:-1])
+        desktop.click(hwnd, qx, qy)
+        for ch in 'synthetic':
+            desktop.post(hwnd, 0x0102, ord(ch), 1)
+        desktop.click(hwnd, sx, sy)
+        check.until(lambda: True if 'search' in requests else None)
+        # Clicking again after publishing results is harmless while the row is not yet present.
+        import time
+        time.sleep(.35)
+        desktop.click(hwnd, lx, ly)
+        desktop.click(hwnd, bx, by)
+        controls = check.until(lambda: next(iter(check.rows('service-controls')), None))
+        px, py, qx, qy, rx, ry, rw, ix, iy = map(int, controls)
+        first = check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= .5 and not paused))
+        assert check.rows('mf-frame') and 'audio.m3u8' in requests
+        check.until(lambda: True if check.rows('service-comments') == [['1']] else None)
+        colors = check.until(lambda: n if (n := region_colors(desktop, hwnd, ix, iy)) >= 5 else None, 3)
+        desktop.click(hwnd, px, py)
+        check.until(lambda: check.clock(lambda at, paused, seeking, ended: paused and not ended))
+        desktop.click(hwnd, rx + int(rw * .5), ry)
+        seek = check.until(lambda: check.clock(lambda at, paused, seeking, ended: 3 < at < 5 and paused and not seeking))
+        desktop.click(hwnd, qx, qy)
+        check.until(lambda: True if len(pairs) >= 2 else None)
+        assert pairs[:2] == [[['v-low', 'a'], ['v-high', 'a']], [['v-low', 'a']]], pairs
+        check.until(lambda: check.clock(lambda at, paused, seeking, ended: paused and not seeking and abs(at - seek) < .3))
+        desktop.click(hwnd, px, py)
+        final = check.until(lambda: check.clock(lambda at, paused, seeking, ended: ended))
+        assert {r for r in requests if r.endswith('.m3u8')} >= {'master.m3u8', 'video.m3u8', 'audio.m3u8'}
+        frames = check.rows('mf-frame')
+        assert len(frames) >= 20 and all(row[2] == '1' for row in frames)
+        print(json.dumps({'entry': 'search-result-player', 'synthetic_hls': True, 'frames': len(frames),
+                          'desktop_colors': colors, 'playback_seconds': first, 'seek_seconds': seek,
+                          'ended_seconds': final, 'quality_requests': len(pairs), 'comments': 1,
+                          'audio_track': True}), flush=True)
+    except (AssertionError, OSError, TypeError):
+        if trace.exists():
+            tail = trace.read_text(encoding='utf-8', errors='replace')[-6000:]
+            print(tail.encode('ascii', 'backslashreplace').decode('ascii'), flush=True)
+        print('Fixture request categories:', sorted(set(requests)), flush=True)
+        raise
+    finally:
+        if hwnd and process.poll() is None:
+            desktop.post(hwnd, 0x0010)
+        try:
+            process.wait(timeout=6)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=6)
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    for key in ('app', 'font', 'ffmpeg', 'work'):
+        parser.add_argument(key, type=Path)
+    args = parser.parse_args()
+    args.work.mkdir()
+    media_root = args.work / 'media'
+    media_root.mkdir()
+    files = media(args.ffmpeg.resolve(), media_root.resolve())
+    with upstream(files) as (port, requests, pairs):
+        exercise(args.app, args.font, args.work, port, requests, pairs)
+
+
+if __name__ == '__main__':
+    main()

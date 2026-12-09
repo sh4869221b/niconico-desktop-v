@@ -79,7 +79,7 @@ static void nico_mf_close(NicoMf *player) {
     free(player);
 }
 
-static HRESULT nico_mf_open(const BYTE *data, UINT size, NicoMf **out, int *step) {
+static HRESULT nico_mf_open(const BYTE *data, UINT size, const wchar_t *relay_url, NicoMf **out, int *step) {
     *out = NULL;
     *step = 1;
     NicoMf *p = calloc(1, sizeof(*p));
@@ -139,13 +139,18 @@ static HRESULT nico_mf_open(const BYTE *data, UINT size, NicoMf **out, int *step
                                     &IID_IMFMediaEngineClassFactory, (void **)&factory))) goto finish;
     if (FAILED(hr = IMFMediaEngineClassFactory_CreateInstance(factory, 0, attrs, &p->engine))) goto finish;
     *step = 7;
+    if (FAILED(hr = IMFMediaEngine_SetAutoPlay(p->engine, TRUE))
+        || FAILED(hr = IMFMediaEngine_SetVolume(p->engine, 0.75))) goto finish;
+    if (relay_url) {
+        name = SysAllocString(relay_url);
+        hr = name ? IMFMediaEngine_SetSource(p->engine, name) : E_OUTOFMEMORY;
+        goto finish;
+    }
     stream = SHCreateMemStream(data, size);
     name = SysAllocString(L"clip.mp4");
     if (!stream || !name) { hr = E_OUTOFMEMORY; goto finish; }
     if (FAILED(hr = bytestream((IUnknown *)stream, &p->bytes))
-        || FAILED(hr = IMFMediaEngine_QueryInterface(p->engine, &IID_IMFMediaEngineEx, (void **)&ex))
-        || FAILED(hr = IMFMediaEngine_SetAutoPlay(p->engine, TRUE))
-        || FAILED(hr = IMFMediaEngine_SetVolume(p->engine, 0.75))) goto finish;
+        || FAILED(hr = IMFMediaEngine_QueryInterface(p->engine, &IID_IMFMediaEngineEx, (void **)&ex))) goto finish;
     hr = IMFMediaEngineEx_SetSourceFromByteStream(ex, p->bytes, name);
 finish:
     if (name) SysFreeString(name);

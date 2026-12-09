@@ -22,6 +22,8 @@ const local_x264_tail_flag = '--x264-tail-compat'
 struct Desktop {
 	fixture bool
 	client  niconico.Client
+	watch_client niconico.WatchClient
+	service_probe bool
 mut:
 	session           app.Session
 	search_lookup     Lookup
@@ -34,7 +36,10 @@ mut:
 	search_status     app.LookupStatus
 	watch_request     ?WatchRequest
 	next_watch_ticket u64
-	login_process &os.Process = unsafe { nil }
+	account niconico.AccountState
+	account_cookie string
+	account_job ?chan AccountResult
+	watch_player &WatchPlayback = &WatchPlayback{}
 }
 
 fn main() {
@@ -142,7 +147,7 @@ fn main() {
 		return
 	}
 	fixture := '--fixture' in os.args
-	client := if fixture {
+	mut client := if fixture {
 		niconico.new_client()
 	} else {
 		public_client() or {
@@ -150,13 +155,27 @@ fn main() {
 			exit(1)
 		}
 	}
+	mut watch_client := niconico.new_watch_client()
+	mut service_probe := false
+	$if watch_ui_probe ? {
+		if os.args.len == 3 && os.args[1] == '--watch-ui-fixture' {
+			port := stream_decimal(os.args[2], 65_535) or { 0 }
+			client, watch_client = niconico.watch_probe_clients(port) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			service_probe = true
+		}
+	}
 	mut desktop := &Desktop{
 		fixture: fixture
 		client:  client
+		watch_client: watch_client
+		service_probe: service_probe
 		library: load_desktop_library(fixture)
 		session: if fixture { app.new_demo_session() } else { app.Session{} }
 	}
-	window := ui.window(
+	mut window := ui.window(
 		title:            'Niconico Desktop V'
 		width:            960
 		height:           700
@@ -167,14 +186,13 @@ fn main() {
 		enable_dragndrop: false
 		on_init:          desktop.init
 		on_draw:          desktop.poll_lookups
+		on_quit_request:  desktop.close_service_resources
 		layout:           desktop.layout()
 	)
+	desktop.install_service_player(mut window)
 	ui.run(window)
 	desktop.poll_watch_start()
 	desktop.player.close()
-	if desktop.login_process != unsafe { nil } {
-		desktop.login_process.close()
-	}
 }
 
 fn (desktop &Desktop) layout() &ui.Stack {
@@ -184,29 +202,7 @@ fn (desktop &Desktop) layout() &ui.Stack {
 		widths:   ui.stretch
 		heights:  [ui.compact, ui.compact, ui.compact, ui.compact, ui.stretch]
 		children: [
-			ui.row(
-				widths:   [ui.stretch, ui.compact]
-				heights:  48.0
-				children: [
-					ui.label(
-						text:       'Niconico Desktop V'
-						text_size:  31
-						text_color: ink
-						justify:    ui.center_left
-					),
-					ui.label(
-						id:         'login-status'
-						text:       if desktop.fixture {
-							'合成フィクスチャ • ログイン未接続'
-						} else {
-							'匿名検索 • ログイン連携未接続'
-						}
-						text_size:  15
-						text_color: muted
-						justify:    ui.center_right
-					),
-				]
-			),
+			desktop.account_bar(),
 			desktop.search_bar(),
 			ui.row(
 				spacing:  8
@@ -350,8 +346,10 @@ fn (desktop &Desktop) layout() &ui.Stack {
 								children: [
 									action('player', if desktop.fixture {
 											'プレイヤーを開く'
+										} else if service_player_supported() {
+											'再生'
 										} else {
-											'配信未接続・形式未確認'
+											'配信再生はWindows x64対応'
 										}, desktop.open_player),
 									action('description-links', '概要欄のリンク',
 										desktop.show_description_links),
@@ -372,12 +370,6 @@ fn (desktop &Desktop) search_bar() &ui.Stack {
 	$if windows && amd64 {
 		controls << action('local-media', 'ローカル動画', desktop.open_local_video)
 		widths << ui.compact
-	}
-	$if windows && amd64 && official_signin ? {
-		if !desktop.fixture {
-			controls << action('official-login', '公式ログイン', desktop.open_official_login)
-			widths << ui.compact
-		}
 	}
 	if desktop.fixture {
 		controls << action('mylist-tab', '合成マイリスト', desktop.show_mylist)
@@ -429,6 +421,7 @@ fn public_client() !niconico.Client {
 fn (mut desktop Desktop) init(window &ui.Window) {
 	desktop.refresh_library_controls(window)
 	desktop.refresh_results(window)
+	desktop.start_account_job(window, .startup)
 }
 
 fn (mut desktop Desktop) show_search(button &ui.Button) {
@@ -517,7 +510,9 @@ fn (mut desktop Desktop) run_search(window &ui.Window, mode app.SearchMode) {
 
 fn (mut desktop Desktop) poll_lookups(window &ui.Window) {
 	desktop.refresh_watch_start(window)
-	desktop.poll_official_login(window)
+	desktop.poll_account(window)
+	desktop.poll_service_player(window)
+	desktop.log_watch_probe_controls(window)
 	search_status := desktop.search_lookup.state.status
 	if result := desktop.search_lookup.poll(desktop.client) {
 		if result.status in [.ready, .empty] {
@@ -546,7 +541,7 @@ fn (desktop &Desktop) update_redraw(window &ui.Window) {
 	mut state := window.get_ui()
 	mut graphics := state.gg
 	needs_poll := desktop.search_lookup.state.status == .loading || desktop.watch_request != none
-		|| desktop.login_process != unsafe { nil }
+		|| desktop.account_job != none || desktop.watch_player.active()
 	graphics.ui_mode = !needs_poll
 }
 
@@ -652,6 +647,11 @@ fn (mut desktop Desktop) select_video(list &ui.ListBox) {
 }
 
 fn (mut desktop Desktop) open_player(button &ui.Button) {
+	if !desktop.fixture && service_player_supported() {
+		video := desktop.session.selected_video() or { return }
+		desktop.start_service_stream(button.ui.window, video.id, none, false)
+		return
+	}
 	desktop.play_selection(true)
 	desktop.refresh_details(button.ui.window)
 	desktop.refresh_library_controls(button.ui.window)
@@ -692,7 +692,7 @@ fn (desktop &Desktop) refresh_details(window &ui.Window) {
 		tags.set_text(display_line(metadata + video.tags.join('  /  '), 85))
 		watched.set_text(desktop.last_viewed_text(video))
 		links.disabled = description_destinations(video.description).len == 0
-		player.disabled = !desktop.fixture
+		player.disabled = !desktop.fixture && !service_player_supported()
 	} else {
 		title.set_text(if desktop.fixture || desktop.search_lookup.state.status == .empty {
 			'該当する動画がありません'
@@ -796,33 +796,4 @@ fn (mut desktop Desktop) open_local_video(button &ui.Button) {
 		desktop.update_redraw(button.ui.window)
 	}
 	child.close()
-}
-
-fn (mut desktop Desktop) open_official_login(button &ui.Button) {
-	if desktop.login_process != unsafe { nil } { return }
-	mut label := button.ui.window.get_or_panic[ui.Label]('login-status')
-	mut child := os.new_process(os.executable())
-	child.set_args(['--official-login', os.getpid().str()])
-	child.run()
-	if child.pid > 0 {
-		desktop.login_process = child
-		label.set_text('公式ログイン画面 • アプリの認証未接続')
-	} else {
-		child.close()
-		label.set_text('公式ログイン画面を起動できません')
-	}
-	desktop.update_redraw(button.ui.window)
-}
-
-fn (mut desktop Desktop) poll_official_login(window &ui.Window) {
-	if desktop.login_process == unsafe { nil } || desktop.login_process.is_alive() { return }
-	desktop.login_process.wait()
-	mut label := window.get_or_panic[ui.Label]('login-status')
-	label.set_text(if desktop.login_process.code == 0 {
-		'公式ログイン画面を閉じました • 匿名検索'
-	} else {
-		'公式ログイン画面でエラー • WebView2を確認'
-	})
-	desktop.login_process.close()
-	desktop.login_process = unsafe { nil }
 }

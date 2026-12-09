@@ -2,14 +2,18 @@ module main
 
 import gg
 import os
+import niconico
 import playback
 import ui
 
 @[heap]
 struct FoundationView {
 	start_path string
+	remote bool
 mut:
 	selected_path string
+	relay &niconico.StreamRelay = unsafe { nil }
+	notice string
 	stopped bool
 	session ?playback.Session
 	rgba []u8 = []u8{len: playback.preview_width * playback.preview_height * 4}
@@ -106,9 +110,11 @@ fn (mut view FoundationView) open(path string) {
 	view.selected_path = path
 	view.stopped = false
 	view.failure = ''
-	view.session = playback.open_foundation(path) or {
-		view.failure = err.msg()
-		return
+	$if windows && amd64 {
+		view.session = playback.open_foundation(path) or {
+			view.failure = err.msg()
+			return
+		}
 	}
 }
 
@@ -125,16 +131,38 @@ fn (mut view FoundationView) close(_ &ui.Window) {
 	view.clear()
 }
 
+fn (mut view FoundationView) open_relay() {
+	view.clear()
+	view.stopped = false
+	view.failure = ''
+	$if windows && amd64 {
+		view.session = playback.open_foundation_relay(view.relay) or {
+			view.failure = err.msg()
+			return
+		}
+	}
+}
+
+fn (mut view FoundationView) reopen() {
+	if view.remote {
+		if view.relay != unsafe { nil } && view.relay.alive() {
+			view.open_relay()
+		}
+	} else {
+		view.open(view.selected_path)
+	}
+}
+
 fn (mut view FoundationView) toggle(_ &ui.Button) {
 	if view.stopped {
-		view.open(view.selected_path)
+		view.reopen()
 		return
 	}
 	if mut session := view.session {
 		state := session.status()
 		if !state.ready { return }
 		if state.ended {
-			view.open(view.selected_path)
+			view.reopen()
 		} else if state.paused {
 			session.play() or { view.failure = err.msg() }
 		} else {
@@ -167,7 +195,7 @@ fn (mut view FoundationView) ruler(slider &ui.Slider) {
 }
 
 fn (mut view FoundationView) draw(window &ui.Window) {
-	if view.trace != none && !view.controls_logged {
+	if view.trace != none && !view.controls_logged && !view.remote {
 		play := window.get_or_panic[ui.Button]('mf-play')
 		stop := window.get_or_panic[ui.Button]('mf-stop')
 		ruler := window.get_or_panic[ui.Slider]('mf-seek')
@@ -181,6 +209,8 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 	}
 	mut message := if view.stopped {
 		'Media Foundation • 停止 • 0.00 秒'
+	} else if view.remote {
+		'Media Foundation • ${view.notice}'
 	} else {
 		'Media Foundation • ローカル MP4 を選択'
 	}

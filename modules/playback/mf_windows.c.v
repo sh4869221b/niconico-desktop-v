@@ -2,6 +2,8 @@ module playback
 
 import localvod
 import math
+import net.urllib
+import niconico
 
 #flag windows -DCOBJMACROS
 #flag windows -luuid
@@ -34,7 +36,7 @@ struct C.NicoMfState {
 	height u32
 }
 
-fn C.nico_mf_open(&u8, u32, &&C.NicoMf, &int) int
+fn C.nico_mf_open(&u8, u32, &u16, &&C.NicoMf, &int) int
 fn C.nico_mf_close(&C.NicoMf)
 fn C.nico_mf_state(&C.NicoMf, &C.NicoMfState)
 fn C.nico_mf_play(&C.NicoMf) int
@@ -58,8 +60,23 @@ pub fn open_foundation(path string) !Session {
 	data := localvod.read_mp4(path)!
 	mut session := &FoundationSession{}
 	mut step := 0
-	hr := C.nico_mf_open(data.data, u32(data.len), &session.native, &step)
+	hr := C.nico_mf_open(data.data, u32(data.len), unsafe { nil }, &session.native, &step)
 	check_hresult('を初期化できません [${step}]', hr)!
+	return session
+}
+
+// The source is issued by the in-process relay. MF never receives the
+// upstream address or any account or delivery cookie.
+pub fn open_foundation_relay(relay &niconico.StreamRelay) !Session {
+	source := urllib.parse(relay.url)!
+	if !relay.alive() || source.scheme != 'http' || !source.host.starts_with('127.0.0.1:')
+		|| relay.url.all_after('://').all_before('/').contains('@') || !source.path.ends_with('/0.m3u8') || source.raw_query != '' {
+		return error('ローカル配信中継を確認できませんでした。')
+	}
+	mut session := &FoundationSession{}
+	mut step := 0
+	hr := C.nico_mf_open(unsafe { nil }, 0, relay.url.to_wide(), &session.native, &step)
+	check_hresult('で配信を開けません [${step}]', hr)!
 	return session
 }
 

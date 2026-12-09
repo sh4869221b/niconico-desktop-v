@@ -64,6 +64,10 @@ fn synthetic_comments(item PlayerSelection) !danmaku.Timeline {
 fn (mut view PlayerView) load_comments(window &ui.Window, item PlayerSelection) {
 	follow := view.comments.model.following()
 	timeline := synthetic_comments(item) or { danmaku.Timeline{} }
+	view.set_comment_timeline(window, timeline, follow)
+}
+
+fn (mut view PlayerView) set_comment_timeline(window &ui.Window, timeline danmaku.Timeline, follow bool) {
 	view.comments.model = danmaku.new_player(timeline)
 	view.comments.model.set_follow(follow)
 	for key, _ in view.comments.blocked {

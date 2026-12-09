@@ -30,11 +30,10 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $tool = 'tools/toolchain/development.py'
-          python -B $tool v -- -cc gcc test modules/playback modules/niconico/session_test.v modules/localvod/windows_paths_test.v
+          python -B $tool v -- -cc gcc test modules/playback modules/niconico/session_test.v modules/niconico/watch_test.v modules/localvod/windows_paths_test.v
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
           $flags = @('-no-prod-options', '-arch', 'amd64', '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm')
-          python -B tools/toolchain/webview2.py --output $env:RUNNER_TEMP
-          python -B $tool build --d3d11 --output $exe -- @flags -d mf_ui_probe -d official_signin -d official_signin_probe
+          python -B $tool build --d3d11 --output $exe -- @flags -d mf_ui_probe -d official_signin -d official_signin_probe -d watch_ui_probe
 
       - name: Exercise isolated WebView2 with an offline page
         if: always()
@@ -76,3 +75,11 @@ jobs:
           if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
           $root = $env:RUNNER_TEMP
           python -B tests/standard_vod/windows_mf_gui.py --audio (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'with-audio.mp4')
+
+      - name: Search and play separately tracked synthetic HLS in Windows
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
+          $root = $env:RUNNER_TEMP
+          python -B tests/standard_vod/windows_watch_gui.py (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'service-watch')

@@ -1,0 +1,302 @@
+module main
+
+import app
+import danmaku
+import gg
+import niconico
+import os
+import ui
+
+struct ProviderWatchResult {
+	source ?niconico.AuthorizedStream
+	failure niconico.AccountFailure
+	message string
+}
+
+struct ResumeStream {
+	at f64
+	paused bool
+}
+
+@[heap]
+struct WatchPlayback {
+mut:
+	view &FoundationView = &FoundationView{remote: true}
+	panel &ui.SubWindow = unsafe { nil }
+	job ?chan ProviderWatchResult
+	comments_job ?chan danmaku.Timeline
+	resume ?ResumeStream
+	video string
+	quality niconico.StreamQuality
+	refreshed bool
+	main_controls_logged bool
+}
+
+fn (mut desktop Desktop) install_service_player(mut window ui.Window) {
+	$if windows && amd64 {
+		if desktop.fixture {
+			return
+		}
+		mut player := desktop.watch_player
+		layout := ui.column(
+			width: 790
+			height: 530
+			margin_: 12
+			spacing: 8
+			bg_color: gg.rgb(242, 246, 252)
+			widths: ui.stretch
+			heights: [40.0, 28.0, f64(ui.stretch), 38.0]
+			children: [
+				ui.row(widths: [f64(ui.stretch), 140.0, 100.0], heights: ui.stretch,
+					spacing: 8, children: [
+					ui.label(id: 'service-title', clipping: true, text_size: 20),
+					action('service-quality', '配信画質 自動', desktop.next_service_quality),
+					action('service-close', '閉じる', desktop.close_service_player),
+				]),
+				ui.label(id: 'mf-status', text: '配信準備中'),
+				ui.row(widths: [f64(ui.stretch), 225.0], heights: ui.stretch, spacing: 8,
+					children: [ui.canvas(id: 'mf-video'), player.view.comments.comment_panel()]),
+				ui.row(widths: [150.0, 90.0, f64(ui.stretch)], heights: ui.stretch, spacing: 8,
+					children: [
+					ui.button(id: 'mf-play', text: '再生 / 一時停止', on_click: player.view.toggle),
+					ui.button(id: 'mf-stop', text: '停止', on_click: player.view.stop),
+					ui.slider(id: 'mf-seek', orientation: .horizontal, max: 1000,
+						focus_on_thumb_only: false, on_value_changed: player.view.ruler),
+				]),
+			]
+		)
+		player.panel = ui.subwindow(id: 'service-player', x: 14, y: 48, layout: layout,
+			drag: false, decoration: false)
+		window.subwindows << player.panel
+		$if watch_ui_probe ? {
+			trace_path := os.getenv('NICO_WATCH_UI_TRACE')
+			if trace_path != '' {
+				player.view.trace = os.create(trace_path) or { panic(err) }
+			}
+		}
+	}
+}
+
+fn (mut player WatchPlayback) reset(window &ui.Window) {
+	player.job = none
+	player.comments_job = none
+	player.resume = none
+	player.view.clear()
+	if player.view.relay != unsafe { nil } {
+		player.view.relay.stop()
+		player.view.relay = unsafe { nil }
+	}
+	player.view.stopped = false
+	player.view.failure = ''
+	player.view.comments.set_comment_timeline(window, danmaku.Timeline{}, true)
+}
+
+fn (mut desktop Desktop) close_service_player(button &ui.Button) {
+	desktop.drop_service_player(button.ui.window)
+	desktop.update_redraw(button.ui.window)
+}
+
+fn (mut desktop Desktop) drop_service_player(window &ui.Window) {
+	mut player := desktop.watch_player
+	if player.panel == unsafe { nil } || !player.panel.is_visible() {
+		return
+	}
+	player.reset(window)
+	player.video = ''
+	player.panel.set_visible(false)
+}
+
+fn (mut desktop Desktop) next_service_quality(button &ui.Button) {
+	mut player := desktop.watch_player
+	if player.video == '' || player.job != none {
+		return
+	}
+	player.quality = match player.quality {
+		.auto { .economy }
+		.economy { .high }
+		.high { .auto }
+	}
+	mut label := button.ui.window.get_or_panic[ui.Button]('service-quality')
+	label.set_text(match player.quality {
+		.auto { '配信画質 自動' }
+		.economy { '配信画質 軽量' }
+		.high { '配信画質 高画質' }
+	})
+	desktop.start_service_stream(button.ui.window, player.video, player.position(), false)
+}
+
+fn (player &WatchPlayback) position() ?ResumeStream {
+	if session := player.view.session {
+		state := session.status()
+		if state.ready && !state.ended {
+			return ResumeStream{at: state.position, paused: state.paused}
+		}
+	}
+	return none
+}
+
+fn (mut desktop Desktop) start_service_stream(window &ui.Window, video string, resume ?ResumeStream,
+	refresh bool) {
+	mut player := desktop.watch_player
+	if player.panel == unsafe { nil } {
+		return
+	}
+	player.reset(window)
+	player.video = video
+	player.resume = resume
+	player.refreshed = refresh
+	player.view.notice = if refresh { '配信許可を更新しています' } else { '視聴許可を確認しています' }
+	mut title := window.get_or_panic[ui.Label]('service-title')
+	title.set_text(display_line((desktop.session.selected_video() or { app.Video{} }).title, 40))
+	if player.view.texture == 0 {
+		player.view.init(window)
+	}
+	player.panel.set_visible(true)
+	job := chan ProviderWatchResult{cap: 1}
+	player.job = job
+	spawn request_service_stream(desktop.watch_client, video, desktop.account_cookie, player.quality, job)
+	desktop.update_redraw(window)
+}
+
+fn request_service_stream(client niconico.WatchClient, video string, cookie string,
+	quality niconico.StreamQuality, job chan ProviderWatchResult) {
+	source := client.authorize(video, cookie, quality) or {
+		job <- ProviderWatchResult{
+			failure: if err is niconico.WatchError { err.reason } else { .transport }
+			message: if err is niconico.WatchError { err.msg() } else { '配信許可を確認できませんでした。' }
+		}
+		return
+	}
+	job <- ProviderWatchResult{source: source}
+}
+
+fn request_service_comments(client niconico.WatchClient, source niconico.AuthorizedStream,
+	job chan danmaku.Timeline) {
+	timeline := client.stream_comments(source) or { danmaku.Timeline{} }
+	job <- timeline
+}
+
+fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
+	mut player := desktop.watch_player
+	if player.panel == unsafe { nil } || !player.panel.is_visible() {
+		return
+	}
+	if job := player.job {
+		select {
+			result := <-job {
+				player.job = none
+				if source := result.source {
+					desktop.open_service_source(window, source)
+				} else {
+					player.view.failure = result.message
+					if niconico.account_action(.initial_playback, result.failure, desktop.account.status)
+						== .clear_and_offer_signin {
+						desktop.expire_account(window)
+					}
+				}
+			}
+			else {}
+		}
+	}
+	if job := player.comments_job {
+		select {
+			timeline := <-job {
+				player.comments_job = none
+				player.view.comments.set_comment_timeline(window, timeline, true)
+				if player.view.trace != none {
+					player.view.log('service-comments ${timeline.len()}')
+				}
+			}
+			else {}
+		}
+	}
+	if player.view.relay != unsafe { nil }
+		&& player.view.relay.failure() == .stream_url_expired && !player.refreshed {
+		desktop.start_service_stream(window, player.video, player.position(), true)
+	}
+	if resume := player.resume {
+		if mut session := player.view.session {
+			state := session.status()
+			if state.ready && state.duration > 0 && !state.seeking {
+				player.resume = none
+				if resume.paused {
+					session.pause() or { player.view.failure = err.msg() }
+				}
+				if resume.at > 0 && resume.at < state.duration {
+					session.seek(resume.at) or { player.view.failure = err.msg() }
+				}
+			}
+		}
+	}
+	player.view.draw(window)
+}
+
+fn (mut desktop Desktop) open_service_source(window &ui.Window, source niconico.AuthorizedStream) {
+	mut player := desktop.watch_player
+	player.view.relay = desktop.watch_client.relay(source) or {
+		player.view.failure = '配信のローカル中継を開始できませんでした。'
+		return
+	}
+	mut title := window.get_or_panic[ui.Label]('service-title')
+	title.set_text(display_line(source.title, 40))
+	player.view.open_relay()
+	if player.view.session != none {
+		job := chan danmaku.Timeline{cap: 1}
+		player.comments_job = job
+		spawn request_service_comments(desktop.watch_client, source, job)
+	}
+}
+
+fn service_player_supported() bool {
+	$if windows && amd64 {
+		return true
+	} $else {
+		return false
+	}
+}
+
+fn (player &WatchPlayback) active() bool {
+	return player.panel != unsafe { nil } && player.panel.is_visible()
+}
+
+fn (mut desktop Desktop) close_service_resources(_ &ui.Window) {
+	mut player := desktop.watch_player
+	player.view.clear()
+	if player.view.relay != unsafe { nil } {
+		player.view.relay.stop()
+		player.view.relay = unsafe { nil }
+	}
+	if mut trace := player.view.trace {
+		trace.close()
+	}
+}
+
+
+fn (mut desktop Desktop) log_watch_probe_controls(window &ui.Window) {
+	$if watch_ui_probe ? {
+		mut player := desktop.watch_player
+		if player.view.trace == none {
+			return
+		}
+		if !player.main_controls_logged {
+			query := window.get_or_panic[ui.TextBox]('query')
+			search := window.get_or_panic[ui.Button]('keyword')
+			results := window.get_or_panic[ui.ListBox]('videos')
+			play := window.get_or_panic[ui.Button]('player')
+			if results.width > 0 && play.width > 0 && query.width > 0 {
+				player.view.log('service-search ${query.x + query.width / 2} ${query.y + query.height / 2} ${search.x + search.width / 2} ${search.y + search.height / 2} ${results.x + 75} ${results.y + 20} ${play.x + play.width / 2} ${play.y + play.height / 2} ${window.get_ui().gg.scale}')
+				player.main_controls_logged = true
+			}
+		}
+		if player.active() && !player.view.controls_logged {
+			play := window.get_or_panic[ui.Button]('mf-play')
+			quality := window.get_or_panic[ui.Button]('service-quality')
+			seek := window.get_or_panic[ui.Slider]('mf-seek')
+			image := window.get_or_panic[ui.Canvas]('mf-video')
+			if play.width > 0 && seek.width > 0 && image.width > 0 {
+				player.view.log('service-controls ${play.x + play.width / 2} ${play.y + play.height / 2} ${quality.x + quality.width / 2} ${quality.y + quality.height / 2} ${seek.x} ${seek.y + seek.height / 2} ${seek.width} ${image.x + image.width / 2} ${image.y + image.height / 2}')
+				player.view.controls_logged = true
+			}
+		}
+	}
+}
