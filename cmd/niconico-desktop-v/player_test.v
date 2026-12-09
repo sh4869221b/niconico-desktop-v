@@ -4,7 +4,7 @@ import danmaku
 import media
 
 $if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ? || demo_b_preview ?
-	|| demo_reference_b ? {
+	|| demo_reference_b ? || demo_earlier_b ? {
 	import crypto.sha256
 }
 
@@ -62,7 +62,9 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 	for rate in [DemoRate.hz44100, .hz48000] {
 		clip := decode_demo_clip(rate)!
 		expected_rate := if rate == .hz44100 { 44100 } else { 48000 }
-		picture_count := $if demo_b_preview ? || demo_reference_b ? {
+		picture_count := $if demo_earlier_b ? {
+			8
+		} $else $if demo_b_preview ? || demo_reference_b ? {
 			4
 		} $else $if demo_fourref ? {
 			96
@@ -76,7 +78,7 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 			36
 		}
 		fps := $if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ?
-			|| demo_b_preview ? || demo_reference_b ? {
+			|| demo_b_preview ? || demo_reference_b ? || demo_earlier_b ? {
 			30
 		} $else {
 			12
@@ -100,7 +102,7 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 		assert clip.audio_ns == 0
 		assert clip.pictures.len == picture_count
 		assert clip.pictures[0].pts_ns == 0
-		$if demo_fourref ? && !demo_b_preview ? && !demo_reference_b ? {
+		$if demo_fourref ? && !demo_b_preview ? && !demo_reference_b ? && !demo_earlier_b ? {
 			assert clip.pictures[0].rgba != clip.pictures[4].rgba
 			assert clip.pictures[4].rgba == clip.pictures[36].rgba
 			assert clip.pictures[4].rgba == clip.pictures[68].rgba
@@ -116,27 +118,34 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 			presentation_ns(clip.pcm.len / clip.channels, u32(expected_rate))
 		end_offset := clip.pictures.last().end_ns - audio_end
 		$if demo_360p ? || demo_native_preview ? || demo_multiref ? || demo_fourref ?
-			|| demo_b_preview ? || demo_reference_b ? {
+			|| demo_b_preview ? || demo_reference_b ? || demo_earlier_b ? {
 			assert clip.pictures.last().end_ns == source_ns
-			assert end_offset == -presentation_ns(1024, u32(expected_rate))
+			$if demo_earlier_b ? {
+				// Calculate endpoints independently so fractional 30fps ticks do not add rounding error.
+				assert clip.duration_ns == presentation_ns(source_frames + 1024, u32(expected_rate))
+			} $else {
+				assert end_offset == -presentation_ns(1024, u32(expected_rate))
+			}
 			for i, picture in clip.pictures {
 				assert picture.pts_ns == presentation_ns(i, 30)
 			}
 			// Reference CABAC planes converted to the player's BT.601 RGBA layout.
 			$if demo_multiref ? || demo_native_preview ? || demo_fourref ? || demo_b_preview ?
-				|| demo_reference_b ? {
+				|| demo_reference_b ? || demo_earlier_b ? {
 				mut rgba := sha256.new()
 				for i, picture in clip.pictures {
 					assert picture.rgba.len == 640 * 360 * 4
 					$if demo_native_preview ? && !demo_multiref ? && !demo_fourref ?
-						&& !demo_b_preview ? && !demo_reference_b ? {
+						&& !demo_b_preview ? && !demo_reference_b ? && !demo_earlier_b ? {
 						if i > 0 {
 							assert picture.rgba != clip.pictures[i - 1].rgba
 						}
 					}
 					rgba.write(picture.rgba)!
 				}
-				expected := $if demo_reference_b ? {
+				expected := $if demo_earlier_b ? {
+					'78d7e8b95a6a00d14f75c8b2fcc0007f61b7d85eeeb304c9890d9d503b0625e2'
+				} $else $if demo_reference_b ? {
 					'ac1e4a1728c81de48b9b3ba75d42552d6f392227f3d2283b802f7c33e1e88b4e'
 				} $else $if demo_b_preview ? {
 					if rate == .hz44100 {
@@ -170,6 +179,25 @@ fn test_moving_hls_demos_decode_contiguous_audio_and_varying_frames() ! {
 			video_tick := presentation_ns(1, 12288)
 			assert end_offset > -video_tick && end_offset < video_tick
 		}
+	}
+}
+
+$if demo_earlier_b ? {
+	fn test_earlier_b_fixture_preserves_two_picture_reorder_and_seeks() ! {
+		assets := demo_assets(.hz48000)
+		init := media.parse_init(assets.init)!
+		video_id := init.tracks[0].id
+		video := media.demux_fragment(init, assets.fragments[0])!.filter(it.track_id == video_id)
+		assert video.map(it.dts) == [i64(0), 1, 2, 3, 4, 5, 6, 7]
+		assert video.map(it.pts) == [i64(0), 4, 2, 1, 3, 7, 5, 6]
+
+		clip := decode_demo_clip(.hz48000)!
+		assert display_index(clip.pictures, presentation_ns(4, 30), -1) == 4
+		// Decode order is 0, 4, 2, 1...: display the earlier leaf at PTS 1.
+		assert display_index(clip.pictures, presentation_ns(1, 30) - 1, -1) == 0
+		assert display_index(clip.pictures, presentation_ns(1, 30), -1) == 1
+		assert demo_audio_offset(clip, presentation_ns(1, 30) + 1) == 1600
+		assert display_index(clip.pictures, clip.duration_ns, -1) == 7
 	}
 }
 
