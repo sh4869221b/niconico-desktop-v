@@ -74,9 +74,10 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 		return error('High AVC B supports at most three L0 references and two L1 references')
 	}
 	if earlier_leaf {
+		// Spatial direct derives colPic from L1[0] with either active list size.
 		if max_reorder < 2 || !spatial_direct || reference.count != 3 || past_count != 1
 			|| future[0] != 0 || reference.pocs[future[1]].last_field() != reference.b_group_end
-			|| l0 != 0 || l1 != 1 {
+			|| l0 != 0 {
 			return error('High AVC earlier B requires one past and two future references with spatial direct and reorder depth two')
 		}
 	} else if l1 != 0 {
@@ -98,9 +99,12 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 			return error('High AVC B with two L0 references requires two past pictures and one future picture')
 		}
 	} else if reference.count != 2 && !reference.latest_b {
-		// The existing straddling list order leaves the older past picture
-		// outside the single active entry on each list.
-		if is_reference || reference.count != 3 || past_count != 2 {
+		three_stored_leaf := !is_reference && reference.count == 3 && past_count == 2
+		// Keep both selected pictures while removing the two older inactive
+		// pictures. The existing marking path commits after slice validation.
+		four_stored_reference := is_reference && reference.count == 4 && past_count == 3
+			&& spatial_direct && marking.adaptive && marking.remove_slots == [past[2], past[1]]!
+		if !three_stored_leaf && !four_stored_reference {
 			return error('High AVC B picture requires exactly two decoded reference anchors')
 		}
 	}

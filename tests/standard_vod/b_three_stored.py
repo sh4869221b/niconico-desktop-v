@@ -10,10 +10,16 @@ from x264_local_coverage import FPS, MOTION, generate, reject
 ANCHOR_LIMIT = 'High AVC B picture requires exactly two decoded reference anchors'
 
 
+def play(app, fixture, pcm):
+    result = launch(app, fixture.master, pcm)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    check_playback(pcm, fixture.pictures, fixture.stereo_pcm, FPS)
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--app', type=Path, required=True)
-    parser.add_argument('--base', type=Path)
+    parser.add_argument('--base', type=Path, help='comparison app at 6dd4967')
     parser.add_argument('--x264-lib', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
@@ -28,13 +34,10 @@ def main():
                     encoder_env=encoder_env)
     if args.base:
         base = args.base.resolve()
-        reject(base, short, output / 'base-short.f32le', {ANCHOR_LIMIT})
+        play(base, short, output / 'base-short.f32le')
         reject(base, long, output / 'base-long.f32le', {ANCHOR_LIMIT})
-    pcm = output / 'candidate-short.f32le'
-    result = launch(app, short.master, pcm)
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    check_playback(pcm, short.pictures, short.stereo_pcm, FPS)
-    reject(app, long, output / 'candidate-long.f32le', {ANCHOR_LIMIT})
+    play(app, short, output / 'candidate-short.f32le')
+    play(app, long, output / 'candidate-long.f32le')
 
     verify(app, output / 'existing-25', 25, 64, True)
     verify(app, output / 'existing-30', 30, 48, False)

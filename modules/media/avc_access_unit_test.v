@@ -218,38 +218,47 @@ fn avc_au_test_three_stored(dir string, picture_count int) ! {
 	assert visible.len == picture_count * visible_size && coded.len == picture_count * coded_size
 	assert packets.len == picture_count
 	mut decoder := new_avc_decoder(track)!
-	for index, sample in samples[..6] {
+	for index, sample in samples {
 		assert sample.timescale == 25 && '${sample.dts} ${sample.pts}' == packets[index]
 		display := int(sample.pts - samples[0].pts)
 		show := visible[display * visible_size..(display + 1) * visible_size]
 		full := coded[display * coded_size..(display + 1) * coded_size]
-		if index == 4 {
-			assert sample.dts == 4 && sample.pts == 5
-			refs := decoder.reference or { return error('missing three stored AVC pictures') }
-			assert refs.count == 3 && !refs.latest_b
-			assert refs.pocs[..3].map(it.first_field()) == [8, 4, 0]
-			nal := avc_sample_nal(sample, decoder.length_size)!
-			assert nal[0] == 0x01
+		nal := avc_sample_nal(sample, decoder.length_size)!
+		is_reference := nal[0] & 0x60 != 0
+		if index in [4, 6, 7] {
+			refs := decoder.reference or { return error('missing stored AVC pictures before B') }
+			assert refs.latest_b == (index == 7) && is_reference == (index == 6)
 			mut reader := avc_cabac_vcl_reader(nal)!
-			header := avc_cabac_b_header(mut reader, decoder.sps, decoder.pps, refs, false)!
-			assert header.poc.first_field() == 6
-			assert header.active_l0 == 1 && header.active_l1 == 1
-			assert refs.pocs[header.l0_slots[0]].first_field() == 4
-			assert refs.pocs[header.l1_slots[0]].first_field() == 8
+			header := avc_cabac_b_header(mut reader, decoder.sps, decoder.pps, refs, is_reference)!
+			assert header.active_l0 == 1 && header.active_l1 == 1 && header.spatial_direct
+			assert header.earlier_leaf == (index == 7)
+			l0_poc := refs.pocs[header.l0_slots[0]].first_field()
+			l1_poc := refs.pocs[header.l1_slots[0]].first_field()
+			match index {
+				4 {
+					assert sample.dts == 4 && sample.pts == 5
+					assert refs.pocs[..refs.count].map(it.first_field()) == [8, 4, 0]
+					assert header.poc.first_field() == 6 && l0_poc == 4 && l1_poc == 8
+				}
+				6 {
+					assert sample.dts == 6 && sample.pts == 8
+					assert refs.pocs[..refs.count].map(it.first_field()) == [16, 8, 4, 0]
+					assert header.poc.first_field() == 12 && l0_poc == 8 && l1_poc == 16
+					assert header.marking.adaptive && header.marking.remove_slots == [3, 2]!
+				}
+				else {
+					assert sample.dts == 7 && sample.pts == 7
+					assert refs.pocs[..refs.count].map(it.first_field()) == [12, 16, 8]
+					assert header.poc.first_field() == 10 && l0_poc == 8 && l1_poc == 12
+					assert refs.col_zero[header.l1_slots[0]].len == 40 * 23
+				}
+			}
 		}
-		if index in [2, 4] {
+		if !is_reference {
 			avc_au_test_b_picture(mut decoder, sample, show, full)!
 		} else {
 			avc_au_test_picture(mut decoder, sample, show, full)!
 		}
-	}
-	if picture_count == 16 {
-		// The next picture is a conforming reference B outside this subset.
-		assert samples[6].dts == 6 && samples[6].pts == 8
-		nal := avc_sample_nal(samples[6], decoder.length_size)!
-		assert avc_single_b_slice(nal) && nal[0] & 0x60 != 0
-		avc_au_test_decode_reject(mut decoder, samples[6],
-			'High AVC B picture requires exactly two decoded reference anchors')
 	}
 }
 
