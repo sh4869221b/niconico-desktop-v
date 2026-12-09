@@ -1,0 +1,143 @@
+module main
+
+import crypto.sha256
+import encoding.binary
+import media
+import os
+
+const max_manifest_bytes = 8 * 1024
+const max_init_bytes = 64 * 1024
+const max_segment_bytes = 256 * 1024
+const max_probe_video_pictures = 96
+const max_probe_audio_units = 150
+
+fn check(condition bool, message string) ! {
+	if !condition {
+		return error(message)
+	}
+}
+
+fn read_resource(root string, name string, suffix string, limit int) ![]u8 {
+	check(name.len > suffix.len && name.len < 64 && name.ends_with(suffix),
+		'unsupported local fixture resource name')!
+	for ch in name[..name.len - suffix.len] {
+		check(ch.is_alnum() || ch == `-` || ch == `_`, 'unsupported local fixture resource name')!
+	}
+	path := os.join_path(root, name)
+	check(os.lstat(path)!.get_filetype() == .regular && os.dir(os.real_path(path)) == root,
+		'expected a regular local fixture resource')!
+	mut file := os.open(path)!
+	defer { file.close() }
+	data := file.read_bytes(limit + 1)
+	check(data.len > 0 && data.len <= limit, 'invalid local fixture resource size')!
+	return data
+}
+
+fn read_playlist(root string, name string) !media.Playlist {
+	bytes := read_resource(root, name, '.m3u8', max_manifest_bytes)!
+	return media.parse_split_vod_playlist(bytes.bytestr())
+}
+
+fn open_lane(root string, playlist_name string, codec media.Codec) !media.SplitVodRendition {
+	playlist := read_playlist(root, playlist_name)!
+	init_name := media.split_vod_init_uri(playlist)!
+	init := read_resource(root, init_name, '.mp4', max_init_bytes)!
+	return media.new_split_vod_rendition(playlist, init, codec)
+}
+
+struct PictureDigest {
+	pts  i64
+	hash string
+}
+
+fn record_packet(mut report os.File, lane string, sample media.Sample) ! {
+	report.writeln('${lane},${sample.dts},${sample.pts},${sample.duration}')!
+}
+
+fn video_report(root string, output_dir string, mut rendition media.SplitVodRendition, mut report os.File) !int {
+	mut output := os.create(os.join_path(output_dir, 'video.sha256'))!
+	defer { output.close() }
+	mut decoder := media.new_avc_decoder(rendition.track()!)!
+	mut count := 0
+	for {
+		segment := rendition.next_segment() or { break }
+		data := read_resource(root, segment.uri, '.m4s', max_segment_bytes)!
+		samples := rendition.demux_next(data)!
+		check(samples.len <= max_probe_video_pictures - count, 'probe picture count exceeded')!
+		mut pictures := []PictureDigest{cap: samples.len}
+		for sample in samples {
+			record_packet(mut report, 'video', sample)!
+			frame := decoder.decode(sample)!
+			check(frame.pts == sample.pts && frame.timescale == sample.timescale
+				&& frame.width == 640 && frame.height == 360 && frame.y.len == 230400
+				&& frame.cb.len == 57600 && frame.cr.len == 57600, 'unexpected AVC frame format')!
+			mut digest := sha256.new()
+			digest.write(frame.y)!
+			digest.write(frame.cb)!
+			digest.write(frame.cr)!
+			pictures << PictureDigest{frame.pts, digest.sum([]u8{}).hex()}
+		}
+		pictures.sort(a.pts < b.pts)
+		for picture in pictures {
+			output.writeln('${picture.pts} ${picture.hash}')!
+		}
+		count += samples.len
+	}
+	return count
+}
+
+fn audio_report(root string, output_dir string, mut rendition media.SplitVodRendition, mut report os.File) !int {
+	mut output := os.create(os.join_path(output_dir, 'audio.s16le'))!
+	defer { output.close() }
+	mut decoder := media.new_aac_decoder(rendition.track()!)!
+	mut pcm := []u8{len: 4096}
+	mut count := 0
+	for {
+		segment := rendition.next_segment() or { break }
+		data := read_resource(root, segment.uri, '.m4s', max_segment_bytes)!
+		samples := rendition.demux_next(data)!
+		check(samples.len <= max_probe_audio_units - count, 'probe AAC unit count exceeded')!
+		for sample in samples {
+			record_packet(mut report, 'audio', sample)!
+			check(sample.duration == 1024 && sample.timescale == 48000,
+				'unexpected AAC sample clock')!
+			frame := decoder.decode(sample)!
+			check(frame.pts == sample.pts && frame.timescale == 48000 && frame.sample_rate == 48000
+				&& frame.channels == 2 && frame.pcm.len == 2048, 'unexpected AAC frame format')!
+			for index, component in frame.pcm {
+				binary.little_endian_put_u16(mut pcm[index * 2..index * 2 + 2], u16(component))
+			}
+			check(output.write(pcm)! == pcm.len, 'incomplete PCM output write')!
+		}
+		count += samples.len
+	}
+	return count
+}
+
+fn run(root string, output_dir string) ! {
+	master := read_playlist(root, 'master.m3u8')!
+	selection := media.select_split_vod(master, 0, 'Tone')!
+	mut video := open_lane(root, selection.video_uri, .avc)!
+	mut audio := open_lane(root, selection.audio_uri, .aac)!
+	check(!os.exists(output_dir) && !os.is_link(output_dir), 'output directory must be new')!
+	os.mkdir(output_dir, mode: 0o700)!
+	mut packets := os.create(os.join_path(output_dir, 'packets.csv'))!
+	defer { packets.close() }
+	video_count := video_report(root, output_dir, mut video, mut packets)!
+	audio_count := audio_report(root, output_dir, mut audio, mut packets)!
+	span := media.split_vod_overlap(video, audio)!
+	println(
+		'video=${video_count} audio=${audio_count} common=${span.start.ticks}/${span.start.timescale}..' +
+		'${span.end.ticks}/${span.end.timescale}')
+}
+
+fn main() {
+	if os.args.len != 3 || !os.is_dir(os.args[1]) {
+		eprintln('usage: standard_vod_probe /path/to/generated/fixture /path/to/new/output-directory')
+		exit(2)
+	}
+	run(os.real_path(os.args[1]), os.args[2]) or {
+		eprintln(err.msg())
+		exit(1)
+	}
+}
