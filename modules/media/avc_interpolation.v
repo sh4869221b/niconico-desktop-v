@@ -179,10 +179,23 @@ fn avc_predict_plane_into(plane AvcReferencePlane, part AvcPartition, motion Avc
 		return error('AVC reference taps exceed picture boundaries forbidden by the VUI')
 	}
 	if frac_x == 0 && frac_y == 0 && in_picture {
+		// Check the full rectangles once. The reference and destination
+		// may use different strides (for example, packed B prediction).
+		src_start := i64(y) * plane.width + x
+		last_row := i64(part.height) - 1
+		src_end := src_start + last_row * plane.width + part.width
+		dst_end := i64(start) + last_row * stride + part.width
+		if part.width <= 0 || part.height <= 0 || plane.width < part.width || src_start < 0
+			|| src_end > plane.samples.len || start < 0 || stride < part.width
+			|| dst_end > output.len {
+			return error('AVC integer prediction rectangle exceeds its plane')
+		}
 		for row in 0 .. part.height {
 			dst := start + row * stride
-			src := (y + row) * plane.width + x
-			copy(mut output[dst..dst + part.width], plane.samples[src..src + part.width])
+			src := int(src_start) + row * plane.width
+			unsafe {
+				vmemmove(&output[dst], &plane.samples[src], part.width)
+			}
 		}
 		return
 	}

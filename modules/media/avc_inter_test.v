@@ -411,6 +411,40 @@ fn test_avc_inter_rejects_motion_forbidden_by_vui() ! {
 	assert inter_pixels(decoder.decode(samples[73])!) == first // Zero is still allowed.
 }
 
+fn test_avc_inter_integer_copy_uses_checked_separate_strides() ! {
+	storage := []u8{len: 50, init: u8(index)}
+	reference := storage[1..49]
+	plane := AvcReferencePlane{reference, 8, 6}
+	part := AvcPartition{3, 2, 2, 2}
+	motion := AvcMotion{-8, 16}
+	// Integer chroma motion reaches the last coded row.
+	mut packed := []u8{len: 4}
+	avc_predict_plane_into(plane, part, motion, true, false, 0, 2, mut packed)!
+	assert packed == [u8(35), 36, 43, 44]
+
+	sentinel := u8(255)
+	mut strided := []u8{len: 8, init: sentinel}
+	avc_predict_plane_into(plane, part, motion, true, false, 1, 4, mut strided)!
+	assert strided == [sentinel, 35, 36, sentinel, sentinel, 43, 44, sentinel]
+
+	short_reference := AvcReferencePlane{reference[..43], 8, 6}
+	mut untouched := []u8{len: 8, init: sentinel}
+	mut rejected := false
+	avc_predict_plane_into(short_reference, part, motion, true, false, 1, 4, mut untouched) or {
+		assert err.msg() == 'AVC integer prediction rectangle exceeds its plane'
+		rejected = true
+	}
+	assert rejected && untouched == []u8{len: 8, init: sentinel}
+	for stride in [6, 2147483647] {
+		avc_predict_plane_into(plane, part, motion, true, false, 1, stride, mut untouched) or {
+			assert err.msg() == 'AVC integer prediction rectangle exceeds its plane'
+			assert untouched == []u8{len: 8, init: sentinel}
+			continue
+		}
+		assert false, 'integer prediction accepted an undersized destination'
+	}
+}
+
 fn test_avc_inter_negative_motion_phases() {
 	for scale in [4, 8] {
 		base, phase := avc_motion_phase(-1, scale)
