@@ -5,6 +5,8 @@ const path_error = 'ローカル HLS は選択先内の明確な相対参照に�
 pub fn supported() bool {
 	$if linux {
 		return true
+	} $else $if windows && amd64 {
+		return true
 	} $else {
 		return false
 	}
@@ -64,8 +66,10 @@ fn master_path(path string) !(string, string) {
 @[heap]
 pub struct Source {
 mut:
-	fd      int = -1
-	proc_fd int = -1
+	fd       int = -1
+	proc_fd  int = -1
+	win_dirs []voidptr
+	win_root string
 pub:
 	master string
 }
@@ -73,8 +77,10 @@ pub:
 pub fn open(path string) !&Source {
 	$if linux {
 		return open_linux(path)
+	} $else $if windows && amd64 {
+		return open_windows(path)
 	} $else {
-		return error('ローカル分離 HLS の安全なファイル読み込みは Linux のみ対応です。')
+		return error('ローカル分離 HLS の安全なファイル読み込みは Linux と Windows x64 に対応します。')
 	}
 }
 
@@ -84,8 +90,13 @@ pub fn (src Source) read(path string, extension string, limit int) ![]u8 {
 			return error('ローカル素材の読み込み条件が無効です。')
 		}
 		return src.read_linux(resolve('', path, extension)!, limit)
+	} $else $if windows && amd64 {
+		if src.win_dirs.len == 0 || limit <= 0 || limit > 256 * 1024 {
+			return error('ローカル素材の読み込み条件が無効です。')
+		}
+		return src.read_windows(resolve('', path, extension)!, limit)
 	} $else {
-		return error('ローカル分離 HLS の安全なファイル読み込みは Linux のみ対応です。')
+		return error('ローカル分離 HLS の安全なファイル読み込みは Linux と Windows x64 に対応します。')
 	}
 }
 
@@ -97,5 +108,8 @@ pub fn (mut src Source) close() {
 			src.fd = -1
 			src.proc_fd = -1
 		}
+	} $else $if windows && amd64 {
+		close_win_dirs(src.win_dirs)
+		src.win_dirs.clear()
 	}
 }

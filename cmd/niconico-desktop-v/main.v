@@ -31,6 +31,15 @@ mut:
 }
 
 fn main() {
+	$if local_vod_ci ? {
+		if os.args.len == 4 && os.args[1] == '--local-split-vod-check' {
+			check_local_vod(os.args[2], os.args[3]) or {
+				eprintln('local rejected: ${err.msg()}')
+				exit(1)
+			}
+			return
+		}
+	}
 	local_split := '--local-split-vod' in os.args
 	if local_split {
 		if os.args.len != 2 {
@@ -38,7 +47,7 @@ fn main() {
 			exit(1)
 		}
 		if !localvod.supported() {
-			eprintln('Local split HLS requires Linux openat2 file confinement.')
+			eprintln('ローカル分離 HLS は Linux と Windows x64 に対応します。')
 			exit(1)
 		}
 	}

@@ -10,6 +10,7 @@ on:
       - feat/v-resume-split-vod-gui-boundary-20261209
       - feat/v-resume-guest-readiness-20261209
       - feat/v-resume-local-playback-20261209
+      - feat/v-resume-windows-local-playback-20261209
 
 permissions:
   contents: read
@@ -70,7 +71,7 @@ jobs:
           }
 
       - name: Pin official UI and build and test the x64 diagnostic player
-        if: github.ref_name == 'feat/v-resume-split-vod-gui-20261209' || github.ref_name == 'feat/v-resume-split-vod-endurance-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-seek-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-boundary-20261209' || github.ref_name == 'feat/v-resume-guest-readiness-20261209' || github.ref_name == 'feat/v-resume-local-playback-20261209'
+        if: github.ref_name == 'feat/v-resume-split-vod-gui-20261209' || github.ref_name == 'feat/v-resume-split-vod-endurance-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-seek-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-boundary-20261209' || github.ref_name == 'feat/v-resume-guest-readiness-20261209' || github.ref_name == 'feat/v-resume-local-playback-20261209' || github.ref_name == 'feat/v-resume-windows-local-playback-20261209'
         env:
           UI_REVISION: 2f6fd14e67cf3da8cae1dff162493b762ffc8289
         run: |
@@ -89,7 +90,13 @@ jobs:
             v -arch amd64 -cc gcc -d demo_audio -path $moduleSearchPath "cmd/niconico-desktop-v/$test"
           }
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
-          v -arch amd64 -cc gcc -d demo_audio -d stream_trace -path $moduleSearchPath -o $exe cmd/niconico-desktop-v
+          if ($env:GITHUB_REF_NAME -eq 'feat/v-resume-windows-local-playback-20261209') {
+            $env:NICO_LOCAL_VOD_WINDOWS_TEST = $env:RUNNER_TEMP
+            v -arch amd64 -cc gcc test modules/localvod/paths_test.v modules/localvod/windows_paths_test.v modules/localvod/files_windows_test.v modules/media/local_hls_test.v
+            v -prod -arch amd64 -cc gcc -cflags '-fno-lto' -d demo_audio -d local_vod_ci -path $moduleSearchPath -o $exe cmd/niconico-desktop-v
+          } else {
+            v -arch amd64 -cc gcc -d demo_audio -d stream_trace -path $moduleSearchPath -o $exe cmd/niconico-desktop-v
+          }
           $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
           try {
             if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }
@@ -111,4 +118,58 @@ jobs:
             if ($process.ExitCode -ne 1 -or (Get-Content -Raw $stderr) -notmatch 'Linux openat2') {
               throw 'Expected the Windows local HLS guard'
             }
+          }
+
+      - name: Compare native local playback and reject unsafe paths on NTFS
+        if: github.ref_name == 'feat/v-resume-windows-local-playback-20261209'
+        env:
+          FFMPEG_SHA256: 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $env:FFMPEG_SHA256) {
+            throw 'Test FFmpeg archive SHA-256 mismatch'
+          }
+          7z x $archive "-o$env:RUNNER_TEMP" -y
+          $env:PATH = "$(Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-essentials_build/bin');$env:PATH"
+          python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
+          python -B tests/standard_vod/local_headless.py (Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe') (Join-Path $env:RUNNER_TEMP 'local-vod-evidence')
+
+
+      - name: Observe the regular diagnostic window when a desktop is available
+        if: github.ref_name == 'feat/v-resume-windows-local-playback-20261209'
+        run: |
+          if (![Environment]::UserInteractive) {
+            Write-Output 'Window check unavailable: the runner session is noninteractive.'
+            return
+          }
+          $font = @('meiryo.ttc', 'YuGothR.ttc', 'msgothic.ttc', 'arial.ttf') |
+            ForEach-Object { Join-Path "$env:WINDIR/Fonts" $_ } |
+            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (!$font) {
+            Write-Output 'Window check unavailable: no installed font for the startup probe.'
+            return
+          }
+          $env:NICONICO_UI_FONT = $font
+          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+          $stderr = Join-Path $env:RUNNER_TEMP 'windows-local-ui-stderr.txt'
+          $process = Start-Process -FilePath $exe -ArgumentList '--local-split-vod' -RedirectStandardError $stderr -PassThru
+          try {
+            $limit = (Get-Date).AddSeconds(10)
+            while (!$process.HasExited -and (Get-Date) -lt $limit) {
+              $process.Refresh()
+              if ($process.MainWindowHandle -ne 0 -and $process.MainWindowTitle -like 'Niconico Desktop V*') {
+                Write-Output 'Official local-mode window opened. This probe does not simulate playback or use audio.'
+                $null = $process.CloseMainWindow()
+                $null = $process.WaitForExit(3000)
+                return
+              }
+              Start-Sleep -Milliseconds 200
+            }
+            Write-Output "Window check unavailable: no app window observed (session $($process.SessionId))."
+            if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr -Tail 8 }
+          } finally {
+            if (!$process.HasExited) { $process.Kill() }
+            $process.Dispose()
           }

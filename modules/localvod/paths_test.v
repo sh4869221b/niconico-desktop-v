@@ -24,8 +24,8 @@ fn test_absolute_master_name() ! {
 	}
 }
 
-fn test_non_linux_has_no_local_file_backend() {
-	$if !linux {
+fn test_unsupported_platform_has_no_local_file_backend() {
+	$if !linux && !(windows && amd64) {
 		assert !supported()
 		if _ := open('/tmp/master.m3u8') {
 			assert false
