@@ -200,14 +200,10 @@ pub fn (mut s SplitVodStream) pull(video_slots int) !VodStreamEvent {
 	}
 	if s.seek.generation != 0 {
 		if s.seek.video_pending {
-			return s.require_fragment(.avc, s.video.next_segment() or {
-				return error('split VOD seek video fragment is missing')
-			})
+			return s.require_fragment(.avc, s.video.playlist.segments[s.seek.video_index])
 		}
 		if s.seek.audio_pending {
-			return s.require_fragment(.aac, s.audio.next_segment() or {
-				return error('split VOD seek audio fragment is missing')
-			})
+			return s.require_fragment(.aac, s.audio.playlist.segments[s.seek.audio_index])
 		}
 		if !s.seek.video_primed {
 			required := s.preroll_video(video_slots)!
@@ -271,6 +267,9 @@ pub fn (mut s SplitVodStream) supply(need VodStreamNeed, data []u8) ! {
 	}
 	if request.codec == .avc {
 		mut cursor := s.video
+		if s.seek.video_pending {
+			cursor.index = s.seek.video_index
+		}
 		samples := cursor.demux_from(data, s.seek.video_pending || cursor.index == 0)!
 		order := vod_sample_order(samples, .avc, 0)!
 		if s.seek.video_pending {
@@ -285,6 +284,9 @@ pub fn (mut s SplitVodStream) supply(need VodStreamNeed, data []u8) ! {
 		s.seek.video_pending = false
 	} else {
 		mut cursor := s.audio
+		if s.seek.audio_pending {
+			cursor.index = s.seek.audio_index
+		}
 		samples := cursor.demux_from(data, s.seek.audio_pending || cursor.index == 0)!
 		order := vod_sample_order(samples, .aac, s.aac.config.rate)!
 		next := if s.seek.audio_pending { s.prepare_seek_audio(samples)! } else { 0 }

@@ -17,9 +17,11 @@ struct VodSeekVideoStart {
 }
 
 struct VodStreamSeek {
-	generation u64
-	target     VodTime
-	audio_from i64
+	generation  u64
+	target      VodTime
+	audio_from  i64
+	video_index int
+	audio_index int
 mut:
 	video_pending bool
 	audio_pending bool
@@ -47,11 +49,11 @@ pub fn new_split_vod_seek(video SplitVodRendition, audio SplitVodRendition, poin
 		generation:    point.generation
 		target:        point.target
 		audio_from:    vod_seek_audio_tick(point.target, rate)!
+		video_index:   point.video_segment
+		audio_index:   point.audio_segment
 		video_pending: true
 		audio_pending: true
 	}
-	stream.video.index = point.video_segment
-	stream.audio.index = point.audio_segment
 	return stream
 }
 
