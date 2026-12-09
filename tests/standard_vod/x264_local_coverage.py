@@ -47,9 +47,7 @@ class Fixture:
     composition_bias: int
 
 
-def generate(case, source, preset, params):
-    case.mkdir()
-    native = case / 'native.mp4'
+def encode_native(native, source, preset, params):
     encode = ['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', source,
               '-frames:v', str(PICTURES), '-c:v', 'libx264', '-preset', preset,
               '-crf', '23', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
@@ -59,6 +57,15 @@ def generate(case, source, preset, params):
     encode.extend(('-movflags', 'empty_moov+default_base_moof+frag_every_frame',
                    '-use_editlist', '0', str(native)))
     subprocess.run(encode, check=True)
+
+
+def generate(case, source, preset, params, *, native_source=None, dimensions=(640, 360)):
+    case.mkdir()
+    native = case / 'native.mp4'
+    if native_source is None:
+        encode_native(native, source, preset, params)
+    else:
+        shutil.copyfile(native_source, native)
     data = native.read_bytes()
     first_moof = next(lo - 8 for kind, lo, _ in boxes(data, 0, len(data)) if kind == b'moof')
     packets = json.loads(subprocess.check_output(
@@ -78,7 +85,7 @@ def generate(case, source, preset, params):
     master.write_text(
         '#EXTM3U\n#EXT-X-VERSION:7\n'
         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="s",NAME="Tone",URI="audio/main.m3u8"\n'
-        '#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=640x360,AUDIO="s"\n'
+        f'#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION={dimensions[0]}x{dimensions[1]},AUDIO="s"\n'
         'video/main.m3u8\n', encoding='ascii', newline='\n')
     init = single_track_init(data[:first_moof], 1)
     # Shift the source clock to share an epoch with the AAC lane. Keep the
@@ -88,6 +95,8 @@ def generate(case, source, preset, params):
     ai, au = audio_source(PICTURES * RATE // (FPS * 1024), 431, 773)
     audio = write_lane(root / 'audio/main.m3u8', ai, au, RATE, 1024, len(au),
                        (FPS + origin + bias) * RATE // FPS, False)
+    if dimensions != (640, 360):
+        return Fixture(master, [], b'', units, bias)
     timing, pts, yuv = oracle(video, 'video', FPS)
     assert timing == [(FPS + p['dts'], FPS + bias + p['pts'], 1) for p in packets]
     assert pts == sorted(FPS + bias + p['pts'] for p in packets)

@@ -1,0 +1,98 @@
+name: V 0.5.3 x264 tail compatibility validation
+
+on:
+  push:
+    branches: [feat/v053-avc360-windows-validation-20261209]
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE: bcee47ca1ea5bdaf90606f3106c4f7581c6ca416
+
+jobs:
+  synthesize:
+    if: github.repository == 'sh4869221b/niconico-desktop-v'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate the synthetic r3108 source pixels and encoded packets
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg python3-numpy libx264-164=2:0.164.3108+git31e19f9-1
+          /usr/bin/python3 -B tests/standard_vod/windows_x264_coverage.py prepare "$RUNNER_TEMP/r3108"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: synthetic-avc-r3108
+          path: ${{ runner.temp }}/r3108/
+          retention-days: 7
+          if-no-files-found: error
+
+  windows:
+    if: github.repository == 'sh4869221b/niconico-desktop-v'
+    needs: synthesize
+    name: Windows x64 x264 coverage (${{ matrix.encoder }})
+    runs-on: windows-2022
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        encoder: [portable-r3108, native-gyan]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: matrix.encoder == 'portable-r3108'
+        with:
+          name: synthetic-avc-r3108
+          path: ${{ runner.temp }}/r3108
+      - name: Pin the source, compiler and independent Windows oracle
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          git fetch --no-tags --depth=1 origin $env:CANDIDATE
+          git diff --exit-code $env:CANDIDATE -- cmd modules tools/toolchain
+          Write-Output "Candidate $env:CANDIDATE; tested checkout $env:GITHUB_SHA; application tree $(git rev-parse HEAD:cmd/niconico-desktop-v); module tree $(git rev-parse HEAD:modules)"
+          $mingw = 'C:\mingw64\bin'
+          if ((& (Join-Path $mingw 'gcc.exe') -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
+          python -B tools/toolchain/development.py setup
+          $root = $env:RUNNER_TEMP
+          $archive = Join-Path $root 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') {
+            throw 'Test FFmpeg archive SHA-256 mismatch'
+          }
+          7z x $archive "-o$root" -y
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $root 'ffmpeg-9.1-essentials_build/bin')
+          $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
+          if ((Get-FileHash -LiteralPath $font -Algorithm SHA256).Hash -ine '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5') { throw 'Test font SHA-256 mismatch' }
+          python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
+      - name: Build and verify the candidate player
+        env:
+          ENCODER: ${{ matrix.encoder }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $exe = Join-Path $root 'NiconicoDesktopV.exe'
+          $screenFlags = @('-no-prod-options', '-arch', 'amd64', '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm')
+          python -B tools/toolchain/development.py build --d3d11 --output $exe -- @screenFlags -d local_vod_ci -d local_vod_ui_probe
+          Write-Output "Candidate $env:CANDIDATE; player SHA-256 $((Get-FileHash -LiteralPath $exe).Hash)"
+          $options = @()
+          if ($env:ENCODER -eq 'portable-r3108') {
+            $options = @('--sources', (Join-Path $root 'r3108'))
+            if ([Environment]::UserInteractive) {
+              $options += @('--font', (Join-Path $root 'NotoSansCJKjp-Regular.otf'))
+            } else {
+              Write-Output 'D3D11 short coverage unavailable: desktop not interactive'
+            }
+          }
+          python -B tests/standard_vod/windows_x264_coverage.py verify $exe (Join-Path $root 'coverage') @options

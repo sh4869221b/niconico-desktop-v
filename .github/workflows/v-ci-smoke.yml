@@ -2,7 +2,7 @@ name: V 0.5.3 development smoke
 
 on:
   push:
-    branches: [dev/v0.5.3]
+    branches: [dev/v0.5.3, feat/v053-avc360-windows-validation-20261209]
   pull_request:
     branches: [dev/v0.5.3]
 
@@ -48,6 +48,12 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          if ($env:GITHUB_REF_NAME -eq 'feat/v053-avc360-windows-validation-20261209') {
+            $candidate = 'bcee47ca1ea5bdaf90606f3106c4f7581c6ca416'
+            git fetch --no-tags --depth=1 origin $candidate
+            git diff --exit-code $candidate -- cmd modules tools/toolchain
+            Write-Output "Candidate $candidate; tested checkout $env:GITHUB_SHA; application tree $(git rev-parse HEAD:cmd/niconico-desktop-v); module tree $(git rev-parse HEAD:modules)"
+          }
           python -B tools/toolchain/development.py setup
 
       - name: Run module, player and PCM tests
