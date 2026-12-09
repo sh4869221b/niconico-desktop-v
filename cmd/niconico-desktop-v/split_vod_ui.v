@@ -28,6 +28,7 @@ mut:
 	wants_play      bool
 	device_failed   bool
 	position_status string
+	local_probe     &LocalVodUiProbe = unsafe { nil }
 }
 
 fn new_split_playback(port int, generation u64, seek_fixture bool, point ?SplitSeekFixturePoint, local_path string) &SplitVodPlayback {
@@ -111,6 +112,20 @@ fn (mut view SplitVodView) split_layout() &ui.Stack {
 				ui.button(id: 'local-open', text: '開く', on_click: view.open_local_button),
 			]
 		)
+		$if local_vod_ui_probe ? {
+			heights << f64(38)
+			widgets << ui.row(
+				widths:   [140.0]
+				heights:  ui.stretch
+				children: [
+					ui.button(
+						id:       'local-play'
+						text:     '再生 / 一時停止'
+						on_click: view.play_button
+					),
+				]
+			)
+		}
 	}
 	if view.seek_fixture {
 		heights << [f64(28), 42, 42]
@@ -193,6 +208,11 @@ fn (mut view SplitVodView) open_local(path string) {
 		return
 	}
 	view.replace_playback(new_split_playback(0, view.playback.generation + 1, false, none, path))
+	$if local_vod_ui_probe ? {
+		if view.local_probe != unsafe { nil } {
+			view.local_probe.opened()
+		}
+	}
 	view.wants_play = true
 	view.begin_worker()
 }
@@ -202,12 +222,27 @@ fn (mut view SplitVodView) retry_button(_ &ui.Button) {
 }
 
 fn (mut view SplitVodView) play_button(_ &ui.Button) {
-	if !view.fixture_proved || view.playback.snapshot().failure != '' {
+	state := view.playback.snapshot()
+	if state.failure != '' {
+		return
+	}
+	if view.local_mode && view.local_probe != unsafe { nil } {
+		if !view.started
+			|| (state.finished && view.playback.queue.queued_frames() == 0
+			&& view.playback.occupancy() == 0) {
+			return
+		}
+	} else if !view.fixture_proved {
 		return
 	}
 	view.wants_play = !view.wants_play
 	if view.started {
 		view.playback.queue.set_running(view.wants_play)
+	}
+	$if local_vod_ui_probe ? {
+		if view.local_probe != unsafe { nil } {
+			view.local_probe.control(view.wants_play, view.playback.queue.read_frames())
+		}
 	}
 }
 
@@ -260,6 +295,9 @@ fn (mut view SplitVodView) init(window &ui.Window) {
 		mag_filter: .nearest
 	)
 	if view.local_mode {
+		$if local_vod_ui_probe ? {
+			view.local_probe = new_local_vod_ui_probe()
+		}
 		return
 	}
 	if !view.seek_fixture {
@@ -273,10 +311,21 @@ fn (mut view SplitVodView) init(window &ui.Window) {
 
 fn (mut view SplitVodView) close(_ &ui.Window) {
 	view.retire_generation()
+	$if local_vod_ui_probe ? {
+		if view.local_probe != unsafe { nil } {
+			view.local_probe.close()
+			view.local_probe = unsafe { nil }
+		}
+	}
 }
 
 fn (mut view SplitVodView) retire_generation() {
 	stdatomic.store_u64(&view.playback.epoch.value, 0)
+	$if local_vod_ui_probe ? {
+		if view.local_probe != unsafe { nil } {
+			view.local_probe.join_clock()
+		}
+	}
 	view.sink.stop()
 	if worker := view.worker {
 		worker.wait()
@@ -291,6 +340,11 @@ fn (mut view SplitVodView) retire_generation() {
 }
 
 fn (mut view SplitVodView) draw(window &ui.Window) {
+	$if local_vod_ui_probe ? {
+		if view.local_probe != unsafe { nil } {
+			view.local_probe.before_draw()
+		}
+	}
 	mut playback := view.playback
 	state := playback.snapshot()
 	if state.fixture_proved {
@@ -319,6 +373,11 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 			graphics.update_pixel_data(view.texture, view.rgba.data)
 			view.has_image = true
 			view.visible_end = picture.end
+			$if local_vod_ui_probe ? {
+				if view.local_probe != unsafe { nil } {
+					view.local_probe.picture(picture, state.origin, read)
+				}
+			}
 			$if stream_trace ? {
 				now := time.sys_mono_now()
 				digest := sha256.sum(view.rgba).hex()
@@ -341,6 +400,16 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 		if width > 0 && height > 0 {
 			window.get_ui().gg.draw_image_by_id(f32(canvas.x + (canvas.width - width) / 2), f32(
 				canvas.y + (canvas.height - height) / 2), f32(width), f32(height), view.texture)
+			$if local_vod_ui_probe ? {
+				if view.local_probe != unsafe { nil } {
+					view.local_probe.draw_marker(window.get_ui().gg)
+				}
+			}
+		}
+	}
+	$if local_vod_ui_probe ? {
+		if view.local_probe != unsafe { nil } {
+			view.local_probe.sample(window, read, written, playback.occupancy())
 		}
 	}
 	stage := if view.local_mode && playback.local_path == '' {
@@ -354,7 +423,8 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 	} else if view.started && state.finished && read == written && playback.occupancy() == 0 {
 		view.wants_play = false
 		'再生完了'
-	} else if view.seek_fixture && !view.wants_play && state.configured {
+	} else if (view.seek_fixture || view.local_probe != unsafe { nil }) && !view.wants_play
+		&& state.configured {
 		if view.started {
 			'一時停止'
 		} else {
@@ -369,6 +439,11 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 		view.stage = stage
 		mut label := window.get_or_panic[ui.Label]('split-status')
 		label.set_text(stage)
+		$if local_vod_ui_probe ? {
+			if view.local_probe != unsafe { nil } {
+				view.local_probe.stage(stage, read, written)
+			}
+		}
 		$if stream_trace ? {
 			println('split stage ${time.sys_mono_now()} ${read} ${stage}')
 			if view.seek_fixture {
@@ -386,8 +461,21 @@ fn (mut view SplitVodView) start_audio(mut playback SplitVodPlayback, read i64) 
 		if view.device_failed {
 			return
 		}
+		$if local_vod_ui_probe ? {
+			if view.local_probe != unsafe { nil } && view.local_probe.software_clock {
+				view.local_probe.start_clock(playback.queue, playback.epoch, playback.generation)
+				view.started = true
+				playback.queue.set_running(true)
+				return
+			}
+		}
 		view.device = view.sink.start(playback.queue)
 		view.device_failed = !view.device
+		$if local_vod_ui_probe ? {
+			if view.local_probe != unsafe { nil } {
+				view.local_probe.log('audio_api ${int(view.device)} ${local_probe_now()}')
+			}
+		}
 		if !view.device {
 			return
 		}

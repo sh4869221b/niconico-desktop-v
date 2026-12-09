@@ -1,0 +1,172 @@
+name: Compare Windows local GUI on V 0.5.2 and 0.5.3
+
+on:
+  push:
+    branches:
+      - feat/v-resume-windows-ui-v053-compat-20261209
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'sh4869221b/niconico-desktop-v'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SOURCE_SHA: e37b964ed1402f0e7f9cc7b36fea3ef6f57f7397
+      UI052_SHA: 2f6fd14e67cf3da8cae1dff162493b762ffc8289
+      UI053_SHA: 1042ba31b0d4b07eca0b221f58bcc5940a2307f8
+      V052_SHA: 7647ce1c6fad63b5578bc07883139906de74b2f8
+      V053_SHA: c53fad065b549fcb50406f59aeea1b1c320541af
+      V052_ZIP: 5f1d619b6b04a2b54b4ad21826a25bdcba2acf75a941c8f72fc95672b6b064ca
+      V053_ZIP: a77196c097ca6a720c4d03bb46fc398429afc2dc05a25bf597972f9ff41d7274
+      FONT_SHA256: 68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5
+      FFMPEG_SHA256: 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify the fixed app source, runner and comparison inputs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          git fetch --no-tags --depth=1 origin $env:SOURCE_SHA
+          $allowed = @('.github/workflows/v-windows-ui-v053.yml',
+                       'cmd/niconico-desktop-v/local_vod_ui_probe.v',
+                       'cmd/niconico-desktop-v/local_vod_ui_probe_d_local_vod_ui_probe.c.v',
+                       'cmd/niconico-desktop-v/split_vod_ui.v',
+                       'docs/media/windows-local-presentation.md',
+                       'docs/media/windows-ui-v053-compat-comparison.md',
+                       'tests/standard_vod/windows_presentation.py',
+                       'tests/standard_vod/windows_presentation_compare.py')
+          $delta = @(git diff --name-only $env:SOURCE_SHA HEAD | Where-Object { $_ -cnotin $allowed })
+          if ($delta.Count) { throw ('Unexpected differences from the fixed source: ' + ($delta -join ', ')) }
+
+          $root = Join-Path $env:RUNNER_TEMP 'v-compare'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "V_COMPARE_ROOT=$root"
+          $gcc = 'C:\mingw64\bin\gcc.exe'
+          if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
+          & $gcc --version | Select-Object -First 1
+          Get-FileHash -LiteralPath $gcc -Algorithm SHA256 | Select-Object -ExpandProperty Hash
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Split-Path -Parent $gcc)
+          Write-Output "Runner image $env:ImageOS $env:ImageVersion; UserInteractive=$([Environment]::UserInteractive)"
+          Get-Service Audiosrv, AudioEndpointBuilder | Select-Object Name, Status | Format-Table
+          python -B tests/standard_vod/windows_presentation.py --capabilities
+
+          $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
+          if ((Get-FileHash -LiteralPath $font -Algorithm SHA256).Hash -ine $env:FONT_SHA256) {
+            throw 'Test font SHA-256 mismatch'
+          }
+
+          $ffmpeg = Join-Path $root 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $ffmpeg
+          if ((Get-FileHash -LiteralPath $ffmpeg -Algorithm SHA256).Hash -ine $env:FFMPEG_SHA256) {
+            throw 'Test FFmpeg archive SHA-256 mismatch'
+          }
+          7z x $ffmpeg "-o$root" -y
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $root 'ffmpeg-9.1-essentials_build/bin')
+
+      - name: Build both GUI binaries with release-specific V directories
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:V_COMPARE_ROOT
+          $versions = @(
+            @{ Name = '0.5.2'; Commit = $env:V052_SHA; Digest = $env:V052_ZIP; Ui = $env:UI052_SHA; Patch = $false },
+            @{ Name = '0.5.3'; Commit = $env:V053_SHA; Digest = $env:V053_ZIP; Ui = $env:UI053_SHA; Patch = $true }
+          )
+          foreach ($version in $versions) {
+            $name = $version.Name
+            $pin = git ls-remote --tags https://github.com/vlang/v.git "refs/tags/$name"
+            if ($pin -cne "$($version.Commit)`trefs/tags/$name") { throw "Unexpected V $name release tag" }
+            $dir = Join-Path $root $name
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            $archive = Join-Path $dir 'v_windows.zip'
+            Invoke-WebRequest -Uri "https://github.com/vlang/v/releases/download/$name/v_windows.zip" -OutFile $archive
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $version.Digest) {
+              throw "Unexpected V $name Windows ZIP SHA-256"
+            }
+            $distribution = Join-Path $dir 'distribution'
+            Expand-Archive -LiteralPath $archive -DestinationPath $distribution
+            $compiler = Join-Path $distribution 'v/v.exe'
+            $env:VMODULES = Join-Path $dir 'vmodules'
+            $env:VCACHE = Join-Path $dir 'vcache'
+            $env:VTMP = Join-Path $dir 'vtmp'
+            $env:V3CACHE = Join-Path $dir 'v3cache'
+            Remove-Item Env:VFLAGS -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Path $env:VMODULES, $env:VCACHE, $env:VTMP, $env:V3CACHE | Out-Null
+            $ui = Join-Path $env:VMODULES 'ui'
+            git init --quiet $ui
+            git -C $ui config core.autocrlf false
+            git -C $ui fetch --no-tags --depth=1 https://github.com/vlang/ui.git $version.Ui
+            git -C $ui checkout --quiet --detach FETCH_HEAD
+            if ((git -C $ui rev-parse HEAD) -cne $version.Ui) { throw "Unexpected UI revision for V $name" }
+            $audioAbi = @()
+            if ($version.Patch) {
+              git -C $ui apply (Join-Path $env:GITHUB_WORKSPACE 'tools/toolchain/ui-v053-compat.patch')
+            } else {
+              $audioAbi = @('-d', 'legacy_sokol_audio_abi')
+            }
+            Write-Output "V $name UI $($version.Ui), compatibility patch: $($version.Patch)"
+            $actual = (& $compiler version | Out-String).Trim()
+            if (!$actual.StartsWith("V $name ") -or !$actual.Contains($version.Commit.Substring(0, 7))) {
+              throw "Unexpected compiler $actual"
+            }
+
+            $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
+            $exe = Join-Path $dir 'NiconicoDesktopV.exe'
+            $flags = @('-prod', '-no-prod-options', '-showcc', '-arch', 'amd64', '-cc', 'gcc',
+                       '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm',
+                       '-d', 'demo_audio', '-d', 'local_vod_ci', '-d', 'local_vod_ui_probe', '-d', 'sokol_d3d11') +
+                     $audioAbi + @(
+                       '-path', "$modules|@vlib|@vmodules", '-o', $exe, 'cmd/niconico-desktop-v')
+            Write-Output "$actual; VMODULES=$env:VMODULES; VCACHE=$env:VCACHE; VTMP=$env:VTMP; V3CACHE=$env:V3CACHE"
+            Write-Output "Building $compiler $flags"
+            $log = Join-Path $dir 'build.log'
+            $PSNativeCommandUseErrorActionPreference = $false
+            & $compiler @flags *> $log
+            $code = $LASTEXITCODE
+            $PSNativeCommandUseErrorActionPreference = $true
+            if ($code -ne 0 -or !(Test-Path -LiteralPath $exe)) {
+              Write-Output "V $name build failed with exit $code"
+              Select-String -LiteralPath $log -Pattern 'error:','compiler error','panic' -Context 1,4 |
+                Select-Object -First 12 | ForEach-Object { $_.ToString() }
+              Get-Content -LiteralPath $log -Tail 20
+              continue
+            }
+            $ccOutput = Get-Content -LiteralPath $log | Where-Object { $_ -match '-O3|-flto|-fno-lto|gcc.*\.exe' }
+            $ccOutput
+            $ccFlags = $ccOutput -join ' '
+            if ($ccFlags -notmatch '(^|\s)-O3(\s|$)' -or $ccFlags -notmatch '(^|\s)-fno-lto(\s|$)' -or
+                $ccFlags -match '(^|\s)(-O[012sgz]|-flto(=\S+)?)(\s|$)') {
+              throw "Could not verify GCC -O3 and disabled LTO for V $name"
+            }
+            $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+            try {
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a PE executable' }
+              $reader.BaseStream.Position = 0x3c
+              $reader.BaseStream.Position = $reader.ReadUInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+                throw 'Expected Windows x64'
+              }
+            } finally {
+              $reader.Dispose()
+            }
+            Write-Output "V $name built Windows x64"
+          }
+          # A compiler failure is reported after exercising the available control.
+          $global:LASTEXITCODE = 0
+
+      - name: Present the same synthetic clips with both compilers in alternating order
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No interactive Windows desktop for the comparison' }
+          python -B tests/standard_vod/windows_presentation_compare.py $env:V_COMPARE_ROOT
