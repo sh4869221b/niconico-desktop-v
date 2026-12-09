@@ -50,6 +50,25 @@ struct PictureDigest {
 	hash string
 }
 
+fn picture_digest(frame media.VideoFrame) !string {
+	check(frame.width == 640 && frame.height == 360 && frame.y.len == 230400
+		&& frame.cb.len == 57600 && frame.cr.len == 57600, 'unexpected AVC frame format')!
+	mut digest := sha256.new()
+	digest.write(frame.y)!
+	digest.write(frame.cb)!
+	digest.write(frame.cr)!
+	return digest.sum([]u8{}).hex()
+}
+
+fn write_pcm(mut output os.File, frame media.AudioFrame, mut pcm []u8) ! {
+	check(frame.timescale == 48000 && frame.sample_rate == 48000 && frame.channels == 2
+		&& frame.pcm.len == 2048, 'unexpected AAC frame format')!
+	for index, component in frame.pcm {
+		binary.little_endian_put_u16(mut pcm[index * 2..index * 2 + 2], u16(component))
+	}
+	check(output.write(pcm)! == pcm.len, 'incomplete PCM output write')!
+}
+
 fn record_packet(mut report os.File, lane string, sample media.Sample) ! {
 	report.writeln('${lane},${sample.dts},${sample.pts},${sample.duration}')!
 }
@@ -68,14 +87,9 @@ fn video_report(root string, output_dir string, mut rendition media.SplitVodRend
 		for sample in samples {
 			record_packet(mut report, 'video', sample)!
 			frame := decoder.decode(sample)!
-			check(frame.pts == sample.pts && frame.timescale == sample.timescale
-				&& frame.width == 640 && frame.height == 360 && frame.y.len == 230400
-				&& frame.cb.len == 57600 && frame.cr.len == 57600, 'unexpected AVC frame format')!
-			mut digest := sha256.new()
-			digest.write(frame.y)!
-			digest.write(frame.cb)!
-			digest.write(frame.cr)!
-			pictures << PictureDigest{frame.pts, digest.sum([]u8{}).hex()}
+			check(frame.pts == sample.pts && frame.timescale == sample.timescale,
+				'unexpected AVC frame clock')!
+			pictures << PictureDigest{frame.pts, picture_digest(frame)!}
 		}
 		pictures.sort(a.pts < b.pts)
 		for picture in pictures {
@@ -102,12 +116,8 @@ fn audio_report(root string, output_dir string, mut rendition media.SplitVodRend
 			check(sample.duration == 1024 && sample.timescale == 48000,
 				'unexpected AAC sample clock')!
 			frame := decoder.decode(sample)!
-			check(frame.pts == sample.pts && frame.timescale == 48000 && frame.sample_rate == 48000
-				&& frame.channels == 2 && frame.pcm.len == 2048, 'unexpected AAC frame format')!
-			for index, component in frame.pcm {
-				binary.little_endian_put_u16(mut pcm[index * 2..index * 2 + 2], u16(component))
-			}
-			check(output.write(pcm)! == pcm.len, 'incomplete PCM output write')!
+			check(frame.pts == sample.pts, 'unexpected AAC frame PTS')!
+			write_pcm(mut output, frame, mut pcm)!
 		}
 		count += samples.len
 	}
@@ -132,12 +142,23 @@ fn run(root string, output_dir string) ! {
 }
 
 fn main() {
-	if os.args.len != 3 || !os.is_dir(os.args[1]) {
-		eprintln('usage: standard_vod_probe /path/to/generated/fixture /path/to/new/output-directory')
+	streaming := os.args.len == 4 && os.args[1] == '--stream'
+	arg := if streaming { 2 } else { 1 }
+	if os.args.len != arg + 2 || !os.is_dir(os.args[arg]) {
+		eprintln('usage: standard_vod_probe [--stream] /path/to/generated/fixture /path/to/new/output-directory')
 		exit(2)
 	}
-	run(os.real_path(os.args[1]), os.args[2]) or {
-		eprintln(err.msg())
-		exit(1)
+	root := os.real_path(os.args[arg])
+	output := os.args[arg + 1]
+	if streaming {
+		run_stream(root, output) or {
+			eprintln(err.msg())
+			exit(1)
+		}
+	} else {
+		run(root, output) or {
+			eprintln(err.msg())
+			exit(1)
+		}
 	}
 }

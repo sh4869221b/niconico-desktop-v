@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
@@ -163,17 +164,12 @@ def oracle(data, lane, timescale):
     return timings, [int(frame['pts']) for frame in frames], raw
 
 
-def verify(probe, root):
-    streams = generate(root)
-    output = root / 'report'
-    result = subprocess.run([probe, root, output], check=True, capture_output=True, text=True)
-    assert result.stdout.strip() == 'video=48 audio=75 common=74/30..122/30'
-    print(result.stdout.strip())
-    with (output / 'packets.csv').open(newline='') as report:
-        rows = list(csv.reader(report))
+def compare_oracle(streams, output, rows, streaming):
     for lane, (_, _, scale, per_segment, count, _, duration, _, _) in TRACKS.items():
         expected, presentation, decoded = oracle(streams[lane], lane, scale)
         measured = [tuple(map(int, row[1:])) for row in rows if row[0] == lane]
+        if streaming:
+            measured.sort()  # Compare source DTS/PTS independently of the presentation-order log.
         assert measured == expected and len(measured) == count * per_segment
         assert all(packet[2] == duration for packet in expected)
         if lane == 'video':
@@ -195,6 +191,33 @@ def verify(probe, root):
                   f'{sum(delta != 0 for delta in differences)}/{len(differences)} components differ, '
                   f'max {max(differences)} LSB')
 
+
+def verify(probe, root, streaming, native_only):
+    streams = generate(root)
+    output = root / 'report'
+    command = [probe, '--stream', root] if streaming else [probe, root]
+    result = subprocess.run([*command, output], check=True, capture_output=True, text=True)
+    lines = result.stdout.splitlines()
+    assert lines[-1] == 'video=48 audio=75 common=74/30..122/30'
+    if streaming:
+        assert lines[0] == 'first_video_pts=74/30 decoded=1 video_fragments=1'
+        stats = {key: int(value) for key, value in
+                 (entry.split('=') for entry in lines[1].split())}
+        assert stats['present_peak'] == 3 and 1 <= stats['dpb_peak'] <= 4
+        assert stats['combined_peak'] == 12 and stats['blocked'] > 0
+        assert stats['video_stalls'] == 1 and stats['audio_stalls'] == 2 and stats['retried'] == 3
+    print(result.stdout.strip())
+    with (output / 'packets.csv').open(newline='') as report:
+        rows = list(csv.reader(report))
+    if streaming:
+        source_times = [Fraction(int(pts), TRACKS[lane][2]) for lane, _, pts, _ in rows]
+        assert source_times == sorted(source_times)
+    if not native_only:
+        compare_oracle(streams, output, rows, streaming)
+    else:
+        assert (output / 'audio.s16le').stat().st_size == 76800 * 4
+        assert len((output / 'video.sha256').read_text().splitlines()) == 48
+
     paths = sorted(root.glob('audio*.m4s'))
     original = [path.read_bytes() for path in paths]
 
@@ -206,15 +229,18 @@ def verify(probe, root):
 
     try:
         shift_dts(paths[1], original[1], 1)
-        result = subprocess.run([probe, root, root / 'report-gap'], capture_output=True, text=True)
+        result = subprocess.run([*command, root / 'report-gap'], capture_output=True, text=True)
         assert result.returncode != 0 and 'discontinuous decode timeline' in result.stderr
         print('reject: +1 audio tick at a segment boundary')
         for path, data in zip(paths, original):
             shift_dts(path, data, 1024)
-        result = subprocess.run([probe, root, root / 'report-offset'], check=True, capture_output=True, text=True)
-        assert result.stdout.strip() == 'video=48 audio=75 common=119424/48000..122/30'
+        offset_output = root / 'report-offset'
+        result = subprocess.run([*command, offset_output], check=True, capture_output=True, text=True)
+        assert result.stdout.splitlines()[-1] == 'video=48 audio=75 common=119424/48000..122/30'
+        assert (offset_output / 'audio.s16le').read_bytes() == (output / 'audio.s16le').read_bytes()
+        assert (offset_output / 'video.sha256').read_bytes() == (output / 'video.sha256').read_bytes()
         print('offset: +1024 audio ticks retained; common range starts at 119424/48000')
-        result = subprocess.run([probe, root, output], capture_output=True, text=True)
+        result = subprocess.run([*command, output], capture_output=True, text=True)
         assert result.returncode != 0 and 'output directory must be new' in result.stderr
         assert (output / 'packets.csv').is_file()
         print('reject: pre-existing output directory')
@@ -227,9 +253,12 @@ def verify(probe, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('probe', type=Path, help='compiled V probe')
+    parser.add_argument('--stream', action='store_true', help='exercise the bounded streaming API')
+    parser.add_argument('--native-only', action='store_true',
+                        help='run the native assertions without the independent FFmpeg comparison')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='nico-split-vod-') as root:
-        verify(args.probe.resolve(), Path(root))
+        verify(args.probe.resolve(), Path(root), args.stream, args.native_only)
 
 
 if __name__ == '__main__':

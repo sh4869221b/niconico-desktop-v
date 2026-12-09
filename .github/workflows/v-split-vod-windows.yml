@@ -1,0 +1,56 @@
+name: Split VOD headless on Windows
+
+on:
+  push:
+    branches: [feat/v-resume-split-vod-stream-20261209]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: github.repository == 'sh4869221b/niconico-desktop-v'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      V_VERSION: '0.5.2'
+      V_REVISION: 7647ce1c6fad63b5578bc07883139906de74b2f8
+      V_SHA256: 5f1d619b6b04a2b54b4ad21826a25bdcba2acf75a941c8f72fc95672b6b064ca
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify V and x64 GCC
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          $mingw = 'C:\mingw64\bin'
+          $gcc = Join-Path $mingw 'gcc.exe'
+          if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
+
+          $archive = Join-Path $env:RUNNER_TEMP 'v_windows.zip'
+          $distribution = Join-Path $env:RUNNER_TEMP 'v-distribution'
+          Invoke-WebRequest -Uri "https://github.com/vlang/v/releases/download/$env:V_VERSION/v_windows.zip" -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $env:V_SHA256) {
+            throw 'V archive SHA-256 mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $distribution
+          $compiler = Join-Path $distribution 'v'
+          $version = & (Join-Path $compiler 'v.exe') version
+          if ($version -notmatch $env:V_REVISION.Substring(0, 7)) { throw "Unexpected version $version" }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $compiler
+
+      - name: Test media bounds and run the native headless probe
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          v -arch amd64 -cc gcc test modules/media/vod_test.v modules/media/vod_stream_test.v
+          $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
+          $probe = Join-Path $env:RUNNER_TEMP 'standard_vod_probe.exe'
+          v -prod -arch amd64 -cc gcc -cflags '-fno-lto' -path "$modules|@vlib|@vmodules" -o $probe tests/standard_vod/probe
+          python -B tests/standard_vod/verify.py --stream --native-only $probe
