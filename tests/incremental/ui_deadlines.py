@@ -184,7 +184,7 @@ def callback_report(events, metrics, trial, trace):
     }
 
 
-def run_trial(args, trial, ordinal):
+def run_trial(args, trial, ordinal, *, test_environment=None, test_preload=()):
     name = '{:02d}-{}-{}fps-{}-{}'.format(
         ordinal, trial['condition'], trial['fps'], trial['order'], trial['variant'])
     root = args.output / name
@@ -196,6 +196,8 @@ def run_trial(args, trial, ordinal):
         'NICO_UI_DEADLINE_TRACE': '0' if args.trace_off else '1',
         'NICO_STREAM_COMPARE_SERIAL': '0',
     }
+    if test_environment:
+        environment.update(test_environment)
     save(root / 'conditions.json', {**trial, 'environment': environment})
 
     events = []
@@ -203,8 +205,9 @@ def run_trial(args, trial, ordinal):
 
     @contextmanager
     def observed_player(options, display_name, folder, server):
-        # Keep one identical interposer across all cases. Other data and Xvfb are private.
-        runtime = SimpleNamespace(player=options.player, font=options.font, output=args.output)
+        # The ALSA interposer is shared across cases. Other data and Xvfb are private.
+        runtime = SimpleNamespace(player=options.player, font=options.font, output=args.output,
+                                  test_preload=test_preload)
         process['cgroup_before'] = kernel_counters()
         with player(runtime, display_name, folder, server) as app:
             process['cpu_affinity'] = sorted(os.sched_getaffinity(app.proc.pid))

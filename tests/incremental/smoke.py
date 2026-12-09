@@ -147,9 +147,10 @@ class Player:
 def player(args, name, folder, server):
     folder.mkdir()
     with capture(folder, RATE, 'paced') as alsa:
+        preloads = (args.output / 'backend.so', *getattr(args, 'test_preload', ()))
         env = dict(os.environ, DISPLAY=name, LIBGL_ALWAYS_SOFTWARE='1', LP_NUM_THREADS='2',
                    NICONICO_UI_FONT=str(args.font), ALSA_CONFIG_PATH=str(alsa),
-                   LD_PRELOAD=str(args.output / 'backend.so'), NICO_PACED_RATE=str(RATE),
+                   LD_PRELOAD=':'.join(map(str, preloads)), NICO_PACED_RATE=str(RATE),
                    NICO_BACKEND_PCM=str(folder / 'backend.pcm'),
                    NICO_BACKEND_TIMES=str(folder / 'backend.tsv'), XDG_CONFIG_HOME=str(folder/'config'),
                    XDG_CACHE_HOME=str(folder/'cache'), XDG_DATA_HOME=str(folder/'data'))
