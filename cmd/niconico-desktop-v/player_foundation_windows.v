@@ -69,6 +69,10 @@ fn (mut view FoundationView) layout() &ui.Stack {
 }
 
 fn (mut view FoundationView) init(window &ui.Window) {
+	if view.trace {
+		println('mf-init')
+		flush_stdout()
+	}
 	mut gfx := window.get_ui().gg
 	view.texture = gfx.new_streaming_image(playback.preview_width, playback.preview_height, 4,
 		min_filter: .nearest
@@ -79,6 +83,10 @@ fn (mut view FoundationView) init(window &ui.Window) {
 	}
 	if view.start_path != '' {
 		view.open(view.start_path)
+	}
+	if view.trace {
+		println('mf-init-done ${view.failure}')
+		flush_stdout()
 	}
 }
 

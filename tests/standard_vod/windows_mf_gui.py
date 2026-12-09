@@ -30,7 +30,7 @@ class Probe:
             if value is not None:
                 return value
             time.sleep(.03)
-        raise AssertionError(self.rows('mf-state')[-4:])
+        raise AssertionError(f'process exit={self.process.poll()} state={self.rows("mf-state")[-4:]}')
 
     def clock(self, test):
         rows = self.rows('mf-clock')
