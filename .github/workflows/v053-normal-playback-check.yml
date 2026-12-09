@@ -1,0 +1,56 @@
+name: Windows V 0.5.3 synthetic playback comparison
+
+on:
+  push:
+    branches: [feat/v053-normal-playback-check-20261209]
+
+permissions:
+  contents: read
+
+env:
+  BASELINE: bcee47ca1ea5bdaf90606f3106c4f7581c6ca416
+  CANDIDATE: f43795d1ac5be5f86e5ee396b4f9dd2423404537
+
+jobs:
+  playback:
+    if: github.repository == 'sh4869221b/niconico-desktop-v'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare the existing Windows compiler and reference tools
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          git fetch --no-tags --depth=1 origin $env:BASELINE $env:CANDIDATE
+          git diff --exit-code $env:CANDIDATE -- cmd modules tools/toolchain
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value 'C:\mingw64\bin'
+          $root = $env:RUNNER_TEMP
+          $archive = Join-Path $root 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') {
+            throw 'Unexpected FFmpeg archive'
+          }
+          7z x $archive "-o$root" -y
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $root 'ffmpeg-9.1-essentials_build/bin')
+          python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
+      - name: Build both pinned applications and compare one synthetic clip
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $old = Join-Path $root 'Baseline.exe'
+          $new = Join-Path $root 'Candidate.exe'
+          foreach ($target in @(@{Sha=$env:BASELINE; Id='baseline'; Exe=$old}, @{Sha=$env:CANDIDATE; Id='candidate'; Exe=$new})) {
+            $src = Join-Path $root $target.Id
+            git worktree add --detach $src $target.Sha
+            if ((git -C $src rev-parse HEAD) -cne $target.Sha) { throw 'Unexpected source revision' }
+            $tool = Join-Path $src 'tools/toolchain/development.py'
+            python -B $tool setup
+            python -B $tool build --output $target.Exe -- -d local_vod_ci
+            Write-Output "$($target.Id) source $($target.Sha); player SHA-256 $((Get-FileHash -LiteralPath $target.Exe).Hash)"
+          }
+          python -B tests/standard_vod/windows_normal_playback.py $old $new (Join-Path $root 'playback')
