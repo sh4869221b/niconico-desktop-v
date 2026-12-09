@@ -9,6 +9,7 @@ on:
       - feat/v-resume-cadence-20261209
       - feat/v-resume-decoder-integration-20261209
       - feat/v-resume-combined-20261209
+      - feat/v-resume-ui-deadlines-20261209
 
 permissions:
   contents: read
@@ -72,7 +73,7 @@ jobs:
           }
 
       - name: Test strict eight-picture fixture on Windows x64
-        if: github.ref_name == 'feat/v-resume-decoder-integration-20261209' || github.ref_name == 'feat/v-resume-combined-20261209'
+        if: github.ref_name == 'feat/v-resume-decoder-integration-20261209' || github.ref_name == 'feat/v-resume-combined-20261209' || github.ref_name == 'feat/v-resume-ui-deadlines-20261209'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
@@ -89,7 +90,11 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
-          v -arch amd64 -cc gcc -cflags '-static' -d demo_audio -d stream_trace -d stream_perf -path "$modules|@vlib|@vmodules" -o $exe cmd/niconico-desktop-v
+          $profile = @()
+          if ($env:GITHUB_REF_NAME -eq 'feat/v-resume-ui-deadlines-20261209') {
+            $profile = @('-d', 'stream_ui_deadline')
+          }
+          v -arch amd64 -cc gcc -cflags '-static' -d demo_audio -d stream_trace -d stream_perf @profile -path "$modules|@vlib|@vmodules" -o $exe cmd/niconico-desktop-v
           $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
           try {
             if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }

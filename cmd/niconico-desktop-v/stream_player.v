@@ -13,24 +13,27 @@ struct StreamPlayer {
 	epoch &StreamEpoch      = &StreamEpoch{}
 	ready chan StreamResult = chan StreamResult{cap: 1}
 mut:
-	index       StreamIndex
-	current     ?StreamSegment
-	next        ?StreamSegment
-	following   ?StreamSegment
-	generation  u64 = 1
-	in_flight   bool
-	start_ns    i64
-	start_frame i64
-	clock       DemoClock
-	running     bool = true
-	failure     string
-	queue       &StreamAudioQueue = unsafe { nil }
-	sink        StreamAudio
-	device      bool
-	high_pcm    int
-	status      string
-	perf        StreamRenderPerf
-	rgba        []u8
+	index          StreamIndex
+	current        ?StreamSegment
+	next           ?StreamSegment
+	following      ?StreamSegment
+	generation     u64 = 1
+	in_flight      bool
+	start_ns       i64
+	start_frame    i64
+	clock          DemoClock
+	running        bool = true
+	failure        string
+	queue          &StreamAudioQueue = unsafe { nil }
+	sink           StreamAudio
+	device         bool
+	high_pcm       int
+	status         string
+	perf           StreamRenderPerf
+	rgba           []u8
+	deadline       &UiDeadlineTrace = unsafe { nil }
+	scalar_rgba    bool
+	quiet_deadline bool
 }
 
 fn (mut player StreamPlayer) retire() {
@@ -121,7 +124,17 @@ fn (mut player StreamPlayer) poll(now i64, volume int, muted bool) i64 {
 					$if stream_perf ? {
 						println('stream perf-accept ${player.generation} ${segment.number} ${stream_perf_now()}')
 					}
+					$if stream_ui_deadline ? {
+						if player.deadline != unsafe { nil } {
+							player.deadline.tick.accept_start = stream_perf_now()
+						}
+					}
 					player.accept(segment, now, volume, muted)
+					$if stream_ui_deadline ? {
+						if player.deadline != unsafe { nil } {
+							player.deadline.tick.accept_end = stream_perf_now()
+						}
+					}
 				}
 			} else {
 				$if stream_trace ? {
@@ -247,13 +260,28 @@ fn stream_picture_at(pictures []StreamPicture, position i64) int {
 fn (mut view PlayerView) draw_stream(window &ui.Window) {
 	mut player := view.stream
 	draw_started := stream_perf_now()
+	$if stream_ui_deadline ? {
+		if player.deadline != unsafe { nil } {
+			player.deadline.tick.app_start = draw_started
+		}
+	}
 	now := i64(time.sys_mono_now())
 	if view.scrubbing && !window.get_or_panic[ui.Slider]('player-seek').dragging {
 		view.scrubbing = false
 		player.reset(view.stream_seek_ns, view.resume_seek)
 		view.picture = -1
 	}
+	$if stream_ui_deadline ? {
+		if player.deadline != unsafe { nil } {
+			player.deadline.tick.poll_start = stream_perf_now()
+		}
+	}
 	mut position := player.poll(now, view.volume, view.muted)
+	$if stream_ui_deadline ? {
+		if player.deadline != unsafe { nil } {
+			player.deadline.tick.poll_end = stream_perf_now()
+		}
+	}
 	duration := player.index.duration()
 	if position > duration {
 		position = duration
@@ -269,6 +297,12 @@ fn (mut view PlayerView) draw_stream(window &ui.Window) {
 		}
 		picture := stream_picture_at(current.pictures, picture_position)
 		key := current.number * stream_picture_count + picture
+		$if stream_ui_deadline ? {
+			if player.deadline != unsafe { nil } {
+				player.deadline.tick.page = current.number
+				player.deadline.tick.chosen = if picture >= 0 { key } else { -1 }
+			}
+		}
 		mut graphics := window.get_ui().gg
 		if picture >= 0 && view.picture != key {
 			view.picture = key
@@ -278,7 +312,15 @@ fn (mut view PlayerView) draw_stream(window &ui.Window) {
 				player.rgba = []u8{len: stream_width * stream_height * 4, init: 255}
 			}
 			convert_started := stream_perf_now()
-			fill_demo_rgba(current.pictures[picture].frame, mut player.rgba)
+			$if stream_ui_deadline ? {
+				if player.scalar_rgba {
+					fill_demo_rgba(current.pictures[picture].frame, mut player.rgba)
+				} else {
+					fill_stream_rgba(current.pictures[picture].frame, mut player.rgba)
+				}
+			} $else {
+				fill_demo_rgba(current.pictures[picture].frame, mut player.rgba)
+			}
 			upload_started := stream_perf_now()
 			graphics.update_pixel_data(view.image, player.rgba.data)
 			$if stream_perf ? {
@@ -289,6 +331,15 @@ fn (mut view PlayerView) draw_stream(window &ui.Window) {
 				if player.index.layout.timescale != 5 {
 					println('stream perf-cadence ${player.generation} ${current.number} ${picture} ${current.pictures[picture].pts_ns} ${position} ${upload_started}')
 				}
+				$if stream_ui_deadline ? {
+					if player.deadline != unsafe { nil } {
+						player.deadline.tick.uploaded = key
+						player.deadline.tick.convert_start = convert_started
+						player.deadline.tick.upload_start = upload_started
+						player.deadline.tick.upload_end = upload_ended
+						player.deadline.tick.hash_end = stream_perf_now()
+					}
+				}
 			}
 			$if stream_trace ? {
 				println('stream picture ${player.generation} ${current.number} ${picture} ${position}')
@@ -296,10 +347,21 @@ fn (mut view PlayerView) draw_stream(window &ui.Window) {
 		}
 		// A late fragment can hold the already displayed texture. An
 		// expired picture is not newly uploaded during that hold.
-		if view.picture >= 0 {
+		draw_video := $if stream_ui_deadline ? { !player.quiet_deadline } $else { true }
+		if view.picture >= 0 && draw_video {
 			rect := view.video_rect(window)
 			if rect.width > 0 {
+				$if stream_ui_deadline ? {
+					if player.deadline != unsafe { nil } {
+						player.deadline.tick.draw_start = stream_perf_now()
+					}
+				}
 				graphics.draw_image_by_id(rect.x, rect.y, rect.width, rect.height, view.image)
+				$if stream_ui_deadline ? {
+					if player.deadline != unsafe { nil } {
+						player.deadline.tick.draw_end = stream_perf_now()
+					}
+				}
 			}
 		}
 	}
@@ -335,5 +397,12 @@ fn (mut view PlayerView) draw_stream(window &ui.Window) {
 	$if stream_perf ? {
 		number := if current := player.current { current.number } else { -1 }
 		player.perf.record(player.generation, number, draw_started)
+	}
+	$if stream_ui_deadline ? {
+		if player.deadline != unsafe { nil } {
+			player.deadline.tick.generation = player.generation
+			player.deadline.tick.cursor_ns = position
+			player.deadline.tick.app_end = stream_perf_now()
+		}
 	}
 }

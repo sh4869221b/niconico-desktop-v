@@ -306,7 +306,7 @@ def run_cadence(args, name, fps):
         process_cpu_ms = cpu_ticks * 1000 / os.sysconf('SC_CLK_TCK')
 
     events = app.events
-    require(all(g == generation for _, _, g, _ in events),
+    require(all(g == generation for _, kind, g, _ in events if not kind.startswith('deadline-')),
             'simple cadence run contains unexpected playback generations')
     require(not parse_entries(events, 'error'), 'unexpected player error')
     requests = [r for r in server.requests if r.segment is not None]

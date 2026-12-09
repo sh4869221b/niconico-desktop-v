@@ -151,10 +151,20 @@ fn run_player(font_path string, port int) {
 	)
 	// Poll the channel on the render thread, including while the player is unfocused.
 	window.ui.gg.ui_mode = false
+	$if stream_ui_deadline ? {
+		if port > 0 {
+			view.stream.attach_deadline_trace(mut window.ui.gg)
+		}
+	}
 	if port == 0 {
 		spawn read_selections(view.updates)
 	}
 	ui.run(window)
+	$if stream_ui_deadline ? {
+		if view.stream != unsafe { nil } && view.stream.deadline != unsafe { nil } {
+			view.stream.deadline.dump(view.stream.generation)
+		}
+	}
 	view.close_audio(window)
 }
 

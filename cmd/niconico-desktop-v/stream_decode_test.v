@@ -200,3 +200,29 @@ fn test_stream_picture_at_keeps_the_end_exclusive() {
 	assert stream_picture_at(pictures, 66_666_665) == 1
 	assert stream_picture_at(pictures, 66_666_666) == -1
 }
+
+fn test_stream_rgba_reuses_chroma_with_exact_scalar_colors() {
+	plane := stream_width * stream_height
+	mut y := []u8{len: plane}
+	mut cb := []u8{len: plane / 4}
+	mut cr := []u8{len: plane / 4}
+	for i in 0 .. y.len {
+		y[i] = u8((i * 37 + i / stream_width * 11) & 255)
+	}
+	for i in 0 .. cb.len {
+		cb[i] = u8((i * 19 + i / (stream_width / 2) * 3) & 255)
+		cr[i] = u8((i * 53 + i / (stream_width / 2) * 17 + 31) & 255)
+	}
+	frame := media.VideoFrame{
+		width:  stream_width
+		height: stream_height
+		y:      y
+		cb:     cb
+		cr:     cr
+	}
+	mut expected := []u8{len: 4 * plane, init: 93}
+	mut actual := []u8{len: 4 * plane, init: 93}
+	fill_demo_rgba(frame, mut expected)
+	fill_stream_rgba(frame, mut actual)
+	assert actual == expected
+}
