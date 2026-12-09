@@ -19,7 +19,7 @@ $if local_vod_ci ? {
 			stdatomic.store_u64(&playback.epoch.value, 0)
 			job.wait()
 		}
-		mut rgba := []u8{len: stream_width * stream_height * 4}
+		mut rgba := []u8{len: stream_width * stream_height * 4, init: 255}
 		mut block := []f32{len: 2 * stream_aac_frames}
 		deadline := time.sys_mono_now() + u64(45 * time.second)
 		for time.sys_mono_now() < deadline {

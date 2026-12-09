@@ -31,7 +31,9 @@ def verify(exe, root, fps, pictures, nested):
             _, _, at, end, digest = line.split()
             played.append((int(at), digest))
             ends.append(int(end))
-    assert played == ref
+    mismatch = next(((received, wanted) for received, wanted in zip(played, ref)
+                     if received != wanted), None)
+    assert played == ref, (len(played), len(ref), mismatch)
     assert ends == [at + RATE // fps for at, _ in ref]
     observed = np.frombuffer(pcm.read_bytes(), '<f4')
     expected = np.frombuffer(expected, '<f4')
