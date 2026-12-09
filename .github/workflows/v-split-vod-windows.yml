@@ -87,12 +87,14 @@ jobs:
           $ui = Join-Path $env:VMODULES 'ui'
           New-Item -ItemType Directory -Path $ui | Out-Null
           git init --quiet $ui
+          git -C $ui config core.autocrlf false
           git -C $ui fetch --no-tags --depth=1 https://github.com/vlang/ui.git $env:UI_REVISION
           git -C $ui checkout --quiet --detach FETCH_HEAD
           if ((git -C $ui rev-parse HEAD) -cne $env:UI_REVISION) { throw 'Unexpected UI revision' }
           Write-Output "official UI $env:UI_REVISION"
           if ($env:V_VERSION -eq '0.5.3') {
             git -C $ui apply (Join-Path $env:GITHUB_WORKSPACE 'tools/toolchain/ui-v053-compat.patch')
+            v -prod -arch amd64 -cc gcc tests/toolchain/windows_abi_test.v
           }
 
           $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
