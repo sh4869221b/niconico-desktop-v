@@ -242,6 +242,34 @@ fn test_intra_avc_qp_wrap() ! {
 	assert avc_intra16(mut plus_one, 3, 0, 0, 0, 51, mut y, mut cb, mut cr)! == 0
 }
 
+fn test_avc_inverse_residual_dc_rounding_and_range() ! {
+	mut coeffs := [16]int{}
+	// The caller supplies scaled DC separately.
+	coeffs[0] = 32768
+	for index, dc in [-32768, -33, -32, 0, 31, 32, 32735] {
+		expected := [-512, -1, 0, 0, 0, 1, 511][index]
+		assert avc_inverse_residual(coeffs, dc, 51)! == [16]int{init: expected}
+	}
+	for dc in [-32769, 32768] {
+		avc_inverse_residual(coeffs, dc, 51) or {
+			assert err.msg() == 'AVC transform coefficient exceeds 8-bit profile range'
+			continue
+		}
+		assert false
+	}
+	for dc in [32736, 32767] {
+		avc_inverse_residual(coeffs, dc, 51) or {
+			assert err.msg() == 'AVC residual exceeds 8-bit profile range'
+			continue
+		}
+		assert false
+	}
+
+	coeffs[1] = 16
+	assert avc_inverse_residual(coeffs, 0, 0)! == [3, 2, -2, -3, 3, 2, -2, -3, 3, 2, -2, -3, 3,
+		2, -2, -3]!
+}
+
 fn test_intra4_all_prediction_modes() ! {
 	edges := AvcIntra4Edges{
 		top:      [41, 60, 80, 100, 120, 140, 160, 180]!
