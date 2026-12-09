@@ -50,7 +50,7 @@ def verify(exe, root, fps, pictures, nested):
 
 
 def reject(exe, root, master, label):
-    pcm = root / 'rejected.f32le'
+    pcm = root / (label.replace(' ', '-') + '.f32le')
     result = launch(exe, master, pcm)
     assert result.returncode == 1, (label, result.returncode, result.stdout, result.stderr)
     assert pcm.with_suffix('.f32le.error').read_text(encoding='utf-8').strip(), label
