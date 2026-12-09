@@ -63,10 +63,16 @@ fn picture_digest(frame media.VideoFrame) !string {
 fn write_pcm(mut output os.File, frame media.AudioFrame, mut pcm []u8) ! {
 	check(frame.timescale == 48000 && frame.sample_rate == 48000 && frame.channels == 2
 		&& frame.pcm.len == 2048, 'unexpected AAC frame format')!
-	for index, component in frame.pcm {
+	write_pcm_slice(mut output, frame.pcm, mut pcm)!
+}
+
+fn write_pcm_slice(mut output os.File, samples []i16, mut pcm []u8) ! {
+	for index, component in samples {
 		binary.little_endian_put_u16(mut pcm[index * 2..index * 2 + 2], u16(component))
 	}
-	check(output.write(pcm)! == pcm.len, 'incomplete PCM output write')!
+	length := samples.len * 2
+	written := if length == pcm.len { output.write(pcm)! } else { output.write(pcm[..length])! }
+	check(written == length, 'incomplete PCM output write')!
 }
 
 fn record_packet(mut report os.File, lane string, sample media.Sample) ! {
@@ -142,6 +148,13 @@ fn run(root string, output_dir string) ! {
 }
 
 fn main() {
+	if os.args.len > 1 && os.args[1] == '--seek' {
+		seek_command(os.args[2..]) or {
+			eprintln(err.msg())
+			exit(1)
+		}
+		return
+	}
 	streaming := os.args.len == 4 && os.args[1] == '--stream'
 	arg := if streaming { 2 } else { 1 }
 	if os.args.len != arg + 2 || !os.is_dir(os.args[arg]) {

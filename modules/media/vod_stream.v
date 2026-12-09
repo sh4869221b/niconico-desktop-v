@@ -5,8 +5,9 @@ const split_vod_stream_fragment_cap = 256 * 1024
 
 pub struct VodStreamNeed {
 pub:
-	codec   Codec
-	segment Segment
+	codec      Codec
+	segment    Segment
+	generation u64
 }
 
 // VodStreamBlocked says the next event needs more unreserved picture slots.
@@ -108,6 +109,7 @@ mut:
 	video_decoded int
 	audio_decoded int
 	failure       string
+	seek          VodStreamSeek
 }
 
 // new_split_vod_stream takes two fresh renditions with a shared source clock
@@ -179,7 +181,10 @@ fn vod_stream_head(r &SplitVodRendition, chunk &VodStreamChunk, codec Codec) ?Vo
 		codec:   codec
 		time:    VodTime{r.pts_end, r.init.tracks[0].timescale}
 		unknown: r.index == 0
-		need:    VodStreamNeed{codec, segment}
+		need:    VodStreamNeed{
+			codec:   codec
+			segment: segment
+		}
 	}
 }
 
@@ -212,19 +217,44 @@ pub fn (mut s SplitVodStream) pull(video_slots int) !VodStreamEvent {
 	if request := s.request {
 		return request
 	}
+	if s.seek.generation != 0 {
+		if s.seek.video_pending {
+			return s.require_fragment(.avc, s.video.playlist.segments[s.seek.video_index])
+		}
+		if s.seek.audio_pending {
+			return s.require_fragment(.aac, s.audio.playlist.segments[s.seek.audio_index])
+		}
+		if !s.seek.video_primed {
+			required := s.preroll_video(video_slots)!
+			if required > 0 {
+				return VodStreamBlocked{required}
+			}
+		}
+	}
 	video := vod_stream_head(&s.video, &s.video_chunk, .avc)
-	audio := vod_stream_head(&s.audio, &s.audio_chunk, .aac)
+	audio := if first := s.seek.first_audio {
+		?VodStreamHead(VodStreamHead{
+			codec: .aac
+			time:  VodTime{first.pts, first.timescale}
+		})
+	} else {
+		vod_stream_head(&s.audio, &s.audio_chunk, .aac)
+	}
 	mut head := VodStreamHead{}
 	if v := video {
 		head = if a := audio { earlier_vod_head(v, a) } else { v }
 	} else if a := audio {
 		head = a
 	} else {
-		return VodStreamEnd{split_vod_overlap(s.video, s.audio)!}
+		span := split_vod_overlap(s.video, s.audio)!
+		return VodStreamEnd{if s.seek.generation != 0 {
+			VodSpan{s.seek.target, span.end}
+		} else {
+			span
+		}}
 	}
 	if need := head.need {
-		s.request = need
-		return need
+		return s.require_fragment(need.codec, need.segment)
 	}
 	if head.codec == .avc {
 		return s.pull_video(video_slots)
@@ -232,11 +262,22 @@ pub fn (mut s SplitVodStream) pull(video_slots int) !VodStreamEvent {
 	return s.pull_audio()
 }
 
+fn (mut s SplitVodStream) require_fragment(codec Codec, segment Segment) VodStreamNeed {
+	need := VodStreamNeed{
+		codec:      codec
+		segment:    segment
+		generation: s.seek.generation
+	}
+	s.request = need
+	return need
+}
+
 // supply accepts only the current request. Demux and budget failures leave
 // the request active and consume no decoder state.
 pub fn (mut s SplitVodStream) supply(need VodStreamNeed, data []u8) ! {
 	request := s.request or { return error('split VOD stream has no pending fragment request') }
-	if need.codec != request.codec || need.segment.sequence != request.segment.sequence
+	if need.generation != request.generation || need.codec != request.codec
+		|| need.segment.sequence != request.segment.sequence
 		|| need.segment.uri != request.segment.uri {
 		return error('split VOD fragment does not match the pending request')
 	}
@@ -245,50 +286,45 @@ pub fn (mut s SplitVodStream) supply(need VodStreamNeed, data []u8) ! {
 	}
 	if request.codec == .avc {
 		mut cursor := s.video
-		samples := cursor.demux_next(data)!
+		if s.seek.video_pending {
+			cursor.index = s.seek.video_index
+		}
+		samples := cursor.demux_from(data, s.seek.video_pending || cursor.index == 0)!
 		order := vod_sample_order(samples, .avc, 0)!
+		if s.seek.video_pending {
+			s.seek.video_start = vod_seek_verify_video(samples, order, s.avc.length_size,
+				s.seek.target)!
+		}
 		s.video_chunk = VodStreamChunk{
 			samples: samples
 			order:   order
 		}
 		s.video = cursor
+		s.seek.video_pending = false
 	} else {
 		mut cursor := s.audio
-		samples := cursor.demux_next(data)!
+		if s.seek.audio_pending {
+			cursor.index = s.seek.audio_index
+		}
+		samples := cursor.demux_from(data, s.seek.audio_pending || cursor.index == 0)!
 		order := vod_sample_order(samples, .aac, s.aac.config.rate)!
+		next := if s.seek.audio_pending { s.prepare_seek_audio(samples)! } else { 0 }
 		s.audio_chunk = VodStreamChunk{
 			samples: samples
 			order:   order
+			next:    next
 		}
 		s.audio = cursor
+		s.seek.audio_pending = false
 	}
 	s.request = none
 }
 
 fn (mut s SplitVodStream) pull_video(video_slots int) !VodStreamEvent {
 	target := s.video_chunk.order[s.video_chunk.next].decode_index
-	from := s.video_chunk.decoded
-	required := s.held + if target >= from { target - from + 1 } else { 0 }
-	if required > video_slots {
+	required := s.decode_video_through(target, video_slots)!
+	if required > 0 {
 		return VodStreamBlocked{required}
-	}
-	for i in from .. target + 1 {
-		frame := s.avc.decode(s.video_chunk.samples[i]) or {
-			s.failure = err.msg()
-			return err
-		}
-		s.pictures[s.held] = VodQueuedPicture{i, frame}
-		s.held++
-		s.video_decoded++
-		s.video_chunk.decoded++
-		if s.held > s.picture_peak {
-			s.picture_peak = s.held
-		}
-		if reference := s.avc.reference {
-			if reference.count > s.dpb_peak {
-				s.dpb_peak = reference.count
-			}
-		}
 	}
 	sample := s.video_chunk.samples[target]
 	for slot in 0 .. s.held {
@@ -308,16 +344,53 @@ fn (mut s SplitVodStream) pull_video(video_slots int) !VodStreamEvent {
 	return error(s.failure)
 }
 
+// Reserve all additional slots before decoding any sample for this picture.
+fn (mut s SplitVodStream) decode_video_through(target int, video_slots int) !int {
+	from := s.video_chunk.decoded
+	required := s.held + if target >= from { target - from + 1 } else { 0 }
+	if required > video_slots {
+		return required
+	}
+	for i in from .. target + 1 {
+		frame := s.avc.decode(s.video_chunk.samples[i]) or {
+			s.failure = err.msg()
+			return err
+		}
+		s.pictures[s.held] = VodQueuedPicture{i, frame}
+		s.held++
+		s.video_decoded++
+		s.video_chunk.decoded++
+		if s.held > s.picture_peak {
+			s.picture_peak = s.held
+		}
+		if reference := s.avc.reference {
+			if reference.count > s.dpb_peak {
+				s.dpb_peak = reference.count
+			}
+		}
+	}
+	return 0
+}
+
 fn (mut s SplitVodStream) pull_audio() !VodStreamEvent {
 	sample := s.audio_chunk.samples[s.audio_chunk.next]
-	frame := s.aac.decode(sample) or {
+	if first := s.seek.first_audio {
+		s.seek.first_audio = none
+		s.advance_audio_chunk()
+		return VodStreamAudio{first, first.pts, sample.duration - u32(first.pts - sample.pts)}
+	}
+	frame := s.aac.decode_unit(sample, s.seek.generation == 0) or {
 		s.failure = err.msg()
 		return err
 	}
 	s.audio_decoded++
+	s.advance_audio_chunk()
+	return VodStreamAudio{frame, sample.dts, sample.duration}
+}
+
+fn (mut s SplitVodStream) advance_audio_chunk() {
 	s.audio_chunk.next++
 	if s.audio_chunk.next == s.audio_chunk.samples.len {
 		s.audio_chunk = VodStreamChunk{}
 	}
-	return VodStreamAudio{frame, sample.dts, sample.duration}
 }
