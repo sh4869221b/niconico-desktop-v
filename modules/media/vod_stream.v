@@ -8,6 +8,7 @@ pub:
 	codec      Codec
 	segment    Segment
 	generation u64
+	request_id u64 // Nonzero for boundary bootstrap requests within a seek generation.
 }
 
 // VodStreamBlocked says the next event needs more unreserved picture slots.
@@ -219,10 +220,10 @@ pub fn (mut s SplitVodStream) pull(video_slots int) !VodStreamEvent {
 	}
 	if s.seek.generation != 0 {
 		if s.seek.video_pending {
-			return s.require_fragment(.avc, s.video.playlist.segments[s.seek.video_index])
+			return s.require_fragment(.avc, s.video.playlist.segments[s.seek.video_index], 0)
 		}
 		if s.seek.audio_pending {
-			return s.require_fragment(.aac, s.audio.playlist.segments[s.seek.audio_index])
+			return s.require_seek_audio()!
 		}
 		if !s.seek.video_primed {
 			required := s.preroll_video(video_slots)!
@@ -254,7 +255,7 @@ pub fn (mut s SplitVodStream) pull(video_slots int) !VodStreamEvent {
 		}}
 	}
 	if need := head.need {
-		return s.require_fragment(need.codec, need.segment)
+		return s.require_fragment(need.codec, need.segment, 0)
 	}
 	if head.codec == .avc {
 		return s.pull_video(video_slots)
@@ -262,26 +263,31 @@ pub fn (mut s SplitVodStream) pull(video_slots int) !VodStreamEvent {
 	return s.pull_audio()
 }
 
-fn (mut s SplitVodStream) require_fragment(codec Codec, segment Segment) VodStreamNeed {
+fn (mut s SplitVodStream) require_fragment(codec Codec, segment Segment, request_id u64) VodStreamNeed {
 	need := VodStreamNeed{
 		codec:      codec
 		segment:    segment
 		generation: s.seek.generation
+		request_id: request_id
 	}
 	s.request = need
 	return need
 }
 
-// supply accepts only the current request. Demux and budget failures leave
-// the request active and consume no decoder state.
+// supply accepts only the current request. Demux and budget failures consume
+// no decoder state. A failed boundary bootstrap clears any saved preroll.
+// Pull again to obtain its new predecessor request before retrying.
 pub fn (mut s SplitVodStream) supply(need VodStreamNeed, data []u8) ! {
 	request := s.request or { return error('split VOD stream has no pending fragment request') }
-	if need.generation != request.generation || need.codec != request.codec
+	if need.generation != request.generation || need.request_id != request.request_id
+		|| need.codec != request.codec
 		|| need.segment.sequence != request.segment.sequence
-		|| need.segment.uri != request.segment.uri {
+		|| need.segment.uri != request.segment.uri
+		|| (request.request_id != 0 && need.segment.init_uri != request.segment.init_uri) {
 		return error('split VOD fragment does not match the pending request')
 	}
 	if data.len > split_vod_stream_fragment_cap {
+		s.discard_boundary_preroll(request)
 		return error('split VOD stream fragment exceeds 256 KiB')
 	}
 	if request.codec == .avc {
@@ -302,22 +308,53 @@ pub fn (mut s SplitVodStream) supply(need VodStreamNeed, data []u8) ! {
 		s.video = cursor
 		s.seek.video_pending = false
 	} else {
-		mut cursor := s.audio
-		if s.seek.audio_pending {
-			cursor.index = s.seek.audio_index
+		s.supply_audio(data) or {
+			s.discard_boundary_preroll(request)
+			return err
 		}
-		samples := cursor.demux_from(data, s.seek.audio_pending || cursor.index == 0)!
-		order := vod_sample_order(samples, .aac, s.aac.config.rate)!
-		next := if s.seek.audio_pending { s.prepare_seek_audio(samples)! } else { 0 }
-		s.audio_chunk = VodStreamChunk{
-			samples: samples
-			order:   order
-			next:    next
-		}
-		s.audio = cursor
-		s.seek.audio_pending = false
 	}
 	s.request = none
+}
+
+fn (mut s SplitVodStream) supply_audio(data []u8) ! {
+	if boundary := s.seek.audio_boundary {
+		if s.seek.audio_preroll == none {
+			s.save_boundary_preroll(data, boundary)!
+			return
+		}
+		if !boundary.matches(data) {
+			return error('split VOD seek AAC target changed between supplies')
+		}
+	}
+	mut cursor := s.audio
+	if s.seek.audio_pending {
+		cursor.index = s.seek.audio_index
+	}
+	samples := cursor.demux_from(data, s.seek.audio_pending || cursor.index == 0)!
+	order := vod_sample_order(samples, .aac, s.aac.config.rate)!
+	mut next := 0
+	if s.seek.audio_pending {
+		next = s.seek_audio_index(samples)!
+		if next == 0 {
+			if preroll := s.seek.audio_preroll {
+				s.prepare_seek_audio(preroll, samples[0])!
+			} else {
+				s.inspect_audio_boundary(data, samples[0])!
+				return
+			}
+		} else {
+			s.prepare_seek_audio(samples[next - 1], samples[next])!
+		}
+	}
+	s.seek.audio_boundary = none
+	s.seek.audio_preroll = none
+	s.audio_chunk = VodStreamChunk{
+		samples: samples
+		order:   order
+		next:    next
+	}
+	s.audio = cursor
+	s.seek.audio_pending = false
 }
 
 fn (mut s SplitVodStream) pull_video(video_slots int) !VodStreamEvent {
