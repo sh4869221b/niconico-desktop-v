@@ -1,8 +1,8 @@
 module media
 
 struct AvcReferenceMarking {
-	adaptive    bool
-	remove_slot int = -1
+	adaptive     bool
+	remove_slots [2]int = [2]int{init: -1}
 }
 
 // 8.2.4.1: this decoder retains only complete short-term reference frames.
@@ -46,7 +46,7 @@ fn avc_reference_b_marking(mut r Bits, reference AvcReference, max_pic_num int,
 	if r.read(1)! == 0 {
 		return AvcReferenceMarking{}
 	}
-	command := r.ue()!
+	mut command := r.ue()!
 	if command == 0 {
 		if reference.count >= capacity {
 			return error('AVC reference B adaptive marking exceeds the reference budget')
@@ -55,8 +55,26 @@ fn avc_reference_b_marking(mut r Bits, reference AvcReference, max_pic_num int,
 			adaptive: true
 		}
 	}
-	difference := avc_mmco1_difference(mut r, command, 'B')!
-	return reference.mmco1_removal(difference, max_pic_num, 'B')
+	mut slots := [2]int{init: -1}
+	for index in 0 .. slots.len {
+		if command != 1 {
+			return error('AVC reference B marking operation is unsupported')
+		}
+		difference := i64(r.ue()!) + 1
+		slot := reference.mmco1_slot(difference, max_pic_num, 'B')!
+		if index == 1 && slot == slots[0] {
+			return error('AVC reference B MMCO 1 repeats a short-term target')
+		}
+		slots[index] = slot
+		command = r.ue()!
+		if command == 0 {
+			return AvcReferenceMarking{
+				adaptive:     true
+				remove_slots: slots
+			}
+		}
+	}
+	return error('AVC reference B supports at most two MMCO 1 commands before termination')
 }
 
 // 7.3.3.3: this subset accepts one short-term removal and its terminator.
@@ -71,13 +89,17 @@ fn avc_mmco1_difference(mut r Bits, command u32, kind string) !i64 {
 	return difference
 }
 
-fn (reference AvcReference) mmco1_removal(difference i64, max_pic_num int, kind string) !AvcReferenceMarking {
+fn (reference AvcReference) mmco1_slot(difference i64, max_pic_num int, kind string) !int {
 	target := i64(reference.next_frame) - difference
-	slot := reference.short_term_slot(target, max_pic_num) or {
+	return reference.short_term_slot(target, max_pic_num) or {
 		return error('AVC reference ${kind} MMCO 1 targets an unavailable short-term picture')
 	}
+}
+
+fn (reference AvcReference) mmco1_removal(difference i64, max_pic_num int, kind string) !AvcReferenceMarking {
+	slot := reference.mmco1_slot(difference, max_pic_num, kind)!
 	return AvcReferenceMarking{
-		adaptive:    true
-		remove_slot: slot
+		adaptive:     true
+		remove_slots: [slot, -1]!
 	}
 }

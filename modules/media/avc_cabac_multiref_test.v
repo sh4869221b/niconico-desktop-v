@@ -140,7 +140,7 @@ fn test_avc_b_mmco1_resolves_signed_picnum_across_wrap() ! {
 		data: [u8(0xa5)]
 	} // flag 1, MMCO 1, difference_minus1=1, end.
 	plan := avc_reference_b_marking(mut bits, reference, 16, 4)!
-	assert plan.adaptive && plan.remove_slot == 1 && bits.pos == 8
+	assert plan.adaptive && plan.remove_slots[0] == 1 && bits.pos == 8
 	// The target for a distance of three would be signed PicNum -2 (frame 14).
 	bits = Bits{
 		data: [u8(0xa7)]
@@ -155,7 +155,7 @@ fn test_avc_b_mmco1_resolves_signed_picnum_across_wrap() ! {
 		data: [u8(0xc0)]
 	}
 	empty := avc_reference_b_marking(mut bits, reference, 16, 4)!
-	assert empty.adaptive && empty.remove_slot == -1
+	assert empty.adaptive && empty.remove_slots[0] == -1
 	bits = Bits{
 		data: [u8(0xc0)]
 	}
@@ -164,6 +164,17 @@ fn test_avc_b_mmco1_resolves_signed_picnum_across_wrap() ! {
 	} else {
 		assert err.msg() == 'AVC reference B adaptive marking exceeds the reference budget'
 	}
+}
+
+fn test_avc_b_mmco1_pair_uses_the_same_current_pic_num_across_wrap() ! {
+	reference := avc_multiref_test_window(1, [u32(0), 15, 13])
+	// Flag 1, op 1 and diff_minus1 1, op 1 and diff_minus1 3, then 0.
+	// The two signed targets are -1 and -3 relative to the same CurrPicNum.
+	mut bits := Bits{
+		data: [u8(0xa4), 0x89]
+	}
+	plan := avc_reference_b_marking(mut bits, reference, 16, 4)!
+	assert plan.adaptive && plan.remove_slots == [1, 2]! && bits.pos == 16
 }
 
 fn test_avc_adaptive_marking_rejects_a_duplicate_after_frame_num_wrap() ! {
@@ -177,7 +188,7 @@ fn test_avc_adaptive_marking_rejects_a_duplicate_after_frame_num_wrap() ! {
 		b_between_references: true
 	}
 	marking := previous.mmco1_removal(1, 16, 'P')!
-	assert marking.remove_slot == 0
+	assert marking.remove_slots[0] == 0
 	if _ := decoder.store_avc_reference(AvcDecodedPicture{ marking: marking }, previous,
 		false)
 	{
