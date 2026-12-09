@@ -62,6 +62,11 @@ fn run() ! {
 			println('${samples.len} frames, wall ${f64(wall) / 1_000_000.0:.2f} ms, CPU ${f64(cpu) / 1_000_000.0:.2f} ms')
 		}
 	}
+	if os.getenv('NICO_AVC_BENCH_FRAME_TRACE') == '1' {
+		for index, ns in frame_ns {
+			println('frame ${samples[index % samples.len].pts} ${ns}')
+		}
+	}
 	frame_ns.sort()
 	n := frame_ns.len
 	if n == 0 {

@@ -112,6 +112,24 @@ fn (a AvcCabac) check_bin() ! {
 	}
 }
 
+// A CABAC refill consumes one to seven bits, so it spans at most two bytes.
+// avc_cabac_start validates the physical cursor before any decisions.
+fn avc_cabac_refill(mut bits Bits, count int) !u32 {
+	pos := bits.pos
+	if count < 1 || count > 7 || count > bits.data.len * 8 - pos {
+		return error('truncated or invalid codec bit field')
+	}
+	byte_index := pos / 8
+	mut shift := 8 - pos % 8 - count
+	mut window := u32(bits.data[byte_index])
+	if shift < 0 {
+		window = (window << 8) | u32(bits.data[byte_index + 1])
+		shift += 8
+	}
+	bits.pos = pos + count
+	return (window >> shift) & ((u32(1) << count) - 1)
+}
+
 // 9.3.3.2.2. At least 2, at most seven shifts. Read once so truncation
 // leaves the caller's cursor unchanged, including a partial refill.
 fn avc_cabac_renorm(mut bits Bits, interval int, offset int) !(int, int) {
@@ -127,7 +145,7 @@ fn avc_cabac_renorm(mut bits Bits, interval int, offset int) !(int, int) {
 	if shift == 0 {
 		return width, offset
 	}
-	return width, int((u32(offset) << shift) | bits.read(shift)!)
+	return width, int((u32(offset) << shift) | avc_cabac_refill(mut bits, shift)!)
 }
 
 // 9.3.3.2.1. Context state 63 is reserved for the equivalent termination
@@ -165,7 +183,7 @@ fn (mut a AvcCabac) regular(mut context AvcCabacContext) !int {
 // 9.3.3.2.3. No context or interval update.
 fn (mut a AvcCabac) bypass() !int {
 	a.check_bin()!
-	offset := int((u32(a.offset) << 1) | a.bits.read(1)!)
+	offset := int((u32(a.offset) << 1) | avc_cabac_refill(mut a.bits, 1)!)
 	// Debit only after reading the physical bit. Regular and termination
 	// decisions always debit the original budget.
 	if a.bypass_credit > 0 {

@@ -184,6 +184,32 @@ fn test_cabac_regular_lps_equality_and_bypass() ! {
 	assert bypass.bits.pos == 10
 }
 
+fn test_cabac_refill_matches_bit_reader_at_every_phase() ! {
+	data := [u8(0xb2), 0x6d, 0x00, 0xff]
+	for pos in 0 .. data.len * 8 + 1 {
+		for count in 1 .. 8 {
+			mut oracle := Bits{data, pos}
+			mut refill := oracle
+			if expected := oracle.read(count) {
+				assert avc_cabac_refill(mut refill, count)! == expected
+				assert refill.pos == oracle.pos
+			} else {
+				if _ := avc_cabac_refill(mut refill, count) {
+					assert false, 'accepted a truncated refill at ${pos} of length ${count}'
+				} else {
+					assert err.msg() == 'truncated or invalid codec bit field'
+				}
+				assert refill.pos == pos
+			}
+		}
+	}
+	mut empty := Bits{}
+	if _ := avc_cabac_refill(mut empty, 1) {
+		assert false, 'accepted a refill from an empty buffer'
+	}
+	assert empty.pos == 0
+}
+
 fn test_cabac_renormalization_boundary_and_truncation() ! {
 	mut bits := Bits{
 		data: [u8(0xfe)]
