@@ -9,6 +9,7 @@ on:
       - feat/v-resume-split-vod-gui-seek-20261209
       - feat/v-resume-split-vod-gui-boundary-20261209
       - feat/v-resume-guest-readiness-20261209
+      - feat/v-resume-local-playback-20261209
 
 permissions:
   contents: read
@@ -61,12 +62,15 @@ jobs:
           v -prod -arch amd64 -cc gcc -cflags '-fno-lto' -path "$modules|@vlib|@vmodules" -o $probe tests/standard_vod/probe
           python -B tests/standard_vod/verify.py --stream --native-only $probe
           python -B tests/standard_vod/verify_seek.py --native-only $probe
-          if ($env:GITHUB_REF_NAME -eq 'feat/v-resume-guest-readiness-20261209') {
+          if ($env:GITHUB_REF_NAME -eq 'feat/v-resume-local-playback-20261209') {
+            v -arch amd64 -cc gcc test modules/localvod/paths_test.v modules/media/local_hls_test.v modules/media/avc_access_unit_test.v
+          }
+          if ($env:GITHUB_REF_NAME -in @('feat/v-resume-guest-readiness-20261209', 'feat/v-resume-local-playback-20261209')) {
             python -B tests/standard_vod/verify_formats.py $probe
           }
 
       - name: Pin official UI and build and test the x64 diagnostic player
-        if: github.ref_name == 'feat/v-resume-split-vod-gui-20261209' || github.ref_name == 'feat/v-resume-split-vod-endurance-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-seek-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-boundary-20261209' || github.ref_name == 'feat/v-resume-guest-readiness-20261209'
+        if: github.ref_name == 'feat/v-resume-split-vod-gui-20261209' || github.ref_name == 'feat/v-resume-split-vod-endurance-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-seek-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-boundary-20261209' || github.ref_name == 'feat/v-resume-guest-readiness-20261209' || github.ref_name == 'feat/v-resume-local-playback-20261209'
         env:
           UI_REVISION: 2f6fd14e67cf3da8cae1dff162493b762ffc8289
         run: |
@@ -96,4 +100,15 @@ jobs:
             }
           } finally {
             $reader.Dispose()
+          }
+          if ($env:GITHUB_REF_NAME -eq 'feat/v-resume-local-playback-20261209') {
+            $stderr = Join-Path $env:RUNNER_TEMP 'local-hls-stderr.txt'
+            $process = Start-Process -FilePath $exe -ArgumentList '--local-split-vod' -RedirectStandardError $stderr -PassThru
+            if (!$process.WaitForExit(5000)) {
+              $process.Kill()
+              throw 'Expected local HLS to exit before opening a Windows window'
+            }
+            if ($process.ExitCode -ne 1 -or (Get-Content -Raw $stderr) -notmatch 'Linux openat2') {
+              throw 'Expected the Windows local HLS guard'
+            }
           }

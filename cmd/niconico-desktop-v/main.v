@@ -2,6 +2,7 @@ module main
 
 import app
 import gg
+import localvod
 import niconico
 import os
 import ui
@@ -30,6 +31,17 @@ mut:
 }
 
 fn main() {
+	local_split := '--local-split-vod' in os.args
+	if local_split {
+		if os.args.len != 2 {
+			eprintln('--local-split-vod')
+			exit(1)
+		}
+		if !localvod.supported() {
+			eprintln('Local split HLS requires Linux openat2 file confinement.')
+			exit(1)
+		}
+	}
 	font_path := japanese_font() or {
 		eprintln(err.msg())
 		exit(1)
@@ -38,6 +50,10 @@ fn main() {
 	if os.setenv('VUI_FONT', font_path, true) != 0 {
 		eprintln('日本語フォントを設定できません。')
 		exit(1)
+	}
+	if local_split {
+		run_split_vod_player(font_path, 0, false, true)
+		return
 	}
 	if '--split-vod-player' in os.args {
 		seek_fixture := os.args.len == 4 && os.args[3] == '--seek-fixture'
@@ -50,7 +66,7 @@ fn main() {
 			eprintln('ループバックのポートを数字で指定してください。')
 			exit(1)
 		}
-		run_split_vod_player(font_path, port, seek_fixture)
+		run_split_vod_player(font_path, port, seek_fixture, false)
 		return
 	}
 	if '--loopback-player' in os.args {

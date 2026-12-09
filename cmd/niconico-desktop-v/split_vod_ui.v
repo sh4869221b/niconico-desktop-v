@@ -11,6 +11,7 @@ import ui
 @[heap]
 struct SplitVodView {
 	seek_fixture bool
+	local_mode   bool
 mut:
 	playback        &SplitVodPlayback
 	sink            StreamAudio
@@ -29,7 +30,7 @@ mut:
 	position_status string
 }
 
-fn new_split_playback(port int, generation u64, seek_fixture bool, point ?SplitSeekFixturePoint) &SplitVodPlayback {
+fn new_split_playback(port int, generation u64, seek_fixture bool, point ?SplitSeekFixturePoint, local_path string) &SplitVodPlayback {
 	return &SplitVodPlayback{
 		port:         port
 		epoch:        &StreamEpoch{
@@ -38,21 +39,27 @@ fn new_split_playback(port int, generation u64, seek_fixture bool, point ?SplitS
 		generation:   generation
 		seek_fixture: seek_fixture
 		point:        point
+		local_path:   local_path
 		queue:        new_stream_audio_queue()
 		lock:         sync.new_mutex()
 		pictures:     []SplitVodPicture{cap: 12}
 	}
 }
 
-fn run_split_vod_player(font_path string, port int, seek_fixture bool) {
+fn run_split_vod_player(font_path string, port int, seek_fixture bool, local_mode bool) {
 	mut view := &SplitVodView{
 		seek_fixture: seek_fixture
-		wants_play:   !seek_fixture
-		playback:     new_split_playback(port, 1, seek_fixture, none)
+		local_mode:   local_mode
+		wants_play:   !seek_fixture && !local_mode
+		playback:     new_split_playback(port, 1, seek_fixture, none, '')
 		rgba:         []u8{len: stream_width * stream_height * 4, init: 255}
 	}
 	mut window := ui.window(
-		title:           'Niconico Desktop V • 分離VOD検証'
+		title:           if local_mode {
+			'Niconico Desktop V • ローカル分離HLS検証'
+		} else {
+			'Niconico Desktop V • 分離VOD検証'
+		}
 		width:           840
 		height:          610
 		font_path:       font_path
@@ -69,7 +76,14 @@ fn run_split_vod_player(font_path string, port int, seek_fixture bool) {
 fn (mut view SplitVodView) split_layout() &ui.Stack {
 	mut heights := [f64(34), 27, 24]
 	mut widgets := [
-		ui.Widget(ui.label(text: '合成 fMP4 • 分離映像と音声', text_size: 22)),
+		ui.Widget(ui.label(
+			text:      if view.local_mode {
+				'ローカル fMP4 • 分離映像と音声'
+			} else {
+				'合成 fMP4 • 分離映像と音声'
+			}
+			text_size: 22
+		)),
 		ui.label(id: 'split-status', text: '準備中'),
 		ui.label(
 			text:      if view.seek_fixture {
@@ -80,6 +94,24 @@ fn (mut view SplitVodView) split_layout() &ui.Stack {
 			text_size: 14
 		),
 	]
+	if view.local_mode {
+		heights << f64(40)
+		widgets << ui.row(
+			spacing:  8
+			widths:   [f64(ui.stretch), 96.0]
+			heights:  ui.stretch
+			children: [
+				ui.textbox(
+					id:            'local-master'
+					height:        40
+					fitted_height: true
+					placeholder:   'マスター .m3u8 の絶対パス'
+					on_enter:      view.open_local_text
+				),
+				ui.button(id: 'local-open', text: '開く', on_click: view.open_local_button),
+			]
+		)
+	}
 	if view.seek_fixture {
 		heights << [f64(28), 42, 42]
 		widgets << ui.label(
@@ -147,6 +179,24 @@ fn (mut view SplitVodView) split_layout() &ui.Stack {
 	)
 }
 
+fn (mut view SplitVodView) open_local_text(mut field ui.TextBox) {
+	view.open_local(field.get_text())
+}
+
+fn (mut view SplitVodView) open_local_button(button &ui.Button) {
+	field := button.ui.window.get_or_panic[ui.TextBox]('local-master')
+	view.open_local(field.get_text())
+}
+
+fn (mut view SplitVodView) open_local(path string) {
+	if path == '' {
+		return
+	}
+	view.replace_playback(new_split_playback(0, view.playback.generation + 1, false, none, path))
+	view.wants_play = true
+	view.begin_worker()
+}
+
 fn (mut view SplitVodView) retry_button(_ &ui.Button) {
 	view.playback.request_retry()
 }
@@ -177,15 +227,19 @@ fn (mut view SplitVodView) seek_button(button &ui.Button) {
 	point := split_seek_points[index]
 	port := view.playback.port
 	generation := view.playback.generation + 1
+	view.replace_playback(new_split_playback(port, generation, true, point, ''))
+	view.begin_worker()
+}
+
+fn (mut view SplitVodView) replace_playback(next &SplitVodPlayback) {
 	view.retire_generation()
-	view.playback = new_split_playback(port, generation, true, point)
+	view.playback = next
 	view.device = false
 	view.device_failed = false
 	view.started = false
 	view.has_image = false
 	view.visible_end = 0
 	view.stage = ''
-	view.begin_worker()
 }
 
 fn (mut view SplitVodView) begin_worker() {
@@ -205,6 +259,9 @@ fn (mut view SplitVodView) init(window &ui.Window) {
 		min_filter: .nearest
 		mag_filter: .nearest
 	)
+	if view.local_mode {
+		return
+	}
 	if !view.seek_fixture {
 		view.device = view.sink.start(view.playback.queue)
 		view.device_failed = !view.device
@@ -286,7 +343,9 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 				canvas.y + (canvas.height - height) / 2), f32(width), f32(height), view.texture)
 		}
 	}
-	stage := if view.device_failed {
+	stage := if view.local_mode && playback.local_path == '' {
+		'非暗号化のローカルマスタープレイリストを選択してください。'
+	} else if view.device_failed {
 		'48 kHzステレオ音声を開始できません。'
 	} else if state.failure != '' {
 		'取得・復号エラー: ${state.failure}'

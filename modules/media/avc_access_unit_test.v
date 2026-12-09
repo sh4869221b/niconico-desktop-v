@@ -80,7 +80,7 @@ fn test_avc_au_rejects_bad_length_order_and_delimiter() {
 	}
 	avc_au_test_reject(avc_au_test_pack([sei], 4), 'AVC access unit is missing its slice NAL')
 	for tail in [idr, sei, aud] {
-		avc_au_test_reject(avc_au_test_pack([idr, tail], 4), 'AVC access unit must end with its single slice NAL')
+		avc_au_test_reject(avc_au_test_pack([idr, tail], 4), 'AVC access unit allows only filler after its single slice NAL')
 	}
 	for first in [aud, sei] {
 		avc_au_test_reject(avc_au_test_pack([first, aud, idr], 4), 'AVC access unit delimiter must be first')
@@ -128,6 +128,31 @@ fn test_avc_au_rejects_unknown_malformed_and_oversize_sei() {
 	mut nals := [][]u8{len: max_avc_access_unit_nals, init: small}
 	nals << vcl
 	avc_au_test_reject(avc_au_test_pack(nals, 4), 'AVC access unit exceeds the NAL count limit')
+}
+
+fn test_avc_au_accepts_only_bounded_filler_after_the_slice() ! {
+	idr := [u8(0x65), 0x80]
+	filler := [u8(12), 0xff, 0xff, 0x80]
+	empty_filler := [u8(12), 0x80]
+	for width in [1, 2, 4] {
+		sample := Sample{
+			data: avc_au_test_pack([idr, filler, empty_filler], width)
+		}
+		assert avc_sample_nal(sample, width)! == idr
+	}
+	avc_au_test_reject(avc_au_test_pack([filler, idr], 4), 'AVC filler must follow its slice NAL')
+	for invalid in [[u8(0x2c), 0x80], [u8(12), 0x81], [u8(12), 0xfe, 0x80]] {
+		avc_au_test_reject(avc_au_test_pack([idr, invalid], 4), 'invalid AVC filler NAL')
+	}
+	avc_au_test_reject(avc_au_test_pack([idr, filler, idr], 4),
+		'AVC access unit allows only filler after its single slice NAL')
+	mut bounded := [idr]
+	for _ in 1 .. max_avc_access_unit_nals {
+		bounded << filler
+	}
+	assert avc_sample_nal(Sample{ data: avc_au_test_pack(bounded, 4) }, 4)! == idr
+	bounded << empty_filler
+	avc_au_test_reject(avc_au_test_pack(bounded, 4), 'AVC access unit exceeds the NAL count limit')
 }
 
 fn avc_au_test_load(dir string, name string, count int) !(Track, []Sample) {

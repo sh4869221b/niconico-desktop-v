@@ -11,7 +11,7 @@ fn avc_single_b_slice(nal []u8) bool {
 	return nal.len >= 2 && nal[0] & 31 == 1 && (nal[1] & 0xf0 == 0xa0 || nal[1] & 0xfc == 0x9c)
 }
 
-// 7.4.1.2.3. The supported access unit is AUD?, SEI*, and one admitted slice.
+// 7.4.1.2.3. The supported access unit is AUD?, SEI*, one admitted slice, and filler*.
 // Return the original VCL byte range only after checking the complete sample.
 fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
 	if sample.data.len > max_avc_sample {
@@ -23,6 +23,8 @@ fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
 	mut r := Bytes{
 		data: sample.data
 	}
+	mut vcl_start := -1
+	mut vcl_end := 0
 	mut aud_type := -1
 	mut sei_bytes_left := max_avc_sei_bytes
 	mut sei_messages_left := max_avc_sei_messages
@@ -43,11 +45,11 @@ fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
 			return error('invalid AVC forbidden_zero_bit')
 		}
 		nal_type := nal[0] & 31
+		if vcl_start >= 0 && nal_type != 12 {
+			return error('AVC access unit allows only filler after its single slice NAL')
+		}
 		match nal_type {
 			1, 5 {
-				if r.pos != r.data.len {
-					return error('AVC access unit must end with its single slice NAL')
-				}
 				// Table 7-5. The delimiter declares the allowed slice types.
 				is_b := nal[0] == 0x01 || avc_single_b_slice(nal)
 				if (nal_type == 5 && aud_type in [3, 4])
@@ -55,7 +57,17 @@ fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
 					|| (nal_type == 1 && !is_b && aud_type in [0, 3, 4, 5]) {
 					return error('AVC access unit delimiter excludes the picture type')
 				}
-				return nal
+				vcl_start = r.pos - nal.len
+				vcl_end = r.pos
+			}
+			12 {
+				if vcl_start < 0 {
+					return error('AVC filler must follow its slice NAL')
+				}
+				// 7.3.2.7: zero or more ff_byte values and byte-aligned RBSP trailing bits.
+				if nal[0] != 0x0c || nal.last() != 0x80 || nal[1..nal.len - 1].any(it != 0xff) {
+					return error('invalid AVC filler NAL')
+				}
 			}
 			6 {
 				if nal[0] != 0x06 {
@@ -85,7 +97,10 @@ fn avc_sample_nal(sample Sample, length_size int) ![]u8 {
 	if r.pos != r.data.len {
 		return error('AVC access unit exceeds the NAL count limit')
 	}
-	return error('AVC access unit is missing its slice NAL')
+	if vcl_start < 0 {
+		return error('AVC access unit is missing its slice NAL')
+	}
+	return sample.data[vcl_start..vcl_end]
 }
 
 // 7.3.2.3 and D.1.7. Unregistered user data is opaque after the UUID.

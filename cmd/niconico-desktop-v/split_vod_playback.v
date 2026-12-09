@@ -1,5 +1,6 @@
 module main
 
+import localvod
 import media
 import sync
 import time
@@ -20,6 +21,7 @@ struct SplitVodPlayback {
 	generation   u64
 	seek_fixture bool
 	point        ?SplitSeekFixturePoint
+	local_path   string
 mut:
 	queue           &StreamAudioQueue
 	lock            &sync.Mutex
@@ -155,17 +157,38 @@ fn (mut p SplitVodPlayback) request_retry() {
 	p.lock.unlock()
 }
 
-fn (mut p SplitVodPlayback) read_playlist(uri string) !media.Playlist {
-	return media.parse_split_vod_playlist(p.read_resource(uri, '.m3u8', stream_playlist_cap, 0)!.bytestr())
+struct SplitVodInput {
+	local ?&localvod.Source
 }
 
-fn (mut p SplitVodPlayback) open_lane(uri string, codec media.Codec) !media.SplitVodRendition {
-	playlist := p.read_playlist(uri)!
+fn (input SplitVodInput) read(mut p SplitVodPlayback, playlist string, name string, ext string, limit int, request_id u64) ![]u8 {
+	if source := input.local {
+		p.epoch.check(p.generation)!
+		return source.read(localvod.resolve(playlist, name, ext)!, ext, limit)
+	}
+	return p.read_resource(name, ext, limit, request_id)
+}
+
+fn (input SplitVodInput) read_playlist(mut p SplitVodPlayback, uri string) !media.Playlist {
+	data := input.read(mut p, '', uri, '.m3u8', stream_playlist_cap, 0)!.bytestr()
+	if input.local != none {
+		return media.parse_local_split_vod_playlist(data)
+	}
+	return media.parse_split_vod_playlist(data)
+}
+
+fn (input SplitVodInput) open_lane(mut p SplitVodPlayback, uri string, codec media.Codec) !media.SplitVodRendition {
+	playlist := input.read_playlist(mut p, uri)!
 	if playlist.segments.len > stream_max_segments {
 		return error('分離VODの断片数が上限を超えています。')
 	}
+	if input.local != none {
+		for segment in playlist.segments {
+			localvod.resolve(uri, segment.uri, '.m4s')!
+		}
+	}
 	map_uri := media.split_vod_init_uri(playlist)!
-	init := p.read_resource(map_uri, '.mp4', stream_init_cap, 0)!
+	init := input.read(mut p, uri, map_uri, '.mp4', stream_init_cap, 0)!
 	return media.new_split_vod_rendition(playlist, init, codec)
 }
 
@@ -281,10 +304,27 @@ fn (mut p SplitVodPlayback) accept_picture(mut mux SplitVodMux, event media.VodS
 }
 
 fn (mut p SplitVodPlayback) decode() ! {
-	master := p.read_playlist('master.m3u8')!
-	selection := media.select_split_vod(master, 0, 'Tone')!
-	video := p.open_lane(selection.video_uri, .avc)!
-	audio := p.open_lane(selection.audio_uri, .aac)!
+	if p.local_path == '' {
+		return p.decode_input(SplitVodInput{}, 'master.m3u8')
+	}
+	mut source := localvod.open(p.local_path)!
+	defer { source.close() }
+	return p.decode_input(SplitVodInput{ local: source }, source.master)
+}
+
+fn (mut p SplitVodPlayback) decode_input(input SplitVodInput, master_uri string) ! {
+	master := input.read_playlist(mut p, master_uri)!
+	audio_name := if input.local != none {
+		if master.variants.len != 1 || master.audio.len != 1 {
+			return error('ローカル HLS は映像と外部音声が各 1 系統の素材に限定されます。')
+		}
+		master.audio[0].name
+	} else {
+		'Tone'
+	}
+	selection := media.select_split_vod(master, 0, audio_name)!
+	video := input.open_lane(mut p, selection.video_uri, .avc)!
+	audio := input.open_lane(mut p, selection.audio_uri, .aac)!
 	mut stream := if point := p.point {
 		media.new_split_vod_seek(video, audio, point.media_point(p.generation))!
 	} else {
@@ -372,7 +412,8 @@ fn (mut p SplitVodPlayback) decode() ! {
 						println('splitseek request ${p.generation} ${event.request_id} ${event.segment.uri}')
 					}
 				}
-				data := p.read_resource(event.segment.uri, '.m4s', stream_fragment_cap,
+				lane := if event.codec == .avc { selection.video_uri } else { selection.audio_uri }
+				data := input.read(mut p, lane, event.segment.uri, '.m4s', stream_fragment_cap,
 					event.request_id)!
 				p.epoch.check(p.generation)!
 				stream.supply(event, data)!
