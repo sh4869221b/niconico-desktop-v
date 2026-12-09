@@ -66,3 +66,31 @@ fn test_split_vod_accepts_only_flat_fixture_names() ! {
 		}
 	}
 }
+
+fn test_split_vod_seek_accepts_only_the_verified_first_partial_audio_event() ! {
+	sample := i64(169599)
+	frame := media.AudioFrame{
+		sample_rate: stream_rate
+		channels:    2
+		pcm:         [i16(5), 7]
+		pts:         sample
+		timescale:   stream_rate
+	}
+	mut mux := SplitVodMux{
+		audio_end:      sample
+		first_seek_pcm: 1
+	}
+	if _ := mux.accept_audio(media.VodStreamAudio{frame, sample - 1, 1}) {
+		assert false
+	}
+	mux.accept_audio(media.VodStreamAudio{frame, sample, 1})!
+	assert mux.audio_end == 169600 && mux.first_seek_pcm == 0
+	mut queue := new_stream_audio_queue()
+	mux.video_end = 169600
+	mux.written = sample
+	mux.flush(mut queue, false, false)!
+	assert queue.queued_frames() == 1 && mux.pending.len == 0
+	if _ := mux.accept_audio(media.VodStreamAudio{media.AudioFrame{ ...frame, pts: 169600 }, 169600, 1}) {
+		assert false
+	}
+}

@@ -108,7 +108,7 @@ def write_master(root):
         '#EXTM3U\n#EXT-X-VERSION:7\n'
         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="stereo",NAME="Tone",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"\n'
         '#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=640x360,CODECS="avc1.64001e,mp4a.40.2",AUDIO="stereo"\n'
-        'video.m3u8\n', encoding='ascii')
+        'video.m3u8\n', encoding='ascii', newline='\n')
 
 
 def generate(root, *, long=False):
@@ -144,7 +144,7 @@ def generate(root, *, long=False):
             (root / name).write_bytes(data)
             lines.extend((f'#EXTINF:{length},', name))
             fragments.append(data)
-        (root / f'{lane}.m3u8').write_text('\n'.join(lines + ['#EXT-X-ENDLIST', '']), encoding='ascii')
+        (root / f'{lane}.m3u8').write_text('\n'.join(lines + ['#EXT-X-ENDLIST', '']), encoding='ascii', newline='\n')
         streams[lane] = init + b''.join(fragments)
     return streams
 

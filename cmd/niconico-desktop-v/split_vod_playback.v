@@ -4,7 +4,6 @@ import media
 import sync
 import time
 
-const split_vod_generation = u64(1)
 const split_vod_preroll = 9600
 const split_vod_max_ticks = i64(u64(1) << 45)
 
@@ -16,8 +15,11 @@ struct SplitVodPicture {
 
 @[heap]
 struct SplitVodPlayback {
-	port  int
-	epoch &StreamEpoch
+	port         int
+	epoch        &StreamEpoch
+	generation   u64
+	seek_fixture bool
+	point        ?SplitSeekFixturePoint
 mut:
 	queue           &StreamAudioQueue
 	lock            &sync.Mutex
@@ -25,6 +27,7 @@ mut:
 	leased          bool // The UI is uploading a picture outside the lock.
 	origin          i64
 	configured      bool
+	fixture_proved  bool
 	preroll_blocked bool
 	finished        bool
 	failure         string
@@ -33,6 +36,7 @@ mut:
 struct SplitVodSnapshot {
 	origin          i64
 	configured      bool
+	fixture_proved  bool
 	preroll_blocked bool
 	finished        bool
 	failure         string
@@ -41,7 +45,7 @@ struct SplitVodSnapshot {
 fn (mut p SplitVodPlayback) snapshot() SplitVodSnapshot {
 	p.lock.lock()
 	defer { p.lock.unlock() }
-	return SplitVodSnapshot{p.origin, p.configured, p.preroll_blocked, p.finished, p.failure}
+	return SplitVodSnapshot{p.origin, p.configured, p.fixture_proved, p.preroll_blocked, p.finished, p.failure}
 }
 
 fn (mut p SplitVodPlayback) take(position i64) ?SplitVodPicture {
@@ -60,6 +64,9 @@ fn (mut p SplitVodPlayback) take(position i64) ?SplitVodPicture {
 		}
 		$if stream_trace ? {
 			println('split skip ${picture.at} ${position}')
+			if p.seek_fixture {
+				println('splitseek skip ${p.generation} ${picture.at}')
+			}
 		}
 	}
 	return none
@@ -91,7 +98,11 @@ fn split_vod_resource(name string, ext string) !string {
 
 fn (p &SplitVodPlayback) read_resource(name string, ext string, limit int) ![]u8 {
 	path := split_vod_resource(name, ext)!
-	return stream_get(p.port, path, limit, p.epoch, split_vod_generation)
+	data := stream_get(p.port, path, limit, p.epoch, p.generation)!
+	if p.seek_fixture {
+		verify_split_seek_fixture(path, data)!
+	}
+	return data
 }
 
 fn (p &SplitVodPlayback) read_playlist(uri string) !media.Playlist {
@@ -126,16 +137,17 @@ fn split_vod_sample_clock(ticks i64, timescale u32) !i64 {
 struct SplitVodMux {
 	zero []i16 = []i16{len: stream_aac_frames * 2}
 mut:
-	ready        bool
-	written      i64
-	video_start  i64
-	video_end    i64
-	audio_start  i64
-	audio_end    i64
-	pending      []i16
-	pending_at   i64
-	max_pictures int
-	max_pcm      int
+	ready          bool
+	written        i64
+	video_start    i64
+	video_end      i64
+	audio_start    i64
+	audio_end      i64
+	pending        []i16
+	pending_at     i64
+	max_pictures   int
+	max_pcm        int
+	first_seek_pcm int
 }
 
 // Publish only the portion of the audio lane which lies within the known
@@ -191,11 +203,14 @@ fn (mut m SplitVodMux) accept_audio(event media.VodStreamAudio) ! {
 	frame := event.frame
 	first := split_vod_sample_clock(frame.pts, frame.timescale)!
 	last := split_vod_sample_clock(frame.pts + i64(event.duration), frame.timescale)!
+	expected := if m.first_seek_pcm > 0 { m.first_seek_pcm } else { stream_aac_frames }
 	if frame.sample_rate != stream_rate || frame.channels != 2
-		|| frame.pcm.len != 2 * stream_aac_frames || first != m.audio_end
-		|| last - first != stream_aac_frames || m.pending.len > 0 {
+		|| frame.pcm.len != 2 * expected || first != m.audio_end
+		|| (m.first_seek_pcm > 0 && event.dts != frame.pts)
+		|| last - first != expected || m.pending.len > 0 {
 		return error('分離VODの音声形式または時刻が不正です。')
 	}
+	m.first_seek_pcm = 0
 	m.audio_end = last
 	m.pending_at = first
 	m.pending = frame.pcm
@@ -220,22 +235,43 @@ fn (mut p SplitVodPlayback) decode() ! {
 	selection := media.select_split_vod(master, 0, 'Tone')!
 	video := p.open_lane(selection.video_uri, .avc)!
 	audio := p.open_lane(selection.audio_uri, .aac)!
-	mut stream := media.new_split_vod_stream(video, audio)!
+	mut stream := if point := p.point {
+		media.new_split_vod_seek(video, audio, point.media_point(p.generation))!
+	} else {
+		media.new_split_vod_stream(video, audio)!
+	}
+	if p.seek_fixture {
+		p.lock.lock()
+		p.fixture_proved = true
+		p.lock.unlock()
+		$if stream_trace ? {
+			println('splitseek proved ${p.generation}')
+		}
+	}
 	mut mux := SplitVodMux{}
 	defer {
 		$if stream_trace ? {
 			println('split budget ${mux.max_pictures} ${mux.max_pcm}')
+			if p.seek_fixture {
+				println('splitseek budget ${p.generation} ${mux.max_pictures} ${mux.max_pcm}')
+			}
 		}
 	}
 	for {
-		p.epoch.check(split_vod_generation)!
+		p.epoch.check(p.generation)!
 		if !mux.ready {
 			if v := stream.source_start(.avc) {
 				if a := stream.source_start(.aac) {
-					mux.video_start = split_vod_sample_clock(v.ticks, v.timescale)!
+					if point := p.point {
+						mux.video_start = point.first_picture
+						mux.audio_start = point.sample
+						mux.first_seek_pcm = point.first_pcm
+					} else {
+						mux.video_start = split_vod_sample_clock(v.ticks, v.timescale)!
+						mux.audio_start = split_vod_sample_clock(a.ticks, a.timescale)!
+					}
 					mux.video_end = mux.video_start
-					mux.audio_end = split_vod_sample_clock(a.ticks, a.timescale)!
-					mux.audio_start = mux.audio_end
+					mux.audio_end = mux.audio_start
 					mux.written = split_vod_min(mux.video_end, mux.audio_start)
 					if mux.video_end - mux.written > stream_rate
 						|| mux.audio_start - mux.written > stream_rate {
@@ -268,12 +304,25 @@ fn (mut p SplitVodPlayback) decode() ! {
 		occupied := p.occupancy()
 		prior := stream.stats()
 		event := stream.pull(media.split_vod_video_budget - occupied)!
+		after := stream.stats()
+		// A seek can decode and discard preroll while the downstream
+		// queue is still empty. Use its measured simultaneous peak.
+		if prior.video_decoded == 0 && after.video_decoded > 0 && p.point != none {
+			mux.max_pictures = after.video_in_flight_max
+		}
 		match event {
 			media.VodStreamNeed {
+				if p.point != none && event.generation != p.generation {
+					return error('シーク世代と断片要求が一致しません。')
+				}
 				$if stream_trace ? {
 					println('split fetch ${int(event.codec)} ${event.segment.sequence} ${time.sys_mono_now()}')
+					if p.seek_fixture {
+						println('splitseek fetch ${p.generation} ${event.generation} ${event.segment.uri}')
+					}
 				}
 				data := p.read_resource(event.segment.uri, '.m4s', stream_fragment_cap)!
+				p.epoch.check(p.generation)!
 				stream.supply(event, data)!
 			}
 			media.VodStreamBlocked {
@@ -283,10 +332,11 @@ fn (mut p SplitVodPlayback) decode() ! {
 				time.sleep(time.millisecond)
 			}
 			media.VodStreamVideo {
-				after := stream.stats()
-				held := occupied + prior.video_held + after.video_decoded - prior.video_decoded
-				if held > mux.max_pictures {
-					mux.max_pictures = held
+				if prior.video_decoded != 0 || p.point == none {
+					held := occupied + prior.video_held + after.video_decoded - prior.video_decoded
+					if held > mux.max_pictures {
+						mux.max_pictures = held
+					}
 				}
 				p.accept_picture(mut mux, event)!
 			}
@@ -320,6 +370,9 @@ fn split_vod_worker(mut p SplitVodPlayback) {
 	$if stream_trace ? {
 		if failure != '' {
 			println('split error ${time.sys_mono_now()} ${p.queue.read_frames()} ${failure}')
+			if p.seek_fixture {
+				println('splitseek error ${p.generation} ${failure}')
+			}
 		}
 	}
 }

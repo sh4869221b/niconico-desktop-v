@@ -10,6 +10,7 @@ import ui
 
 @[heap]
 struct SplitVodView {
+	seek_fixture bool
 mut:
 	playback        &SplitVodPlayback
 	sink            StreamAudio
@@ -22,20 +23,33 @@ mut:
 	started         bool
 	stage           string
 	queue_sample_ns u64
+	fixture_proved  bool
+	wants_play      bool
+	device_failed   bool
+	position_status string
 }
 
-fn run_split_vod_player(font_path string, port int) {
-	mut view := &SplitVodView{
-		playback: &SplitVodPlayback{
-			port:     port
-			epoch:    &StreamEpoch{
-				value: split_vod_generation
-			}
-			queue:    new_stream_audio_queue()
-			lock:     sync.new_mutex()
-			pictures: []SplitVodPicture{cap: 12}
+fn new_split_playback(port int, generation u64, seek_fixture bool, point ?SplitSeekFixturePoint) &SplitVodPlayback {
+	return &SplitVodPlayback{
+		port:         port
+		epoch:        &StreamEpoch{
+			value: generation
 		}
-		rgba:     []u8{len: stream_width * stream_height * 4, init: 255}
+		generation:   generation
+		seek_fixture: seek_fixture
+		point:        point
+		queue:        new_stream_audio_queue()
+		lock:         sync.new_mutex()
+		pictures:     []SplitVodPicture{cap: 12}
+	}
+}
+
+fn run_split_vod_player(font_path string, port int, seek_fixture bool) {
+	mut view := &SplitVodView{
+		seek_fixture: seek_fixture
+		wants_play:   !seek_fixture
+		playback:     new_split_playback(port, 1, seek_fixture, none)
+		rgba:         []u8{len: stream_width * stream_height * 4, init: 255}
 	}
 	mut window := ui.window(
 		title:           'Niconico Desktop V • 分離VOD検証'
@@ -45,25 +59,116 @@ fn run_split_vod_player(font_path string, port int) {
 		on_init:         view.init
 		on_draw:         view.draw
 		on_quit_request: view.close
-		layout:          ui.column(
-			margin_:  18
-			spacing:  8
-			widths:   ui.stretch
-			heights:  [34.0, 27.0, 24.0, ui.stretch]
-			children: [
-				ui.label(text: '合成 fMP4 • 分離映像と音声', text_size: 22),
-				ui.label(id: 'split-status', text: '準備中'),
-				ui.label(
-					text:      '先頭から再生 • 編集トリム・シーク未対応'
-					text_size: 14
-				),
-				ui.canvas(id: 'split-video'),
-			]
-		)
+		layout:          view.split_layout()
 	)
 	window.ui.gg.ui_mode = false
 	ui.run(window)
 	view.close(window)
+}
+
+fn (mut view SplitVodView) split_layout() &ui.Stack {
+	mut heights := [f64(34), 27, 24]
+	mut widgets := [
+		ui.Widget(ui.label(text: '合成 fMP4 • 分離映像と音声', text_size: 22)),
+		ui.label(id: 'split-status', text: '準備中'),
+		ui.label(
+			text:      if view.seek_fixture {
+				'検証素材の固定点のみ • 任意位置・編集トリム未対応'
+			} else {
+				'先頭から再生 • 編集トリム・シーク未対応'
+			}
+			text_size: 14
+		),
+	]
+	if view.seek_fixture {
+		heights << [f64(28), 42]
+		widgets << ui.label(
+			id:   'split-seek-position'
+			text: '選択 先頭 • 再生位置 0.000 秒'
+		)
+		widgets << ui.row(
+			spacing:  8
+			widths:   [135.0, 144.0, 144.0, 218.0]
+			heights:  ui.stretch
+			children: [
+				ui.button(
+					id:       'split-play'
+					text:     '再生 / 一時停止'
+					on_click: view.play_button
+				),
+				ui.button(
+					id:       'split-idr'
+					text:     split_seek_points[0].label
+					on_click: view.seek_button
+				),
+				ui.button(
+					id:       'split-b'
+					text:     split_seek_points[1].label
+					on_click: view.seek_button
+				),
+				ui.button(
+					id:       'split-aac'
+					text:     split_seek_points[2].label
+					on_click: view.seek_button
+				),
+			]
+		)
+	}
+	heights << ui.stretch
+	widgets << ui.canvas(id: 'split-video')
+	return ui.column(
+		margin_:  18
+		spacing:  8
+		widths:   ui.stretch
+		heights:  ui.Size(heights)
+		children: widgets
+	)
+}
+
+fn (mut view SplitVodView) play_button(_ &ui.Button) {
+	if !view.fixture_proved || view.playback.snapshot().failure != '' {
+		return
+	}
+	view.wants_play = !view.wants_play
+	if view.started {
+		view.playback.queue.set_running(view.wants_play)
+	}
+}
+
+fn (mut view SplitVodView) seek_button(button &ui.Button) {
+	if !view.fixture_proved {
+		return
+	}
+	index := match button.id {
+		'split-idr' { 0 }
+		'split-b' { 1 }
+		'split-aac' { 2 }
+		else { return }
+	}
+
+	point := split_seek_points[index]
+	port := view.playback.port
+	generation := view.playback.generation + 1
+	view.retire_generation()
+	view.playback = new_split_playback(port, generation, true, point)
+	view.device = false
+	view.device_failed = false
+	view.started = false
+	view.has_image = false
+	view.visible_end = 0
+	view.stage = ''
+	view.begin_worker()
+}
+
+fn (mut view SplitVodView) begin_worker() {
+	view.playback.queue.set_gain(75)
+	$if stream_trace ? {
+		if view.seek_fixture {
+			at := if point := view.playback.point { point.sample } else { split_seek_fixture_origin }
+			println('splitseek generation ${view.playback.generation} ${at} ${int(view.wants_play)} ${time.sys_mono_now()}')
+		}
+	}
+	view.worker = spawn split_vod_worker(mut view.playback)
 }
 
 fn (mut view SplitVodView) init(window &ui.Window) {
@@ -72,20 +177,29 @@ fn (mut view SplitVodView) init(window &ui.Window) {
 		min_filter: .nearest
 		mag_filter: .nearest
 	)
-	view.playback.queue.set_gain(75)
-	view.device = view.sink.start(view.playback.queue)
-	if view.device {
-		view.worker = spawn split_vod_worker(mut view.playback)
+	if !view.seek_fixture {
+		view.device = view.sink.start(view.playback.queue)
+		view.device_failed = !view.device
+	}
+	if view.seek_fixture || view.device {
+		view.begin_worker()
 	}
 }
 
 fn (mut view SplitVodView) close(_ &ui.Window) {
+	view.retire_generation()
+}
+
+fn (mut view SplitVodView) retire_generation() {
 	stdatomic.store_u64(&view.playback.epoch.value, 0)
 	view.sink.stop()
 	if worker := view.worker {
 		worker.wait()
 		$if stream_trace ? {
 			println('split closed ${view.playback.queue.read_frames()}')
+			if view.seek_fixture {
+				println('splitseek retired ${view.playback.generation} ${time.sys_mono_now()} ${view.playback.queue.read_frames()}')
+			}
 		}
 		view.worker = none
 	}
@@ -94,6 +208,13 @@ fn (mut view SplitVodView) close(_ &ui.Window) {
 fn (mut view SplitVodView) draw(window &ui.Window) {
 	mut playback := view.playback
 	state := playback.snapshot()
+	if state.fixture_proved {
+		view.fixture_proved = true
+	}
+	if view.seek_fixture && state.failure != '' && view.wants_play {
+		view.wants_play = false
+		playback.queue.set_running(false)
+	}
 	read := playback.queue.read_frames()
 	// Written can change on the producer thread. Load it after the consumed
 	// cursor, which cannot include samples from any earlier written position.
@@ -117,15 +238,15 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 				now := time.sys_mono_now()
 				digest := sha256.sum(view.rgba).hex()
 				println('split picture ${picture.at} ${picture.end} ${read} ${now} ${digest}')
+				if view.seek_fixture {
+					println('splitseek picture ${playback.generation} ${picture.at} ${picture.end} ${read} ${now} ${digest}')
+				}
 			}
 			playback.release()
 		}
-		if !view.started && written > 0 && (state.failure == '' || written >= split_vod_preroll) {
-			view.started = true
-			$if stream_trace ? {
-				println('split start ${time.sys_mono_now()} ${read}')
-			}
-			playback.queue.set_running(true)
+		if view.wants_play && !view.started && written > 0
+			&& (state.failure == '' || written >= split_vod_preroll) {
+			view.start_audio(mut playback, read)
 		}
 	}
 	if view.has_image && state.origin + read < view.visible_end {
@@ -137,12 +258,19 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 				canvas.y + (canvas.height - height) / 2), f32(width), f32(height), view.texture)
 		}
 	}
-	stage := if !view.device {
+	stage := if view.device_failed {
 		'48 kHzステレオ音声を開始できません。'
 	} else if state.failure != '' {
 		'取得・復号エラー: ${state.failure}'
-	} else if state.finished && read == written && playback.occupancy() == 0 {
+	} else if view.started && state.finished && read == written && playback.occupancy() == 0 {
+		view.wants_play = false
 		'再生完了'
+	} else if view.seek_fixture && !view.wants_play && state.configured {
+		if view.started {
+			'一時停止'
+		} else {
+			'停止中'
+		}
 	} else if !view.started || playback.queue.is_starved() {
 		'バッファリング'
 	} else {
@@ -154,6 +282,47 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 		label.set_text(stage)
 		$if stream_trace ? {
 			println('split stage ${time.sys_mono_now()} ${read} ${stage}')
+			if view.seek_fixture {
+				println('splitseek stage ${playback.generation} ${read} ${stage}')
+			}
 		}
+	}
+	if view.seek_fixture {
+		view.update_seek_position(window, state, read)
+	}
+}
+
+fn (mut view SplitVodView) start_audio(mut playback SplitVodPlayback, read i64) {
+	if !view.device {
+		if view.device_failed {
+			return
+		}
+		view.device = view.sink.start(playback.queue)
+		view.device_failed = !view.device
+		if !view.device {
+			return
+		}
+	}
+	view.started = true
+	$if stream_trace ? {
+		now := time.sys_mono_now()
+		println('split start ${now} ${read}')
+		if view.seek_fixture {
+			println('splitseek start ${playback.generation} ${now} ${read}')
+		}
+	}
+	playback.queue.set_running(true)
+}
+
+fn (mut view SplitVodView) update_seek_position(window &ui.Window, state SplitVodSnapshot, read i64) {
+	selected := if point := view.playback.point { point.sample } else { split_seek_fixture_origin }
+	position := if state.configured { state.origin + read } else { selected }
+	selected_seconds := f64(selected - split_seek_fixture_origin) / stream_rate
+	position_seconds := f64(position - split_seek_fixture_origin) / stream_rate
+	label := '選択 ${selected_seconds:.3f} 秒 • 再生位置 ${position_seconds:.3f} 秒'
+	if label != view.position_status {
+		view.position_status = label
+		mut status := window.get_or_panic[ui.Label]('split-seek-position')
+		status.set_text(label)
 	}
 }

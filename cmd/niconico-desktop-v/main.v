@@ -40,8 +40,9 @@ fn main() {
 		exit(1)
 	}
 	if '--split-vod-player' in os.args {
-		if os.args.len != 3 || os.args[1] != '--split-vod-player' {
-			eprintln('--split-vod-player PORT')
+		seek_fixture := os.args.len == 4 && os.args[3] == '--seek-fixture'
+		if (os.args.len != 3 && !seek_fixture) || os.args[1] != '--split-vod-player' {
+			eprintln('--split-vod-player PORT [--seek-fixture]')
 			exit(1)
 		}
 		port := stream_decimal(os.args[2], 65_535) or { 0 }
@@ -49,7 +50,7 @@ fn main() {
 			eprintln('ループバックのポートを数字で指定してください。')
 			exit(1)
 		}
-		run_split_vod_player(font_path, port)
+		run_split_vod_player(font_path, port, seek_fixture)
 		return
 	}
 	if '--loopback-player' in os.args {
