@@ -8,6 +8,10 @@ root=$1
 mkdir -p "$root"
 cd "$root"
 prefix="$PWD/install"
+target=()
+case "$(uname -s)" in
+    MSYS*|MINGW*) target=(--target-os=mingw32) ;;
+esac
 
 curl --fail --silent --show-error --location \
     https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz -o ffmpeg.tar.xz
@@ -29,7 +33,7 @@ printf 'Fixture encoder x264 %s\n' "$x264_revision"
     cd x264
     ./configure --prefix="$prefix" --enable-static --disable-cli --disable-asm \
         --bit-depth=8 --chroma-format=420
-    if [[ "$(uname -s)" == MSYS* || "$(uname -s)" == MINGW* ]]; then
+    if (( ${#target[@]} )); then
         # The r3108 dependency recipe joins many compiler calls into one
         # command, which exceeds the Windows process command-line limit.
         # This is a fresh source checkout, so only generated inputs need
@@ -45,7 +49,7 @@ printf 'Fixture encoder x264 %s\n' "$x264_revision"
 (
     cd ffmpeg-7.1.5
     export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
-    ./configure --prefix="$prefix" --cc="${CC:-gcc}" --pkg-config-flags=--static \
+    ./configure "${target[@]}" --prefix="$prefix" --cc="${CC:-gcc}" --pkg-config-flags=--static \
         --disable-autodetect --disable-everything --disable-doc --disable-debug \
         --disable-network --disable-ffplay \
         --enable-gpl --enable-libx264 \
