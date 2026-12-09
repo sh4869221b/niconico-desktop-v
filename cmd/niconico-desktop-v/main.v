@@ -3,6 +3,7 @@ module main
 import app
 import gg
 import localvod
+import media
 import niconico
 import os
 import ui
@@ -12,6 +13,19 @@ const muted = gg.rgb(76, 94, 121)
 const border = gg.rgb(206, 218, 234)
 const accent = gg.rgb(33, 82, 171)
 const local_x264_tail_flag = '--x264-tail-compat'
+const local_flat_b_flag = '--flat-b-pair'
+
+fn local_vod_avc_options(flags []string) !media.AvcDecoderOptions {
+	tail := local_x264_tail_flag in flags
+	flat := local_flat_b_flag in flags
+	if flags.len != int(tail) + int(flat) {
+		return error('ローカル分離HLSのオプションが無効です。')
+	}
+	return media.AvcDecoderOptions{
+		allow_x264_cabac_padding_bit: tail
+		allow_flat_b_pair:            flat
+	}
+}
 
 @[heap]
 struct Desktop {
@@ -34,12 +48,15 @@ mut:
 fn main() {
 	$if local_vod_ci ? {
 		if os.args.len >= 2 && os.args[1] == '--local-split-vod-check' {
-			compat := os.args.len == 5 && os.args[4] == local_x264_tail_flag
-			if os.args.len != 4 && !compat {
-				eprintln('--local-split-vod-check MASTER PCM [${local_x264_tail_flag}]')
+			if os.args.len < 4 {
+				eprintln('--local-split-vod-check MASTER PCM [${local_x264_tail_flag}] [${local_flat_b_flag}]')
 				exit(1)
 			}
-			check_local_vod(os.args[2], os.args[3], compat) or {
+			options := local_vod_avc_options(os.args[4..]) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			check_local_vod(os.args[2], os.args[3], options) or {
 				os.write_file(os.args[3] + '.error', err.msg()) or {}
 				eprintln('local rejected: ${err.msg()}')
 				exit(1)
@@ -48,21 +65,23 @@ fn main() {
 		}
 	}
 	local_split := '--local-split-vod' in os.args
-	x264_tail_compat := os.args.len == 3 && os.args[1] == '--local-split-vod'
-		&& os.args[2] == local_x264_tail_flag
-	if local_x264_tail_flag in os.args && !x264_tail_compat {
-		eprintln('--local-split-vod [${local_x264_tail_flag}]')
-		exit(1)
-	}
+	mut local_options := media.AvcDecoderOptions{}
 	if local_split {
-		if os.args.len != 2 && !x264_tail_compat {
-			eprintln('--local-split-vod [${local_x264_tail_flag}]')
+		if os.args[1] != '--local-split-vod' {
+			eprintln('--local-split-vod [${local_x264_tail_flag}] [${local_flat_b_flag}]')
+			exit(1)
+		}
+		local_options = local_vod_avc_options(os.args[2..]) or {
+			eprintln(err.msg())
 			exit(1)
 		}
 		if !localvod.supported() {
 			eprintln('ローカル分離 HLS は Linux と Windows x64 に対応します。')
 			exit(1)
 		}
+	} else if local_x264_tail_flag in os.args || local_flat_b_flag in os.args {
+		eprintln('--local-split-vod [${local_x264_tail_flag}] [${local_flat_b_flag}]')
+		exit(1)
 	}
 	font_path := japanese_font() or {
 		eprintln(err.msg())
@@ -74,7 +93,7 @@ fn main() {
 		exit(1)
 	}
 	if local_split {
-		run_split_vod_player(font_path, 0, false, true, x264_tail_compat)
+		run_split_vod_player(font_path, 0, false, true, local_options)
 		return
 	}
 	if '--split-vod-player' in os.args {
@@ -88,7 +107,7 @@ fn main() {
 			eprintln('ループバックのポートを数字で指定してください。')
 			exit(1)
 		}
-		run_split_vod_player(font_path, port, seek_fixture, false, false)
+		run_split_vod_player(font_path, port, seek_fixture, false, media.AvcDecoderOptions{})
 		return
 	}
 	if '--loopback-player' in os.args {

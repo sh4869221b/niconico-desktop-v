@@ -18,6 +18,7 @@ mut:
 	reference            ?AvcReference
 	b_between_references bool
 	earlier_b_used       bool
+	second_flat_b_after  ?int
 }
 
 pub struct AvcDecoderOptions {
@@ -26,6 +27,8 @@ pub:
 	// after validating the terminating bin and stop bit. B is limited to
 	// the observed six alignment bits (000001) in a supported B slice.
 	allow_x264_cabac_padding_bit bool
+	// Allow two non-reference B pictures in increasing POC between two anchors.
+	allow_flat_b_pair bool
 }
 
 struct AvcReference {
@@ -103,7 +106,8 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 			return error('High AVC B picture requires two decoded reference anchors')
 		}
 
-		if decoder.b_between_references {
+		if decoder.b_between_references
+			&& (decoder.second_flat_b_after == none || nal[0] & 0x60 != 0) {
 			return error('High AVC B supports only one picture between the same anchors')
 		}
 		picture := avc_cabac_b_picture(nal, sample, decoder.sps, decoder.pps, reference,
@@ -114,6 +118,15 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 		if picture.earlier_b {
 			decoder.earlier_b_used = true
 		} else {
+			if previous_last := decoder.second_flat_b_after {
+				if picture.poc.first_field() <= previous_last {
+					return error('High AVC second B must follow the first in picture order')
+				}
+				decoder.second_flat_b_after = none
+			} else if decoder.options.allow_flat_b_pair && !reference.latest_b
+				&& reference.count == 2 {
+				decoder.second_flat_b_after = picture.poc.last_field()
+			}
 			decoder.b_between_references = true
 		}
 		return if decoder.sps.crop == AvcCrop{} {
@@ -205,6 +218,7 @@ fn (mut decoder AvcDecoder) store_avc_reference(picture AvcDecodedPicture, previ
 	decoder.reference = kept
 	decoder.b_between_references = false
 	decoder.earlier_b_used = false
+	decoder.second_flat_b_after = none
 	return output
 }
 

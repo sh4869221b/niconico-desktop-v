@@ -3,6 +3,8 @@ module main
 $if stream_trace ? {
 	import crypto.sha256
 }
+
+import media
 import sync
 import sync.stdatomic
 import time
@@ -10,9 +12,9 @@ import ui
 
 @[heap]
 struct SplitVodView {
-	seek_fixture     bool
-	local_mode       bool
-	x264_tail_compat bool
+	seek_fixture bool
+	local_mode   bool
+	avc_options  media.AvcDecoderOptions
 mut:
 	playback        &SplitVodPlayback
 	sink            StreamAudio
@@ -33,32 +35,32 @@ mut:
 }
 
 fn new_split_playback(port int, generation u64, seek_fixture bool, point ?SplitSeekFixturePoint,
-	local_path string, x264_tail_compat bool) &SplitVodPlayback {
+	local_path string, avc_options media.AvcDecoderOptions) &SplitVodPlayback {
 	return &SplitVodPlayback{
-		port:             port
-		epoch:            &StreamEpoch{
+		port:         port
+		epoch:        &StreamEpoch{
 			value: generation
 		}
-		generation:       generation
-		seek_fixture:     seek_fixture
-		point:            point
-		local_path:       local_path
-		x264_tail_compat: x264_tail_compat
-		queue:            new_stream_audio_queue()
-		lock:             sync.new_mutex()
-		pictures:         []SplitVodPicture{cap: 12}
+		generation:   generation
+		seek_fixture: seek_fixture
+		point:        point
+		local_path:   local_path
+		avc_options:  avc_options
+		queue:        new_stream_audio_queue()
+		lock:         sync.new_mutex()
+		pictures:     []SplitVodPicture{cap: 12}
 	}
 }
 
 fn run_split_vod_player(font_path string, port int, seek_fixture bool, local_mode bool,
-	x264_tail_compat bool) {
+	avc_options media.AvcDecoderOptions) {
 	mut view := &SplitVodView{
-		seek_fixture:     seek_fixture
-		local_mode:       local_mode
-		x264_tail_compat: x264_tail_compat
-		wants_play:       !seek_fixture && !local_mode
-		playback:         new_split_playback(port, 1, seek_fixture, none, '', false)
-		rgba:             []u8{len: stream_width * stream_height * 4, init: 255}
+		seek_fixture: seek_fixture
+		local_mode:   local_mode
+		avc_options:  avc_options
+		wants_play:   !seek_fixture && !local_mode
+		playback:     new_split_playback(port, 1, seek_fixture, none, '', media.AvcDecoderOptions{})
+		rgba:         []u8{len: stream_width * stream_height * 4, init: 255}
 	}
 	mut window := ui.window(
 		title:           if local_mode {
@@ -213,7 +215,7 @@ fn (mut view SplitVodView) open_local(path string) {
 		return
 	}
 	view.replace_playback(new_split_playback(0, view.playback.generation + 1, false, none, path,
-		view.x264_tail_compat))
+		view.avc_options))
 	$if local_vod_ui_probe ? {
 		if view.local_probe != unsafe { nil } {
 			view.local_probe.opened()
@@ -268,7 +270,7 @@ fn (mut view SplitVodView) seek_button(button &ui.Button) {
 	point := split_seek_points[index]
 	port := view.playback.port
 	generation := view.playback.generation + 1
-	view.replace_playback(new_split_playback(port, generation, true, point, '', false))
+	view.replace_playback(new_split_playback(port, generation, true, point, '', media.AvcDecoderOptions{}))
 	view.begin_worker()
 }
 

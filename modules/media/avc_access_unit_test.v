@@ -208,6 +208,44 @@ fn avc_au_test_decode_reject(mut decoder AvcDecoder, sample Sample, message stri
 		&& decoder.earlier_b_used == earlier_before
 }
 
+fn test_avc_au_native_flat_b_pair() ! {
+	dir := os.getenv('NICO_AVC_CABAC_FLAT_B_PAIR_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'native', 4)!
+	visible := os.read_bytes(os.join_path(dir, 'native.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, 'native_coded.yuv'))!
+	packets := os.read_file(os.join_path(dir, 'native.packets'))!.split_into_lines()
+	assert packets == ['0 1', '1 4', '2 2', '3 3']
+	visible_size := 640 * 360 * 3 / 2
+	full_size := 640 * 368 * 3 / 2
+	assert visible.len == samples.len * visible_size && coded.len == samples.len * full_size
+	mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
+		allow_x264_cabac_padding_bit: true
+		allow_flat_b_pair:            true
+	})!
+	for index, sample in samples {
+		assert sample.timescale == 25 && '${sample.dts} ${sample.pts}' == packets[index]
+		display := int(sample.pts) - 1
+		show := visible[display * visible_size..(display + 1) * visible_size]
+		full := coded[display * full_size..(display + 1) * full_size]
+		if index < 2 {
+			avc_au_test_picture(mut decoder, sample, show, full)!
+		} else {
+			vcl := avc_sample_nal(sample, decoder.length_size)!
+			assert (vcl[0] >> 5) & 3 == 0
+			avc_au_test_b_picture(mut decoder, sample, show, full)!
+			if index == 2 {
+				assert (decoder.second_flat_b_after or { -1 }) == 2
+			}
+		}
+	}
+	anchors := decoder.reference or { return error('missing I/P references after pair') }
+	assert anchors.count == 2 && !anchors.latest_b
+	assert decoder.second_flat_b_after == none
+}
+
 fn test_avc_au_native_p_uses_four_slots_with_three_stored_pictures() ! {
 	dir := os.getenv('NICO_AVC_CABAC_P_SLOTS_TESTDATA')
 	if dir == '' {
