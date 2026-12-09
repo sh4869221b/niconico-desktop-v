@@ -1,0 +1,81 @@
+name: V 0.5.3 Windows B-picture pair
+
+on:
+  push:
+    branches: [feat/v053-b-dependent-windows-check-20261209]
+
+permissions:
+  contents: read
+
+jobs:
+  playback:
+    if: github.repository == 'sh4869221b/niconico-desktop-v'
+    runs-on: windows-2022
+    timeout-minutes: 16
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      BASE_SHA: 6dd4967113590f598e735e5992ee659e239e9dfb
+      CANDIDATE_SHA: cf8dc59b0f12b98dad72c03cbc41a871c4bd705e
+      FFMPEG_SHA256: 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Prepare pinned compiler and check out the two exact implementations
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected verify checkout' }
+          $mingw = 'C:\mingw64\bin'
+          if ((& (Join-Path $mingw 'gcc.exe') -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
+          $root = Join-Path $env:RUNNER_TEMP 'v053-b-pair'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "NICO_PAIR_ROOT=$root"
+          $base = Join-Path $root 'base'
+          $candidate = Join-Path $root 'candidate'
+          git worktree add --detach $base $env:BASE_SHA
+          git worktree add --detach $candidate $env:CANDIDATE_SHA
+          if ((git -C $base rev-parse HEAD) -cne $env:BASE_SHA) { throw 'Unexpected baseline checkout' }
+          if ((git -C $candidate rev-parse HEAD) -cne $env:CANDIDATE_SHA) { throw 'Unexpected candidate checkout' }
+          git rev-parse HEAD
+          git -C $base rev-parse HEAD
+          git -C $candidate rev-parse HEAD
+          python -B tools/toolchain/development.py --root (Join-Path $root 'toolchain') setup
+
+      - name: Build both x64 apps with identical flags
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:NICO_PAIR_ROOT
+          $toolchain = Join-Path $root 'toolchain'
+          $flags = @('-no-prod-options', '-arch', 'amd64', '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm')
+          foreach ($name in @('base', 'candidate')) {
+            $source = Join-Path $root $name
+            if (git -C $source status --porcelain) { throw "Source checkout changed: $name" }
+            $tool = Join-Path $source 'tools/toolchain/development.py'
+            python -B $tool --root $toolchain build --d3d11 --output (Join-Path $root "$name.exe") -- @flags -d local_vod_ci -showcc
+          }
+
+      - name: Prepare the pinned offline reference tools
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:NICO_PAIR_ROOT
+          $archive = Join-Path $root 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $env:FFMPEG_SHA256) { throw 'FFmpeg archive SHA-256 mismatch' }
+          7z x $archive "-o$root" -y
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $root 'ffmpeg-9.1-essentials_build/bin')
+          python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
+
+      - name: Compare strict noninteractive playback
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:NICO_PAIR_ROOT
+          $fixture = 'tests/standard_vod/exact-b-fixture/veryfast-16'
+          $exact = @()
+          if (Test-Path -LiteralPath $fixture -PathType Container) { $exact = @('--fixture', $fixture) }
+          python -B tests/standard_vod/windows_b_dependent.py --base (Join-Path $root 'base.exe') --candidate (Join-Path $root 'candidate.exe') --output (Join-Path $root 'report') @exact
