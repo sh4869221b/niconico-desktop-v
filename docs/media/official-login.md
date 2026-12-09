@@ -8,7 +8,8 @@
 
 Microsoft WebView2 Runtime を使います。InPrivate コントローラーには起動ごとに
 Windows の LocalAppData で新しく作った V 専用のフォルダーを割り当てます。
-WebView2 を閉じた後にそのフォルダーの削除を試み、失敗時は正常終了としません。
+専用ウィンドウを閉じるか、起動元アプリを閉じると WebView2 を閉じます。
+ブラウザー終了後にそのフォルダーを削除し、失敗を検出した場合はエラーを返します。
 アプリはページ内の入力、Cookie、ページ本文を取得しません。公式画面から戻っても
 アプリはログイン済みと表示しません。再起動をまたいだ保持と、プロバイダーでの
 ログアウト・アカウント切替の検証は残っています。
@@ -24,7 +25,7 @@ python -B tools/toolchain/development.py build --d3d11 --output build/NiconicoDe
 WebView2 のセットアップは Microsoft 公開 SDK の SHA-256 を検証し、MinGW 用の
 ヘッダーと x64 ローダーだけを配置します。既存ツールチェーンと公式 UI の固定版を
 使います。アプリのフォントとスタート手順は README を参照してください。
-`official_signin_probe` を追加した診断ビルドでは `--official-login-check` が
+`official_signin_probe` を追加した診断ビルドでは `--official-login-check RESULT.txt` が
 ローカル HTML で InPrivate 起動・ページ読み込み・クリーンアップを試します。
 
 ## MyGo と検証範囲

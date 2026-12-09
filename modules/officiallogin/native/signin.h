@@ -10,6 +10,8 @@
 static HWND login_window;
 static ICoreWebView2Controller *login_controller;
 static HANDLE login_browser;
+static HANDLE login_parent;
+static ULONGLONG login_started;
 static HRESULT login_result;
 static int login_stage;
 static BOOL login_offline;
@@ -36,6 +38,10 @@ static const IID login_web4_id = {0x20d02d59,0x6df2,0x42dc,{0xbd,0x06,0xf9,0x8a,
     static ULONG STDMETHODCALLTYPE name##_ref(type *self) { (void)self; return 1; } \
     static type##Vtbl name##_vtbl = {name##_query, name##_ref, name##_ref, name##_invoke}; \
     static type name = {&name##_vtbl}
+
+static BOOL login_parent_closed(void) {
+    return login_parent && WaitForSingleObject(login_parent, 0) == WAIT_OBJECT_0;
+}
 
 static void login_fail(int stage, HRESULT hr) {
     login_stage = stage;
@@ -145,6 +151,7 @@ static HRESULT STDMETHODCALLTYPE login_created_invoke(ICoreWebView2CreateCoreWeb
     HRESULT result, ICoreWebView2Controller *controller) {
     (void)self;
     login_pending = FALSE;
+    if (login_parent_closed()) login_closing = TRUE;
     if (FAILED(result) || !controller) {
         login_fail(6, FAILED(result) ? result : E_POINTER);
         return S_OK;
@@ -218,7 +225,9 @@ static LRESULT CALLBACK login_wndproc(HWND window, UINT msg, WPARAM wparam, LPAR
             }
             return 0;
         case WM_TIMER:
-            if (login_pending || login_offline) login_fail(8, HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+            if (login_parent_closed() && !login_closing) PostMessageW(window, WM_CLOSE, 0, 0);
+            if ((login_pending || login_offline) && GetTickCount64() - login_started >= 20000)
+                login_fail(8, HRESULT_FROM_WIN32(ERROR_TIMEOUT));
             return 0;
         case WM_DESTROY:
             login_window = NULL;
@@ -261,12 +270,31 @@ static HRESULT login_remove_profile(void) {
     action.wFunc = FO_DELETE;
     action.pFrom = login_directory;
     action.fFlags = FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI;
-    if (SHFileOperationW(&action) != 0 || action.fAnyOperationsAborted)
-        return HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION);
+    int result = SHFileOperationW(&action);
+    if (result || action.fAnyOperationsAborted)
+        return HRESULT_FROM_WIN32(result ? result : ERROR_CANCELLED);
+    if (GetFileAttributesW(login_directory) != INVALID_FILE_ATTRIBUTES)
+        return HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY);
     return S_OK;
 }
 
-static int nico_signin(int offline, int *stage) {
+static HRESULT login_wait_for_browser(void) {
+    if (!login_browser) return S_OK;
+    ULONGLONG deadline = GetTickCount64() + 12000;
+    while (GetTickCount64() < deadline) {
+        DWORD result = MsgWaitForMultipleObjects(1, &login_browser, FALSE, 100, QS_ALLINPUT);
+        if (result == WAIT_OBJECT_0) return S_OK;
+        if (result == WAIT_FAILED) return HRESULT_FROM_WIN32(GetLastError());
+        MSG message;
+        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+}
+
+static int nico_signin(int offline, int parent, int *stage) {
     typedef HRESULT (STDAPICALLTYPE *CreateEnvironment)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions *,
         ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *);
     wchar_t exe[MAX_PATH];
@@ -290,6 +318,10 @@ static int nico_signin(int offline, int *stage) {
     if (FAILED(hr)) return hr;
     if (offline && (!login_allowed(login_url) || !login_allowed(L"https://www.nicovideo.jp/") ||
         login_allowed(L"http://account.nicovideo.jp/login") || login_allowed(L"https://example.invalid/"))) return E_FAIL;
+    if (parent > 0) {
+        login_parent = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)parent);
+        if (!login_parent || login_parent_closed()) return E_ABORT;
+    }
     *stage = 3;
     hr = login_profile();
     if (FAILED(hr)) return hr;
@@ -310,7 +342,8 @@ static int nico_signin(int offline, int *stage) {
     }
     if (SUCCEEDED(hr)) {
         ShowWindow(login_window, SW_SHOW);
-        SetTimer(login_window, 1, 20000, NULL);
+        login_started = GetTickCount64();
+        SetTimer(login_window, 1, 250, NULL);
         login_pending = TRUE;
         hr = create_environment(NULL, login_directory, NULL, &login_env);
         if (SUCCEEDED(hr)) {
@@ -330,14 +363,17 @@ static int nico_signin(int offline, int *stage) {
         ICoreWebView2Controller_Close(login_controller);
         ICoreWebView2Controller_Release(login_controller);
     }
+    HRESULT wait = login_wait_for_browser();
     CoUninitialize();
-    if (login_browser) {
-        WaitForSingleObject(login_browser, 5000);
-        CloseHandle(login_browser);
+    if (login_browser) CloseHandle(login_browser);
+    if (login_parent) CloseHandle(login_parent);
+    if (FAILED(wait)) {
+        *stage = 9;
+        return wait;
     }
     HRESULT clear = login_remove_profile();
     if (FAILED(clear)) {
-        *stage = 9;
+        *stage = 10;
         return clear;
     }
     return hr;

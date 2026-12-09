@@ -39,20 +39,23 @@ mut:
 
 fn main() {
 	$if windows && amd64 && official_signin ? {
-		if os.args.len == 2 && os.args[1] == '--official-login' {
-			officiallogin.run(false) or {
+		if os.args.len in [2, 3] && os.args[1] == '--official-login' {
+			parent := if os.args.len == 3 { os.args[2].int() } else { 0 }
+			officiallogin.run(false, parent) or {
 				eprintln(err.msg())
 				exit(1)
 			}
 			return
 		}
 		$if official_signin_probe ? {
-			if os.args.len == 2 && os.args[1] == '--official-login-check' {
-				officiallogin.run(true) or {
-					eprintln(err.msg())
+			if os.args.len == 3 && os.args[1] == '--official-login-check' {
+				officiallogin.run(true, 0) or {
+					os.write_file(os.args[2], err.msg()) or {}
 					exit(1)
 				}
-				println('WebView2 InPrivate controller, local page and profile removal passed')
+				os.write_file(os.args[2], 'WebView2 InPrivate controller, local page and profile removal passed') or {
+					exit(1)
+				}
 				return
 			}
 		}
@@ -799,7 +802,7 @@ fn (mut desktop Desktop) open_official_login(button &ui.Button) {
 	if desktop.login_process != unsafe { nil } { return }
 	mut label := button.ui.window.get_or_panic[ui.Label]('login-status')
 	mut child := os.new_process(os.executable())
-	child.set_args(['--official-login'])
+	child.set_args(['--official-login', os.getpid().str()])
 	child.run()
 	if child.pid > 0 {
 		desktop.login_process = child
