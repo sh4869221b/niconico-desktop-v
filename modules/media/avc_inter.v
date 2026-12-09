@@ -3,7 +3,9 @@ module media
 const max_avc_cabac_mb_width = 40
 const max_avc_cabac_mb_height = 23
 const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_height
-// Four full 4:2:0 references at the High picture limit retain at most 1,413,120 samples.
+const avc_720p_mb_width = 80
+const avc_720p_mb_height = 45
+// Four 4:2:0 references retain at most 1,413,120 default or 5,529,600 720p samples.
 const max_avc_cabac_references = 4
 
 // AvcDecoder decodes a single AVC track in decode order. Each successful
@@ -35,6 +37,9 @@ pub:
 	// Give multi-MB High CABAC P a separate credit only for bypass bins
 	// that consume a physical RBSP bit. Does not imply bitstream conformance.
 	allow_dense_cabac_p_bypass bool
+	// Admit uncropped 1280x720 High CABAC at level 3.1 or higher.
+	// Keeps the syntax, reference, input and absolute CABAC work limits.
+	allow_cabac_720p bool
 }
 
 fn (options AvcDecoderOptions) cabac_padding_policy(is_b bool) AvcCabacPaddingPolicy {
@@ -88,8 +93,12 @@ pub fn new_avc_decoder_with_options(track Track, options AvcDecoderOptions) !Avc
 		return error('AVC sequence exceeds the supported short-term reference budget')
 	}
 	if pps.cabac {
-		if sps.mb_width > max_avc_cabac_mb_width || sps.mb_height > max_avc_cabac_mb_height
-			|| sps.mb_width * sps.mb_height > max_avc_cabac_macroblocks {
+		within_default := sps.mb_width <= max_avc_cabac_mb_width
+			&& sps.mb_height <= max_avc_cabac_mb_height
+			&& sps.mb_width * sps.mb_height <= max_avc_cabac_macroblocks
+		admitted_720p := options.allow_cabac_720p && sps.mb_width == avc_720p_mb_width
+			&& sps.mb_height == avc_720p_mb_height && sps.crop == AvcCrop{} && sps.level >= 31
+		if !within_default && !admitted_720p {
 			return error('High AVC CABAC picture exceeds the supported macroblock dimensions')
 		}
 	} else if sps.mb_width * sps.mb_height > max_avc_intra_macroblocks {

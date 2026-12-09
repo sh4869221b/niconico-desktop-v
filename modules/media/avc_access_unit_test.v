@@ -291,6 +291,142 @@ fn test_avc_au_25fps_default_x264_earlier_b() ! {
 	assert count == 12 && issue == ''
 }
 
+fn avc_au_test_720p_prefix(track Track, samples []Sample, timestamps []i64, pixels []u8,
+	options AvcDecoderOptions) !(int, string) {
+	mut decoder := new_avc_decoder_with_options(track, options)!
+	assert decoder.sps.mb_width == avc_720p_mb_width && decoder.sps.mb_height == avc_720p_mb_height
+	luma := 1280 * 720
+	size := luma * 3 / 2
+	for index, sample in samples {
+		before := decoder
+		input := sample.data.clone()
+		frame := decoder.decode(sample) or {
+			assert decoder.reference == before.reference
+			assert decoder.b_between_references == before.b_between_references
+			assert decoder.earlier_b_used == before.earlier_b_used && sample.data == input
+			return index, err.msg()
+		}
+		assert sample.data == input && frame.pts == sample.pts && frame.timescale == track.timescale
+		assert frame.width == 1280 && frame.height == 720
+		display := timestamps.index(frame.pts)
+		assert display >= 0
+		picture := pixels[display * size..(display + 1) * size]
+		cb_end := luma + luma / 4
+		assert frame.y == picture[..luma]
+		assert frame.cb == picture[luma..cb_end] && frame.cr == picture[cb_end..]
+		nal := avc_sample_nal(sample, decoder.length_size)!
+		if nal[0] & 0x60 != 0 {
+			ref := decoder.reference or { return error('missing 720p reference') }
+			assert ref.count <= 4 && ref.frames[0] == frame
+		} else {
+			assert decoder.reference == before.reference
+		}
+	}
+	return samples.len, ''
+}
+
+fn test_avc_au_native_720p_geometry_and_ffmpeg_oracle() ! {
+	dir := os.getenv('NICO_AVC_CABAC_720P_TESTDATA')
+	if dir == '' {
+		return
+	}
+	for name, count in {
+		'low':    24
+		'medium': 24
+		'strict': 6
+	} {
+		track, samples := avc_au_test_load(dir, name, count)!
+		pts := os.read_lines(os.join_path(dir, name + '.pts'))!
+		packets := os.read_lines(os.join_path(dir, name + '.packets'))!
+		pixels := os.read_bytes(os.join_path(dir, name + '.yuv'))!
+		assert pts.len == count + 1 && pts[0].u32() == track.timescale
+		assert pixels.len == count * 1382400 && packets.len == count
+		timestamps := pts[1..].map(it.i64())
+		for index, sample in samples {
+			packet := packets[index].split(' ')
+			assert sample.dts == packet[0].i64() && sample.pts == packet[1].i64()
+		}
+		for policy in [
+			AvcDecoderOptions{},
+			AvcDecoderOptions{
+				allow_x264_cabac_padding_bit:         true
+				allow_x264_cabac_final_alignment_bit: true
+				allow_dense_cabac_idr:                true
+				allow_dense_cabac_p_bypass:           true
+			},
+		] {
+			if _ := new_avc_decoder_with_options(track, policy) {
+				assert false, '720p admitted without geometry opt-in'
+			} else {
+				assert err.msg() == 'High AVC CABAC picture exceeds the supported macroblock dimensions'
+			}
+		}
+		for policy, expected in [0, 4, 24, 0, 0, 24] {
+			n, stopped := avc_au_test_720p_prefix(track, samples, timestamps, pixels,
+				AvcDecoderOptions{
+				allow_cabac_720p:                     true
+				allow_x264_cabac_padding_bit:         policy == 1
+				allow_x264_cabac_final_alignment_bit: policy == 2 || policy == 5
+				allow_dense_cabac_idr:                policy == 3 || policy == 5
+				allow_dense_cabac_p_bypass:           policy == 4 || policy == 5
+			})!
+			want := if name == 'strict' { count } else { expected }
+			assert n == want, '${name} option ${policy}: ${stopped}'
+			assert stopped == if n == count {
+				''
+			} else {
+				'nonzero codec alignment padding'
+			}
+		}
+	}
+}
+
+fn test_avc_au_720p_limits_and_failed_retry() ! {
+	dir := os.getenv('NICO_AVC_CABAC_720P_TESTDATA')
+	if dir == '' {
+		return
+	}
+	opts := AvcDecoderOptions{
+		allow_cabac_720p: true
+	}
+	dimension := 'High AVC CABAC picture exceeds the supported macroblock dimensions'
+	for name, message in {
+		'narrow':    dimension
+		'tall':      dimension
+		'cropped':   dimension
+		'five_refs': 'AVC sequence exceeds the supported short-term reference budget'
+	} {
+		track, _ := avc_au_test_load(dir, name, 1)!
+		if _ := new_avc_decoder_with_options(track, opts) {
+			assert false, 'admitted unsupported 720p track: ${name}'
+		} else {
+			assert err.msg() == message
+		}
+	}
+
+	track, samples := avc_au_test_load(dir, 'strict', 6)!
+	mut low_level := track.config.clone()
+	// avcC and its embedded SPS must agree on the declared level.
+	assert low_level[3] == 31 && low_level[11] == 31
+	low_level[3] = 30
+	low_level[11] = 30
+	if _ := new_avc_decoder_with_options(Track{ ...track, config: low_level }, opts) {
+		assert false, 'admitted 3600 macroblocks with level below 3.1'
+	} else {
+		assert err.msg() == dimension
+	}
+
+	mut decoder := new_avc_decoder_with_options(track, opts)!
+	decoder.decode(samples[0])!
+	p := samples[1]
+	avc_au_test_decode_reject(mut decoder, Sample{ ...p, data: []u8{len: max_avc_sample + 1} },
+		'AVC sample exceeds size limit')
+	avc_au_test_decode_reject(mut decoder, Sample{ ...p, data: p.data[..p.data.len - 2] },
+		'invalid or truncated AVC NAL length')
+	retry := decoder.decode(p)!
+	assert retry.pts == p.pts && retry.width == 1280 && retry.height == 720
+}
+
 fn test_avc_au_dense_idr_bin_budget_and_strict_zero_words() ! {
 	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
 	if dir == '' {
