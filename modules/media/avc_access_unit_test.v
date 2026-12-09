@@ -331,7 +331,111 @@ fn test_avc_au_default_x264_four_pictures_decodes_reference_b() ! {
 	}
 	avc_au_test_decode_reject(mut strict_b, samples[2], 'nonzero codec alignment padding')
 	avc_au_test_picture(mut decoder, samples[2], visible[size..2 * size], coded[full_size..2 * full_size])!
-	avc_au_test_decode_reject(mut decoder, samples[3], 'High AVC B requires one active reference per list')
+	strict_b = AvcDecoder{
+		...decoder
+		options: AvcDecoderOptions{}
+	}
+	avc_au_test_b_picture(mut strict_b, samples[3], visible[2 * size..3 * size], coded[2 * full_size..3 * full_size])!
+}
+
+fn test_avc_au_strict_b_uses_two_l0_slots_and_per_pair_weights() ! {
+	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'b_two_l0', 4)!
+	visible := os.read_bytes(os.join_path(dir, 'b_two_l0.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, 'b_two_l0_coded.yuv'))!
+	size, full_size := 345600, 353280
+	assert visible.len == 4 * size && coded.len == 4 * full_size
+	mut decoder := new_avc_decoder(track)!
+	for i, display in [0, 3, 1] {
+		avc_au_test_picture(mut decoder, samples[i], visible[display * size..(display + 1) * size],
+			coded[display * full_size..(display + 1) * full_size])!
+	}
+	anchors := decoder.reference or {
+		return error('missing anchors before B with two L0 references')
+	}
+
+	assert anchors.count == 3 && anchors.pocs[0].top == 2 && anchors.pocs[1].top == 6
+	b := samples[3]
+	nal := avc_sample_nal(b, 4)!
+	mut header := avc_cabac_vcl_reader(nal)!
+	slice := avc_cabac_b_header(mut header, decoder.sps, decoder.pps, anchors, false)!
+	assert slice.reference_slots == [0, 1]! && slice.second_l0 == 2 && slice.active_l0() == 2
+	trace := avc_b_test_native_syntax(decoder, anchors, nal, 20, 4, [65, 27, 29, 769, 29, 0, 0,
+		0, 1]!)!
+	mut selected := [3]int{}
+	for mb in trace {
+		for index in 0 .. mb.partitions.count {
+			prediction := mb.predictions[index]
+			if prediction.mode.uses(0) && prediction.l0_idx == 1 {
+				geometry := mb.partitions.parts[index].geometry
+				direct := mb.mode in [u8(AvcCabacBMode.skip), u8(AvcCabacBMode.direct)]
+				kind := if direct { 2 } else { int(prediction.mode == .bi) }
+				selected[kind] += geometry.width * geometry.height / 64
+			}
+		}
+	}
+	assert selected == [80, 56, 4]!
+
+	// Remove the older past picture. Normative default L0[1] would
+	// overlap L1[0], so this implementation rejects the list at the header.
+	mut overlap := AvcDecoder{
+		...decoder
+		reference: AvcReference{
+			...anchors
+			count: 2
+		}
+	}
+	avc_au_test_decode_reject(mut overlap, b, 'High AVC B with two L0 references requires two past pictures and one future picture')
+
+	duplicate := os.read_bytes(os.join_path(dir, 'b_two_l0_duplicate.nal'))!
+	avc_au_test_decode_reject(mut decoder, Sample{
+		...b
+		data: avc_au_test_pack([
+			duplicate,
+		], 4)
+	}, 'AVC B reference list modifications are unsupported')
+	want := visible[2 * size..3 * size]
+	assert avc_b_test_plane_changes(want, os.read_bytes(os.join_path(dir, 'b_two_l0_duplicate.yuv'))!) == [
+		4920,
+		1539,
+		1471,
+	]
+
+	mut plain := AvcDecoder{
+		...decoder
+		pps: Pps{
+			...decoder.pps
+			weighted_bipred: 0
+		}
+	}
+	plain_visible := os.read_bytes(os.join_path(dir, 'b_two_l0_unweighted.yuv'))!
+	plain_coded := os.read_bytes(os.join_path(dir, 'b_two_l0_unweighted_coded.yuv'))!
+	avc_au_test_b_picture(mut plain, b, plain_visible, plain_coded)!
+	assert avc_b_test_plane_changes(want, plain_visible) == [2567, 672, 631]
+	avc_au_test_b_picture(mut decoder, b, want, coded[2 * full_size..3 * full_size])!
+}
+
+fn test_avc_b_direct_with_l0_idx_one_keeps_its_vector_when_colzero_applies() {
+	mut motion := avc_b_motion_grids(2, 2)
+	left := avc_p_partition(2, 2, 0, 0)
+	avc_b_store_motion(.bi, left, [AvcMotion{4, -8}, AvcMotion{8, 12}]!, 1, mut motion)
+	pred := avc_b_spatial_prediction(avc_p_partition(3, 2, 0, 0), motion)
+	assert pred.mode == .bi && pred.l0_idx == 1
+	assert pred.region_vectors(1, 0) == [AvcMotion{4, -8}, AvcMotion{}]!
+	assert pred.region_vectors(1, 1) == [AvcMotion{4, -8}, AvcMotion{8, 12}]!
+	// Equal motion vectors on two distinct L0 pictures still need bS=1.
+	ref0 := AvcMotionCell{
+		ready: true
+	}
+	ref1 := AvcMotionCell{
+		ready:   true
+		ref_idx: 1
+	}
+	assert avc_b_filter_motion_changed(ref0, ref1)
+	assert !avc_b_filter_motion_changed(ref1, ref1)
 }
 
 fn test_avc_au_strict_native_reference_b_and_dependent_b() ! {
@@ -628,7 +732,7 @@ fn test_avc_au_x264_shifted_default_reorders_p_l0_after_b() ! {
 	first_mb := next_header.ue()!
 	next_type := next_header.ue()!
 	assert first_mb == 0 && next_type == 6
-	avc_au_test_decode_reject(mut decoder, samples[4], 'High AVC B requires one active reference per list')
+	avc_au_test_decode_reject(mut decoder, samples[4], 'nonzero codec alignment padding')
 }
 
 fn test_cabac_b_native_explicit_list0_list1() ! {
@@ -815,8 +919,8 @@ fn avc_b_test_native_syntax(decoder AvcDecoder, reference AvcReference, nal []u8
 				AvcCabacIState: state
 				mode:           mode
 			}
-			avc_b_store_motion(mode, avc_p_partition(pos, sps.mb_width, 0, 0), [2]AvcMotion{}, mut
-				motion)
+			avc_b_store_motion(mode, avc_p_partition(pos, sps.mb_width, 0, 0), [2]AvcMotion{},
+				0, mut motion)
 			residuals << AvcBTestMacroblock{
 				position:       pos
 				mode:           u8(mode)
@@ -838,7 +942,7 @@ fn avc_b_test_native_syntax(decoder AvcDecoder, reference AvcReference, nal []u8
 		} else {
 			u8(0)
 		}
-		mvds := models.b_mvd(mut a, partitions, mut deltas)!
+		mvds := models.b_mvd(mut a, partitions, slice.active_l0(), mut deltas)!
 		if expected_modes[2] == 0 && expected_modes[3] == 0 && expected_modes[4] == 0
 			&& expected_modes[5] == 0 && expected_modes[6] == 0 {
 			for pair in mvds.vectors {
@@ -865,7 +969,7 @@ fn avc_b_test_native_syntax(decoder AvcDecoder, reference AvcReference, nal []u8
 			mode:           mode
 		}
 		if mode.is_direct() || mode in [.split, .sub8] || res.pattern != 0
-			|| res.chroma_pattern != 0 {
+			|| res.chroma_pattern != 0 || mvds.l0_indices.any(it != 0) {
 			residuals << AvcBTestMacroblock{
 				position:       pos
 				mode:           u8(mode)
@@ -1059,7 +1163,7 @@ fn test_avc_b_mvd_context_masks_unused_list() ! {
 		mut a := avc_cabac_start(Bits{ data: [u8(0x1d), 0x2c, 0x00] }, 16)!
 		mut models := avc_cabac_b_models(18)
 		partitions := AvcCabacBType{.l1, 2}.explicit_partitions(1, 2)
-		mvd := models.b_mvd(mut a, partitions, mut deltas)!
+		mvd := models.b_mvd(mut a, partitions, 1, mut deltas)!
 		assert mvd.vectors[0][0] == AvcMotion{} && mvd.vectors[0][1] == expected
 	}
 }
@@ -1069,15 +1173,15 @@ fn test_avc_b_motion_keeps_other_list_neighbor_available() {
 	mut grid := avc_b_motion_grids(3, 2)
 	a := AvcMotion{9, -5}
 	d := AvcMotion{-7, 11}
-	avc_b_predict_motion(.l1, avc_p_partition(3, 3, 0, 0), [AvcMotion{}, a]!, mut grid)
-	avc_b_predict_motion(.l1, avc_p_partition(0, 3, 0, 0), [AvcMotion{}, d]!, mut grid)
+	avc_b_predict_motion(.l1, avc_p_partition(3, 3, 0, 0), [AvcMotion{}, a]!, 0, mut grid)
+	avc_b_predict_motion(.l1, avc_p_partition(0, 3, 0, 0), [AvcMotion{}, d]!, 0, mut grid)
 	grid[1].store_cell(avc_p_partition(1, 3, 0, 0), AvcMotionCell{ ready: true, intra: true })
 	// C is absent, so D supplies the second matching candidate.
-	without_c := avc_b_predict_motion(.l1, part, [2]AvcMotion{}, mut grid)
+	without_c := avc_b_predict_motion(.l1, part, [2]AvcMotion{}, 0, mut grid)
 	assert without_c[1] == AvcMotion{}
 	// Decoding an L0-only C keeps it available to L1 with refIdx=-1.
-	avc_b_predict_motion(.l0, avc_p_partition(2, 3, 0, 0), [2]AvcMotion{}, mut grid)
-	with_c := avc_b_predict_motion(.l1, part, [2]AvcMotion{}, mut grid)
+	avc_b_predict_motion(.l0, avc_p_partition(2, 3, 0, 0), [2]AvcMotion{}, 0, mut grid)
+	with_c := avc_b_predict_motion(.l1, part, [2]AvcMotion{}, 0, mut grid)
 	assert with_c[1] == a
 }
 
@@ -1673,7 +1777,7 @@ fn test_avc_b_split_internal_seam_uses_mixed_reference_sets() {
 	mut motion := avc_b_motion_grids(1, 1)
 	for i in 0 .. parts.count {
 		part := parts.parts[i]
-		avc_b_store_motion(part.mode, part.geometry, [2]AvcMotion{}, mut motion)
+		avc_b_store_motion(part.mode, part.geometry, [2]AvcMotion{}, 0, mut motion)
 	}
 	mut counts := []u8{len: 16}
 	counts[5] = 1
@@ -1718,8 +1822,9 @@ fn test_avc_b_sub8_spatial_prediction_uses_macroblock_neighbors() {
 	mut mvds := [4][2]AvcMotion{}
 	mvds[0][0] = AvcMotion{12, 0}
 	mut motion := avc_b_motion_grids(2, 1)
-	got := avc_b_partition_predictions(AvcBPartitions{parts, 2, true}, 0, 2, 0, AvcBPartDeltas{mvds}, mut
-		motion)
+	got := avc_b_partition_predictions(AvcBPartitions{parts, 2, true}, 0, 2, 0, AvcBPartDeltas{
+		vectors: mvds
+	}, mut motion)
 	assert got[0].mode == .l0 && got[0].vectors[0] == AvcMotion{12, 0}
 	assert got[1].mode == .bi
 	assert got[1].vectors[0] == AvcMotion{} && got[1].vectors[1] == AvcMotion{}
@@ -1886,7 +1991,7 @@ fn test_avc_b_intra_right_above_is_available_with_no_reference() {
 		_, _, before := motion[list].neighbors(current)
 		assert before.has_ref(0) && before.vector == AvcMotion{11, -3}
 	}
-	avc_b_store_motion(.intra_nxn, intra, [2]AvcMotion{}, mut motion)
+	avc_b_store_motion(.intra_nxn, intra, [2]AvcMotion{}, 0, mut motion)
 	for list in 0 .. 2 {
 		_, _, above_right := motion[list].neighbors(current)
 		assert above_right.ready && !above_right.has_ref(0)
