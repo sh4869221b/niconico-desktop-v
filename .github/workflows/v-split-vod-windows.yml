@@ -167,7 +167,7 @@ jobs:
               }
               Start-Sleep -Milliseconds 200
             }
-            Write-Output "Window check unavailable: no app window observed (session $($process.SessionId))."
+            Write-Output 'Window check unavailable: no app window observed.'
             if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr -Tail 8 }
           } finally {
             if (!$process.HasExited) { $process.Kill() }

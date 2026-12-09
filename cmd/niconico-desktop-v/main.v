@@ -34,6 +34,7 @@ fn main() {
 	$if local_vod_ci ? {
 		if os.args.len == 4 && os.args[1] == '--local-split-vod-check' {
 			check_local_vod(os.args[2], os.args[3]) or {
+				os.write_file(os.args[3] + '.error', err.msg()) or {}
 				eprintln('local rejected: ${err.msg()}')
 				exit(1)
 			}

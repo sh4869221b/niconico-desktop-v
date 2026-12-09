@@ -24,9 +24,10 @@ def verify(exe, root, fps, pictures, nested):
     pcm = root / 'actual.f32le'
     result = launch(exe, master, pcm)
     assert result.returncode == 0, (result.stdout, result.stderr)
+    trace = pcm.with_suffix('.f32le.trace').read_text(encoding='ascii').splitlines()
     played = []
     ends = []
-    for line in result.stdout.splitlines():
+    for line in trace:
         if line.startswith('local frame '):
             _, _, at, end, digest = line.split()
             played.append((int(at), digest))
@@ -42,18 +43,19 @@ def verify(exe, root, fps, pictures, nested):
     assert np.all(scaled == np.rint(scaled))
     max_lsb = np.max(np.abs(observed - expected)) / (0.75 / 32768)
     assert max_lsb <= 1, max_lsb
-    assert f'local complete {observed.nbytes // BYTES}' in result.stdout.splitlines()
+    assert f'local complete {observed.nbytes // BYTES}' in trace
     print(f'local {fps} fps: {len(ref)} PTS/RGBA, {observed.nbytes // BYTES} stereo PCM frames, '
           f'max delta {max_lsb:g} LSB', flush=True)
     return master
 
 
 def reject(exe, root, master, label):
-    result = launch(exe, master, root / 'rejected.f32le')
-    assert result.returncode == 1 and 'local rejected:' in result.stderr, (
-        label, result.returncode, result.stdout, result.stderr)
-    assert 'local frame ' not in result.stdout and 'local complete ' not in result.stdout
-    assert (root / 'rejected.f32le').stat().st_size == 0, label
+    pcm = root / 'rejected.f32le'
+    result = launch(exe, master, pcm)
+    assert result.returncode == 1, (label, result.returncode, result.stdout, result.stderr)
+    assert pcm.with_suffix('.f32le.error').read_text(encoding='utf-8').strip(), label
+    assert pcm.with_suffix('.f32le.trace').stat().st_size == 0, label
+    assert pcm.stat().st_size == 0, label
     print(f'local rejection: {label}', flush=True)
 
 

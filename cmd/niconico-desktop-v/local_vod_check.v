@@ -9,6 +9,8 @@ $if local_vod_ci ? {
 	// Read through the same worker and consume its bounded presentation and
 	// audio queues without needing an audio device or an interactive desktop.
 	fn check_local_vod(path string, pcm_path string) ! {
+		mut trace := os.create(pcm_path + '.trace')!
+		defer { trace.close() }
 		mut pcm := os.create(pcm_path)!
 		defer { pcm.close() }
 		mut playback := new_split_playback(0, 1, false, none, path)
@@ -33,7 +35,7 @@ $if local_vod_ci ? {
 			if next >= 0 {
 				if picture := playback.take(next) {
 					fill_demo_rgba(picture.frame, mut rgba)
-					println('local frame ${picture.at} ${picture.end} ${sha256.sum(rgba).hex()}')
+					trace.writeln('local frame ${picture.at} ${picture.end} ${sha256.sum(rgba).hex()}')!
 					playback.release()
 				}
 			}
@@ -45,7 +47,7 @@ $if local_vod_ci ? {
 					return error('short diagnostic PCM write')
 				}
 			} else if state.finished && next < 0 {
-				println('local complete ${playback.queue.read_frames()}')
+				trace.writeln('local complete ${playback.queue.read_frames()}')!
 				return
 			} else if next < 0 {
 				time.sleep(time.millisecond)
