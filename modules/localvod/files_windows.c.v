@@ -46,7 +46,7 @@ fn C.NtCreateFile(&voidptr, u32, &C.OBJECT_ATTRIBUTES, &C.IO_STATUS_BLOCK, voidp
 fn C.NtQueryVolumeInformationFile(voidptr, &C.IO_STATUS_BLOCK, voidptr, u32, int) i32
 fn C.GetVolumeInformationByHandleW(voidptr, &u16, u32, &u32, &u32, &u32, &u16, u32) bool
 fn C.GetFinalPathNameByHandleW(voidptr, &u16, u32, u32) u32
-fn C.GetFileInformationByHandle(voidptr, &C.BY_HANDLE_FILE_INFORMATION) bool
+fn C.GetFileInformationByHandle(voidptr, voidptr) i32
 fn C.GetFileInformationByHandleEx(voidptr, int, voidptr, u32) bool
 fn C.GetFileType(voidptr) u32
 fn C.CloseHandle(voidptr) bool
@@ -112,7 +112,8 @@ fn win_stat(handle voidptr, directory bool, path string) !C.BY_HANDLE_FILE_INFOR
 	// fetching when a payload is read. Neither type of handle permits a
 	// reparse point. All checks are on the already-open object.
 	forbidden := u32(C.FILE_ATTRIBUTE_REPARSE_POINT) | u32(C.FILE_ATTRIBUTE_OFFLINE) | u32(C.FILE_ATTRIBUTE_DEVICE) | u32(0x00040000) | u32(0x00400000)
-	if C.GetFileType(handle) != C.FILE_TYPE_DISK || !C.GetFileInformationByHandle(handle, &meta)
+	if C.GetFileType(handle) != C.FILE_TYPE_DISK
+		|| C.GetFileInformationByHandle(handle, voidptr(&meta)) == 0
 		|| !C.GetFileInformationByHandleEx(handle, C.FileStandardInfo, &standard, u32(sizeof(C.FILE_STANDARD_INFO)))
 		|| standard.DeletePending != 0 || meta.dwFileAttributes & forbidden != 0
 		|| (meta.dwFileAttributes & u32(C.FILE_ATTRIBUTE_DIRECTORY) != 0) != directory {

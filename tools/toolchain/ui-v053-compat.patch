@@ -12,6 +12,31 @@ index b9532ae..a519ead 100644
 -		size: usize(sz)
 +		size: u64(sz)
  	}
+diff --git a/native_widgets_windows.c.v b/native_widgets_windows.c.v
+index b8be6b0..5ea4991 100644
+--- a/native_widgets_windows.c.v
++++ b/native_widgets_windows.c.v
+@@ -13,6 +13,6 @@ fn C.GetParent(hwnd voidptr) voidptr
+ fn C.CreateWindowExW(ex_style u32, class_name &u16, window_name &u16, style u32, x int, y int, w int, h int, parent voidptr, menu voidptr, instance voidptr, param voidptr) voidptr
+-fn C.DestroyWindow(hwnd voidptr) bool
++fn C.DestroyWindow(hwnd C.HWND)
+ fn C.SetWindowTextW(hwnd voidptr, text &u16) bool
+ fn C.MoveWindow(hwnd voidptr, x int, y int, w int, h int, repaint bool) bool
+-fn C.SendMessageW(hwnd voidptr, msg u32, wparam usize, lparam isize) isize
++fn C.SendMessageW(hwnd voidptr, msg u32, wparam u64, lparam i64) i64
+ fn C.GetWindowTextW(hwnd voidptr, buf &u16, max_count int) int
+@@ -35,4 +35,4 @@ const bm_setcheck = u32(0x00F1)
+ const bm_getcheck = u32(0x00F0)
+-const bst_checked = usize(0x0001)
+-const bst_unchecked = usize(0x0000)
++const bst_checked = u64(0x0001)
++const bst_unchecked = u64(0x0000)
+ const pbm_setrange32 = u32(0x0406)
+@@ -362,3 +362,3 @@ pub fn (nw &NativeWidgets) switch_is_open(nwidget &NativeWidget) bool {
+ pub fn (nw &NativeWidgets) remove_widget(nwidget &NativeWidget) {
+-	C.DestroyWindow(nwidget.handle)
++	C.DestroyWindow(C.HWND(nwidget.handle))
+ }
 diff --git a/ui.v b/ui.v
 index 54c441d..72fcc98 100644
 --- a/ui.v

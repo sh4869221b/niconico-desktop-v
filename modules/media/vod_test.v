@@ -39,7 +39,8 @@ fn test_split_vod_requires_a_finite_continuous_single_map_rendition() ! {
 	playlist := parse_split_vod_playlist(split_media_fixture)!
 	assert split_vod_init_uri(playlist)! == 'init.mp4'
 	for extra in ['#EXT-X-DISCONTINUITY', '#EXT-X-MAP:URI="other.mp4"'] {
-		text := split_media_fixture.replace('first.m4s\n', 'first.m4s\n${extra}\n')
+		text := split_media_fixture.replace('first.m4s', 'first.m4s\n${extra}')
+		assert text != split_media_fixture
 		if _ := split_vod_init_uri(parse_split_vod_playlist(text)!) {
 			assert false
 		}
