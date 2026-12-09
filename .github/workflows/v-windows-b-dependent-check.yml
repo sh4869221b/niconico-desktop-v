@@ -11,19 +11,18 @@ jobs:
   playback:
     if: github.repository == 'sh4869221b/niconico-desktop-v'
     runs-on: windows-2022
-    timeout-minutes: 16
+    timeout-minutes: 25
     defaults:
       run:
         shell: pwsh
     env:
       BASE_SHA: 6dd4967113590f598e735e5992ee659e239e9dfb
       CANDIDATE_SHA: cf8dc59b0f12b98dad72c03cbc41a871c4bd705e
-      FFMPEG_SHA256: 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 3
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Prepare pinned compiler and check out the two exact implementations
@@ -60,22 +59,22 @@ jobs:
             python -B $tool --root $toolchain build --d3d11 --output (Join-Path $root "$name.exe") -- @flags -d local_vod_ci -showcc
           }
 
-      - name: Prepare the pinned offline reference tools
+      - name: Build the pinned public generator and independent reference decoder
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $root = $env:NICO_PAIR_ROOT
-          $archive = Join-Path $root 'ffmpeg-9.1-essentials_build.7z'
-          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $env:FFMPEG_SHA256) { throw 'FFmpeg archive SHA-256 mismatch' }
-          7z x $archive "-o$root" -y
-          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $root 'ffmpeg-9.1-essentials_build/bin')
+          $bash = 'C:\msys64\usr\bin\bash.exe'
+          $env:MSYSTEM = 'MSYS'
+          & $bash -c 'export PATH=/usr/bin:$PATH; command -v make pkg-config >/dev/null || pacman -S --needed --noconfirm make pkgconf'
+          $env:NICO_GENERATOR_ROOT = Join-Path $root 'generator'
+          & $bash -c 'export PATH=/usr/bin:$PATH; export CC=/c/mingw64/bin/gcc.exe; bash tests/standard_vod/build_b16_generator.sh "$(cygpath "$NICO_GENERATOR_ROOT")"'
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $env:NICO_GENERATOR_ROOT 'install/bin')
           python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
 
-      - name: Compare strict noninteractive playback
+      - name: Regenerate and compare strict noninteractive playback
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $root = $env:NICO_PAIR_ROOT
-          $fixture = 'tests/standard_vod/exact-b-fixture/veryfast-16'
-          $exact = @()
-          if (Test-Path -LiteralPath $fixture -PathType Container) { $exact = @('--fixture', $fixture) }
-          python -B tests/standard_vod/windows_b_dependent.py --base (Join-Path $root 'base.exe') --candidate (Join-Path $root 'candidate.exe') --output (Join-Path $root 'report') @exact
+          ffmpeg -version | Select-Object -First 1
+          ffprobe -version | Select-Object -First 1
+          python -B tests/standard_vod/windows_b_dependent.py --regenerate --base (Join-Path $root 'base.exe') --candidate (Join-Path $root 'candidate.exe') --output (Join-Path $root 'report')
