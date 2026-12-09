@@ -142,12 +142,12 @@ struct AvcDeblockPicture {
 	intra_mbs    []bool
 	luma_counts  []u8
 	motion_cells []AvcMotionCell // One per luma 4x4 block. Empty for all-intra.
-	motion_l1    []AvcMotionCell // Only for B with two fixed, distinct anchors.
+	motion_l1    []AvcMotionCell // Only for B with disjoint default lists.
 	p_ref_slots  []u8            // P list positions mapped to physical DPB slots.
 }
 
-// 8.7.2.1. Only luma coefficients set bS=2. In B, each used list
-// identifies one distinct reference, so each list can be compared separately.
+// 8.7.2.1. Only luma coefficients set bS=2. B admits only disjoint
+// default lists, so each logical index uniquely identifies a picture.
 fn (picture AvcDeblockPicture) strength(mb_p int, mb_q int, block_p int, block_q int) int {
 	if picture.motion_cells.len == 0
 		|| (picture.intra_mbs.len != 0 && (picture.intra_mbs[mb_p] || picture.intra_mbs[mb_q])) {
@@ -175,9 +175,10 @@ fn avc_filter_mv_changed(p AvcMotion, q AvcMotion) bool {
 }
 
 fn avc_b_filter_motion_changed(p AvcMotionCell, q AvcMotionCell) bool {
-	p_used := p.has_ref(0)
-	q_used := q.has_ref(0)
-	return p_used != q_used || (p_used && avc_filter_mv_changed(p.vector, q.vector))
+	p_used := p.ready && !p.intra
+	q_used := q.ready && !q.intra
+	return p_used != q_used
+		|| (p_used && (p.ref_idx != q.ref_idx || avc_filter_mv_changed(p.vector, q.vector)))
 }
 
 // 8.7. Process each macroblock in raster order and its vertical edges before

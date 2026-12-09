@@ -26,38 +26,43 @@ fn avc_colocated_zero_masks(l0 AvcMotionGrid, l1 AvcMotionGrid, mb_width int, mb
 struct AvcBPrediction {
 	mode    AvcCabacBMode
 	vectors [2]AvcMotion
+	l0_idx  u8
 }
 
-// 8.4.1.2.2. The one active ref in each list reduces MinPositive
-// to a test for any available neighbour using that list. Use the
-// whole 16x16 geometry for ABC(D), before writing any 8x8 region.
+// 8.4.1.2.2: use the smallest available reference index per list.
+// A direct subtype reads the full 16x16 macroblock's external neighbors.
 fn avc_b_spatial_prediction(part AvcPartition, motion [2]AvcMotionGrid) AvcBPrediction {
-	mut used := [2]bool{}
+	mut indices := [-1, -1]!
 	mut vectors := [2]AvcMotion{}
 	for list in 0 .. 2 {
 		a, b, c := motion[list].neighbors(part)
-		used[list] = a.has_ref(0) || b.has_ref(0) || c.has_ref(0)
-		if used[list] {
-			vectors[list] = avc_motion_default(a, b, c, 0)
+		for cell in [a, b, c]! {
+			if cell.ready && !cell.intra && (indices[list] < 0 || int(cell.ref_idx) < indices[list]) {
+				indices[list] = int(cell.ref_idx)
+			}
+		}
+		if indices[list] >= 0 {
+			vectors[list] = avc_motion_default(a, b, c, u8(indices[list]))
 		}
 	}
-	// If neither list is available, both inferred ref indices become 0
-	// and both vectors remain zero (directZeroPredictionFlag).
-	mode := if used[0] == used[1] {
+	// If neither list is available, both inferred indices and vectors are zero.
+	mode := if (indices[0] >= 0) == (indices[1] >= 0) {
 		AvcCabacBMode.bi
-	} else if used[0] {
+	} else if indices[0] >= 0 {
 		AvcCabacBMode.l0
 	} else {
 		AvcCabacBMode.l1
 	}
-	return AvcBPrediction{mode, vectors}
+	return AvcBPrediction{mode, vectors, u8(if indices[0] < 0 { 0 } else { indices[0] })}
 }
 
 fn (prediction AvcBPrediction) region_vectors(colocated u8, region int) [2]AvcMotion {
 	mut vectors := prediction.vectors
-	// Both active indices, where used, are 0 in this subset.
 	if colocated & u8(1 << region) != 0 {
-		vectors = [2]AvcMotion{}
+		if prediction.l0_idx == 0 {
+			vectors[0] = AvcMotion{}
+		}
+		vectors[1] = AvcMotion{}
 	}
 	return vectors
 }

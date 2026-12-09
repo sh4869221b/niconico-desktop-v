@@ -1,9 +1,12 @@
 """Generate native x264 MP4 access units and offline FFmpeg pixel references."""
 
 import argparse
+import json
 from pathlib import Path
 import re
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avc_cabac_ac"))
 from generate import decode, ffmpeg
@@ -112,6 +115,70 @@ def write_mmco1_controls(video, visible, coded):
             assert decoded == expected
 
 
+def packet_hashes(video):
+    data = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets",
+         "-show_entries", "packet=data_hash", "-show_data_hash", "sha256", "-of", "json", video]
+    )
+    return [packet["data_hash"] for packet in json.loads(data)["packets"]]
+
+
+def write_b_two_l0(dest, test_pattern):
+    video = dest / "b_two_l0.mp4"
+    raw = ffmpeg("-f", "lavfi", "-i", test_pattern + ",trim=start_frame=48,setpts=PTS-STARTPTS",
+                 "-frames:v", "4", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1")
+    params = ("threads=1:ref=2:bframes=2:b-adapt=0:b-pyramid=normal:weightp=0:"
+              "weightb=1:keyint=90:scenecut=0:partitions=none:direct=spatial")
+    with TemporaryDirectory() as tmp:
+        source = Path(tmp) / "source.mp4"
+        ffmpeg("-f", "rawvideo", "-s", "640x360", "-pix_fmt", "yuv420p", "-r", "30",
+               "-i", "pipe:0", "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast",
+               "-qp", "18", "-x264-params", params, "-force_key_frames", "expr:eq(n,7)",
+               "-forced-idr", "1", source, data=raw[:345600] * 7 + raw)
+        ffmpeg("-ss", "0.233334", "-i", source, "-c", "copy",
+               "-movflags", "empty_moov+default_base_moof+frag_every_frame", "-use_editlist", "0",
+               video)
+        packets = packet_hashes(video)
+        assert len(packets) == 4 and packets == packet_hashes(source)[-4:]
+
+    units, slices = annex_b_units(video)
+    assert len(slices) == 4
+    last = slices[3]
+    pps, = (unit for unit in units[:last] if (unit[0] & 31) == 8)
+    # PPS weighted_bipred_idc at bits 18–19 is 2. Change only the final
+    # non-reference B's PPS in the FFmpeg oracle, leaving its anchors intact.
+    assert pps[2] & 0x30 == 0x20
+    plain_pps = pps[:2] + bytes([pps[2] & ~0x20]) + pps[3:]
+    plain = b"".join(b"\x00\x00\x00\x01" + unit
+                     for unit in units[:last] + [plain_pps] + units[last:])
+
+    # Same CABAC, but explicit L0 modifications select the nearest past
+    # reference twice. FFmpeg decodes this diagnostic; the V subset rejects it.
+    rbsp = units[last].replace(b"\x00\x00\x03", b"\x00\x00")
+    bits = "".join(f"{byte:08b}" for byte in rbsp[:5])
+    assert bits[27] == "0" and bits[38:] == "11"
+    header = bits[:27] + "1" + "11" + "1000010000" + "00100" + bits[28:38]
+    header += "1" * (-len(header) % 8)
+    duplicate = escape_nal(int(header, 2).to_bytes(len(header) // 8, "big") + rbsp[5:])
+    (dest / "b_two_l0_duplicate.nal").write_bytes(duplicate)
+    duplicate_stream = b"".join(b"\x00\x00\x00\x01" + unit
+                                for unit in units[:last] + [duplicate] + units[last + 1:])
+
+    for suffix, size, opts in ((".yuv", 345600, ()),
+                               ("_coded.yuv", 353280, ("-apply_cropping", "0"))):
+        native = ffmpeg("-xerror", "-threads", "1", *opts, "-i", video, "-pix_fmt", "yuv420p",
+                        "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
+        assert len(native) == 4 * size
+        (dest / ("b_two_l0" + suffix)).write_bytes(native)
+        for name, stream in (("unweighted", plain), ("duplicate", duplicate_stream)):
+            decoded = ffmpeg("-xerror", "-threads", "1", *opts, "-f", "h264", "-i", "pipe:0",
+                             "-pix_fmt", "yuv420p", "-fps_mode", "passthrough",
+                             "-f", "rawvideo", "pipe:1", data=stream)
+            assert len(decoded) == len(native)
+            assert decoded[:2 * size] == native[:2 * size] and decoded[3 * size:] == native[3 * size:]
+            (dest / ("b_two_l0_" + name + suffix)).write_bytes(decoded[2 * size:3 * size])
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     test_pattern = "testsrc2=s=640x360:r=30"
@@ -139,6 +206,7 @@ def generate(dest):
             write_shifted_l0_control(video)
         if name == "reference_b":
             write_mmco1_controls(video, visible, coded)
+    write_b_two_l0(dest, test_pattern)
 
 
 if __name__ == "__main__":
