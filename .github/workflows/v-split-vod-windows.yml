@@ -144,12 +144,10 @@ jobs:
             Write-Output 'Window check unavailable: the runner session is noninteractive.'
             return
           }
-          $font = @('meiryo.ttc', 'YuGothR.ttc', 'msgothic.ttc', 'arial.ttf') |
-            ForEach-Object { Join-Path "$env:WINDIR/Fonts" $_ } |
-            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (!$font) {
-            Write-Output 'Window check unavailable: no installed font for the startup probe.'
-            return
+          $font = Join-Path $env:RUNNER_TEMP 'NotoSansCJKjp-Regular.otf'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
+          if ((Get-FileHash -LiteralPath $font -Algorithm SHA256).Hash -ine '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5') {
+            throw 'Test font SHA-256 mismatch'
           }
           $env:NICONICO_UI_FONT = $font
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
@@ -167,7 +165,11 @@ jobs:
               }
               Start-Sleep -Milliseconds 200
             }
-            Write-Output 'Window check unavailable: no app window observed.'
+            if ($process.HasExited) {
+              Write-Output "Window check unavailable: the app exited with status $($process.ExitCode)."
+            } else {
+              Write-Output 'Window check unavailable: no app window observed.'
+            }
             if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr -Tail 8 }
           } finally {
             if (!$process.HasExited) { $process.Kill() }
