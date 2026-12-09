@@ -17,6 +17,7 @@ pub struct AvcDecoder {
 mut:
 	reference            ?AvcReference
 	b_between_references bool
+	earlier_b_used       bool
 }
 
 pub struct AvcDecoderOptions {
@@ -40,16 +41,18 @@ mut:
 }
 
 struct AvcDecodedPicture {
-	frame    VideoFrame
-	poc      AvcPoc0
-	col_zero []u8
-	marking  AvcReferenceMarking
+	frame     VideoFrame
+	poc       AvcPoc0
+	col_zero  []u8
+	marking   AvcReferenceMarking
+	earlier_b bool
 }
 
 // new_avc_decoder opens the bounded Baseline I/P or up-to-40x23-macroblock High
 // CABAC I4/I8/I16/I_PCM/P subset. High admits four short-term references and a
 // bounded B subset with one active L1 entry and up to two active L0 entries.
-// A reference B with exactly three past pictures and one future may use three L0 entries.
+// A reference B with three past pictures may use three L0 entries. An earlier non-reference
+// B in the supported three-picture DPB may use one L0 entry and two L1 entries.
 // Baseline admits one reference.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	return new_avc_decoder_with_options(track, AvcDecoderOptions{})
@@ -104,11 +107,15 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 			return error('High AVC B supports only one picture between the same anchors')
 		}
 		picture := avc_cabac_b_picture(nal, sample, decoder.sps, decoder.pps, reference,
-			decoder.options)!
+			decoder.options, decoder.earlier_b_used)!
 		if nal[0] & 0x60 != 0 {
 			return decoder.store_avc_reference(picture, reference, true)
 		}
-		decoder.b_between_references = true
+		if picture.earlier_b {
+			decoder.earlier_b_used = true
+		} else {
+			decoder.b_between_references = true
+		}
 		return if decoder.sps.crop == AvcCrop{} {
 			picture.frame
 		} else {
@@ -197,6 +204,7 @@ fn (mut decoder AvcDecoder) store_avc_reference(picture AvcDecodedPicture, previ
 	kept.col_zero[0] = picture.col_zero
 	decoder.reference = kept
 	decoder.b_between_references = false
+	decoder.earlier_b_used = false
 	return output
 }
 
