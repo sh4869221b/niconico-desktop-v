@@ -338,6 +338,11 @@ fn (mut view SplitVodView) retire_generation() {
 }
 
 fn (mut view SplitVodView) draw(window &ui.Window) {
+	$if local_vod_ui_probe ? {
+		if view.local_probe != unsafe { nil } {
+			view.local_probe.before_draw()
+		}
+	}
 	mut playback := view.playback
 	state := playback.snapshot()
 	if state.fixture_proved {

@@ -2,7 +2,6 @@ module main
 
 import gg
 import os
-import sokol.gfx
 import time
 import ui
 
@@ -12,16 +11,12 @@ fn new_local_vod_ui_probe() &LocalVodUiProbe {
 		return unsafe { nil }
 	}
 	file := os.create(path) or { panic(err) }
-	probe := &LocalVodUiProbe{
+	mut probe := &LocalVodUiProbe{
 		file:           file
 		software_clock: os.getenv('NICO_LOCAL_VOD_UI_SOFTWARE_CLOCK') == '1'
 	}
-	if !C.sg_add_commit_listener(gfx.CommitListener{
-		func:      local_probe_commit
-		user_data: probe
-	}) {
-		panic('cannot attach the local VOD graphics commit observer')
-	}
+	probe.log('probe_init')
+	probe.file.flush()
 	return probe
 }
 
@@ -95,7 +90,10 @@ fn (mut probe LocalVodUiProbe) picture(picture SplitVodPicture, origin i64, read
 // the canvas draw call and this marker, so a desktop sample can identify the
 // frame even where the synthetic source repeats identical pixels.
 fn (mut probe LocalVodUiProbe) draw_marker(ctx &gg.Context) {
-	probe.painted = true
+	if probe.id != probe.committed {
+		probe.painted = true
+		probe.canvas_at = local_probe_now()
+	}
 	ctx.draw_rect_filled(12, 4, 6, 8, gg.magenta)
 	for bit in 0 .. 11 {
 		color := if probe.id & (1 << bit) == 0 { gg.black } else { gg.white }
@@ -104,13 +102,19 @@ fn (mut probe LocalVodUiProbe) draw_marker(ctx &gg.Context) {
 	ctx.draw_rect_filled(84, 4, 6, 8, gg.magenta)
 }
 
-fn local_probe_commit(user_data voidptr) {
-	mut probe := unsafe { &LocalVodUiProbe(user_data) }
-	if probe.painted && probe.id != probe.committed {
-		probe.committed = probe.id
-		probe.log('commit ${probe.id} ${probe.at} ${probe.end} ${probe.origin + probe.read} ${local_probe_now()}')
+fn (mut probe LocalVodUiProbe) before_draw() {
+	// A subsequent on_draw means vlang/ui finished its previous frame
+	// callback, including gg.end() and the Sokol graphics commit.
+	if !probe.first_draw {
+		probe.first_draw = true
+		probe.log('probe_draw')
+		probe.file.flush()
 	}
-	probe.painted = false
+	if probe.painted {
+		probe.committed = probe.id
+		probe.log('commit ${probe.id} ${probe.at} ${probe.end} ${probe.origin + probe.read} ${probe.canvas_at}')
+		probe.painted = false
+	}
 }
 
 fn (mut probe LocalVodUiProbe) start_clock(queue &StreamAudioQueue, epoch &StreamEpoch, generation u64) {
@@ -144,9 +148,5 @@ fn (mut probe LocalVodUiProbe) join_clock() {
 }
 
 fn (mut probe LocalVodUiProbe) close() {
-	C.sg_remove_commit_listener(gfx.CommitListener{
-		func:      local_probe_commit
-		user_data: probe
-	})
 	probe.file.close()
 }

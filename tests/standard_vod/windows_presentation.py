@@ -178,7 +178,7 @@ def summarize(trace, observed, fps, pause, resume):
                  if number in observed and observed[number] >= ns]
     output['desktop_observed_pictures_lower_bound'] = len(confirmed)
     if len(confirmed) > 1:
-        output['commit_to_desktop_sample_p95_ms'] = statistics.quantiles(
+        output['canvas_to_desktop_sample_p95_ms'] = statistics.quantiles(
             [delay for _, delay in confirmed], n=100)[94]
     return output
 
@@ -191,12 +191,15 @@ def play(desktop, app, font, master, folder, fps, software):
     screen = Screen(desktop)
     hwnd = None
     result = {'fps': fps, 'clock': 'software-null' if software else 'WASAPI'}
-    process = subprocess.Popen([app, '--local-split-vod'], env=env)
+    process = subprocess.Popen([app, '--local-split-vod'], env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         hwnd = wait(process, trace, lambda: desktop.window(process), 12)
         ready = wait(process, trace, lambda: trace.last('ready'), 7) if hwnd else None
         if not ready:
-            return dict(result, result='desktop-unavailable', exit_code=process.poll())
+            trace.poll()
+            return dict(result, result='desktop-unavailable', exit_code=process.poll(),
+                        trace_events=sorted(trace.events))
         if float(ready[-1]) != 1:
             return dict(result, result='desktop-scale-unverified', scale=ready[-1])
         desktop.user.SetForegroundWindow(hwnd)
@@ -260,6 +263,26 @@ def play(desktop, app, font, master, folder, fps, software):
         screen.close()
 
 
+def probe_window(desktop, app, font, folder):
+    env = dict(os.environ, NICONICO_UI_FONT=str(font))
+    for var in ('NICO_LOCAL_VOD_UI_TRACE', 'NICO_LOCAL_VOD_UI_SOFTWARE_CLOCK'):
+        env.pop(var, None)
+    process = subprocess.Popen([app, '--local-split-vod'], env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    trace = Trace(folder / 'unused')
+    try:
+        hwnd = wait(process, trace, lambda: desktop.window(process), 12)
+        if hwnd:
+            desktop.post(hwnd, 0x0010)
+            code = process.wait(timeout=6)
+            return {'ordinary_window_found': True, 'exit_code': code}
+        return {'ordinary_window_found': False, 'exit_code': process.poll()}
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=6)
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('app', type=Path)
@@ -268,6 +291,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir()
     desktop = Desktop()
+    print(json.dumps(probe_window(desktop, args.app, args.font, args.output)), flush=True)
     for fps in (25, 30):
         fixture = args.output / f'fixture-{fps}'
         generate(fixture, fps)
