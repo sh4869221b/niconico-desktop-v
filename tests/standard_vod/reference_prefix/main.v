@@ -1,6 +1,6 @@
 module main
 
-import json
+import json2
 import media
 import os
 
@@ -41,5 +41,5 @@ fn main() {
 		eprintln(err.msg())
 		exit(1)
 	}
-	println(json.encode(result))
+	println(json2.encode(result))
 }
