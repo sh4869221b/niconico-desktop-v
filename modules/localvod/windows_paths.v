@@ -26,7 +26,7 @@ fn windows_master_path(path string) !(string, []string, string) {
 fn windows_media_path(path string, extension string) !(string, []string, string) {
 	if path.len < 4 || path.len > 4095 || !path[0].is_letter() || path[0] >= 0x80
 		|| path[1..3] != ':\\' {
-		return error('Windows のドライブ文字から始まる絶対 .m3u8 パスを指定してください。')
+		return error('Windows のドライブ文字から始まる絶対 ${extension} パスを指定してください。')
 	}
 	parts := path[3..].split('\\')
 	if parts.len > 64 {

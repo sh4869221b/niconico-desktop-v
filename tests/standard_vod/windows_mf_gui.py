@@ -107,7 +107,8 @@ def main():
                                   comment_clock='matched Media Foundation position')), flush=True)
         except (AssertionError, OSError, TypeError):
             if log.exists():
-                print(log.read_text(encoding='utf-8', errors='replace')[-4800:], flush=True)
+                tail = log.read_text(encoding='utf-8', errors='replace')[-4800:]
+                print(tail.encode('ascii', 'backslashreplace').decode('ascii'), flush=True)
             raise
         finally:
             if hwnd and proc.poll() is None:

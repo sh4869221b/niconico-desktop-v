@@ -185,7 +185,9 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 			view.failure = 'Media Foundation エラー ${state.error_code} (0x${state.extended_error:08x})'
 			view.clear()
 		} else {
-			if state.ready && state.video && !state.seeking {
+			// Keep driving the Media Engine frame tick while a paused seek
+			// is outstanding. The displayed image stays hidden until it lands.
+			if state.video && (state.ready || state.seeking) {
 				tick := session.frame(mut view.rgba) or { view.failure = err.msg(); playback.VideoTick{} }
 				if tick.available {
 					window.get_ui().gg.update_pixel_data(view.texture, view.rgba.data)
@@ -196,7 +198,7 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 				}
 			}
 			comments := view.comments.tick_comments(window, i64(state.position * 1e9))
-			if view.image && state.width > 0 && state.height > 0 {
+			if view.image && !state.seeking && state.width > 0 && state.height > 0 {
 				canvas := window.get_or_panic[ui.Canvas]('mf-video')
 				width := min_int(canvas.width, canvas.height * state.width / state.height)
 				height := width * state.height / state.width
