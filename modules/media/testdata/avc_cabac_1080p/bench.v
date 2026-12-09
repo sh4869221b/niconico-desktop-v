@@ -23,8 +23,20 @@ fn cpu_ns() !i64 {
 }
 
 fn run() ! {
-	if os.args.len != 3 || os.args[2] !in ['strict', 'final'] {
-		return error('usage: bench <generated.mp4> <strict|final>')
+	if os.args.len !in [3, 5] || os.args[2] !in ['strict', 'final'] {
+		return error('usage: bench <generated.mp4> <strict|final> [width height]')
+	}
+	width := if os.args.len == 5 { os.args[3].int() } else { 1920 }
+	height := if os.args.len == 5 { os.args[4].int() } else { 1080 }
+	expected_width := match height {
+		360 { 640 }
+		720 { 1280 }
+		1080 { 1920 }
+		else { 0 }
+	}
+
+	if expected_width == 0 || width != expected_width {
+		return error('the probe expects a 360p, 720p or 1080p fixture')
 	}
 	data := os.read_bytes(os.args[1])!
 	mut first_fragment := 0
@@ -39,7 +51,8 @@ fn run() ! {
 	init := media.parse_init(data[..first_fragment])!
 	samples := media.demux_fragment(init, data[first_fragment..])!
 	options := media.AvcDecoderOptions{
-		allow_cabac_1080p_probe:              true
+		allow_cabac_720p:                     height == 720
+		allow_cabac_1080p_probe:              height == 1080
 		allow_x264_cabac_final_alignment_bit: os.args[2] == 'final'
 	}
 	mut frame_ns := []u64{cap: samples.len * 3}
@@ -54,7 +67,9 @@ fn run() ! {
 			if repeat != 0 {
 				frame_ns << elapsed
 			}
-			assert frame.width == 1920 && frame.height == 1080 && frame.pts == sample.pts
+			if frame.width != width || frame.height != height || frame.pts != sample.pts {
+				return error('decoded picture does not match the fixture geometry and PTS')
+			}
 		}
 		cpu := cpu_ns()! - start
 		wall := watch.elapsed().nanoseconds()
