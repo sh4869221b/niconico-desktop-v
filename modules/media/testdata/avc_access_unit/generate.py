@@ -123,11 +123,11 @@ def packet_hashes(video):
     return [packet["data_hash"] for packet in json.loads(data)["packets"]]
 
 
-def write_b_two_l0(dest, test_pattern):
-    video = dest / "b_two_l0.mp4"
+def write_b_gop(dest, test_pattern, name, count, pyramid):
+    video = dest / (name + ".mp4")
     raw = ffmpeg("-f", "lavfi", "-i", test_pattern + ",trim=start_frame=48,setpts=PTS-STARTPTS",
-                 "-frames:v", "4", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1")
-    params = ("threads=1:ref=2:bframes=2:b-adapt=0:b-pyramid=normal:weightp=0:"
+                 "-frames:v", str(count), "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1")
+    params = (f"threads=1:ref=2:bframes=2:b-adapt=0:b-pyramid={pyramid}:weightp=0:"
               "weightb=1:keyint=90:scenecut=0:partitions=none:direct=spatial")
     with TemporaryDirectory() as tmp:
         source = Path(tmp) / "source.mp4"
@@ -139,8 +139,12 @@ def write_b_two_l0(dest, test_pattern):
                "-movflags", "empty_moov+default_base_moof+frag_every_frame", "-use_editlist", "0",
                video)
         packets = packet_hashes(video)
-        assert len(packets) == 4 and packets == packet_hashes(source)[-4:]
+        assert len(packets) == count and packets == packet_hashes(source)[-count:]
+    return video
 
+
+def write_b_two_l0(dest, test_pattern):
+    video = write_b_gop(dest, test_pattern, "b_two_l0", 4, "normal")
     units, slices = annex_b_units(video)
     assert len(slices) == 4
     last = slices[3]
@@ -179,6 +183,55 @@ def write_b_two_l0(dest, test_pattern):
             (dest / ("b_two_l0_" + name + suffix)).write_bytes(decoded[2 * size:3 * size])
 
 
+def write_p_mmco1(dest, test_pattern, pyramid):
+    name = "p_mmco1_" + pyramid
+    video = write_b_gop(dest, test_pattern, name, 6, pyramid)
+    alternate = None
+    if pyramid == "strict":
+        units, slices = annex_b_units(video)
+        assert len(slices) == 6
+        index = slices[4]
+        raw = units[index].replace(b"\x00\x00\x03", b"\x00\x00")
+        header = "".join(f"{byte:08b}" for byte in raw[:7])
+        assert header[38:49] == "10101111111"
+        variants = {
+            "alternate": "1 010 011 1",      # Remove the IDR instead of the reference B.
+            "unavailable": "1 010 00100 1",  # PicNum -1 is absent.
+            "long_term": "1 011 1 1",        # MMCO 2 is outside the subset.
+            "chained": "1 010 1 010 011 1",  # Two otherwise valid removals.
+            "empty": "1 1",                  # Adaptive flag, immediate terminator.
+        }
+        for variant, commands in variants.items():
+            # Replace marking syntax only. Alignment precedes the original
+            # bytes of CABAC data and its original tail.
+            bits = header[:38] + commands.replace(" ", "") + header[44:49]
+            bits += "1" * (-len(bits) % 8)
+            prefix = int(bits, 2).to_bytes(len(bits) // 8, "big")
+            nal = escape_nal(prefix + raw[7:])
+            (dest / f"p_mmco1_{variant}.nal").write_bytes(nal)
+            if variant == "alternate":
+                alternate = b"".join(b"\x00\x00\x00\x01" + unit
+                                     for unit in [*units[:index], nal, *units[index + 1:]])
+
+    for suffix, size, opts in ((".yuv", 345600, ()),
+                               ("_coded.yuv", 353280, ("-apply_cropping", "0"))):
+        native = ffmpeg("-xerror", "-threads", "1", *opts, "-i", video, "-pix_fmt", "yuv420p",
+                        "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
+        assert len(native) == 6 * size
+        (dest / (name + suffix)).write_bytes(native)
+        if alternate is not None:
+            changed = ffmpeg("-xerror", "-threads", "1", *opts, "-f", "h264", "-i", "pipe:0",
+                             "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-f",
+                             "rawvideo", "pipe:1", data=alternate)
+            # Only POC 8, displayed before the marking P, uses the changed list.
+            assert len(changed) == len(native)
+            assert changed[:4 * size] == native[:4 * size]
+            assert changed[5 * size:] == native[5 * size:]
+            assert sum(a != b for a, b in zip(changed[4 * size:5 * size],
+                                              native[4 * size:5 * size])) == 2853
+            (dest / ("p_mmco1_alternate" + suffix)).write_bytes(changed[4 * size:5 * size])
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     test_pattern = "testsrc2=s=640x360:r=30"
@@ -207,6 +260,8 @@ def generate(dest):
         if name == "reference_b":
             write_mmco1_controls(video, visible, coded)
     write_b_two_l0(dest, test_pattern)
+    for pyramid in ("normal", "strict"):
+        write_p_mmco1(dest, test_pattern, pyramid)
 
 
 if __name__ == "__main__":
