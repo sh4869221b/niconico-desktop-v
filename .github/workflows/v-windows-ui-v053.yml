@@ -85,7 +85,7 @@ jobs:
           foreach ($version in $versions) {
             $name = $version.Name
             $pin = git ls-remote --tags https://github.com/vlang/v.git "refs/tags/$name"
-            if (($pin -split 's+')[0] -cne $version.Commit) { throw "Unexpected V $name release tag" }
+            if (($pin .Split([char]9))[0] -cne $version.Commit) { throw "Unexpected V $name release tag" }
             $dir = Join-Path $root $name
             New-Item -ItemType Directory -Path $dir | Out-Null
             $archive = Join-Path $dir 'v_windows.zip'
