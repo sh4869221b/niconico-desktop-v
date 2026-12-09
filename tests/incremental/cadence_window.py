@@ -300,6 +300,10 @@ def run_cadence(args, name, fps):
                               timeout=45)
         time.sleep(3 * PERIOD / RATE)
         peak_rss = app.peak_kib
+        # Read the player alone, including its decode threads, before closing the window.
+        stat = Path(f'/proc/{app.proc.pid}/stat').read_text().rsplit(')', 1)[1].split()
+        cpu_ticks = int(stat[11]) + int(stat[12])  # utime + stime, after fields 1 and 2.
+        process_cpu_ms = cpu_ticks * 1000 / os.sysconf('SC_CLK_TCK')
 
     events = app.events
     require(all(g == generation for _, _, g, _ in events),
@@ -330,6 +334,7 @@ def run_cadence(args, name, fps):
         'first_picture_to_completion_ms': (ended - first) * 1000,
         'first_picture_to_last_get_ms': (requests[-1].started - first) * 1000,
         'first_picture_to_last_response_ms': (requests[-1].finished - first) * 1000,
+        'player_cpu_ms': process_cpu_ms,
         'rss_high_water_kib': peak_rss, 'max_queued_pictures': pictures_high,
         'max_staged_pcm_frames': pcm_high, 'max_fragment_http_body_bytes': max(r.sent_bytes for r in requests),
         'ui_stalls': stalls, 'pcm': pcm, 'video': video, 'segments': segments,

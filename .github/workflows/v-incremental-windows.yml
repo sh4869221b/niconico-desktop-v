@@ -78,6 +78,12 @@ jobs:
           $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
           v -arch amd64 -cc gcc -d demo_audio -d demo_earlier_b -path "$modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
 
+      - name: Verify cached AAC transform against direct arithmetic
+        if: github.ref_name == 'feat/v-resume-combined-20261209'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          v -prod -arch amd64 -cc gcc -cflags '-fno-lto' modules/media/aac_filterbank_test.v
+
       - name: Build and inspect the Windows x64 native player
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

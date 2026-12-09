@@ -7,6 +7,10 @@ const aac_sine_long = aac_sine_window(aac_frame_samples)
 const aac_sine_short = aac_sine_window(aac_short_samples)
 const aac_kbd_long = aac_kbd_window(aac_frame_samples, 4.0)
 const aac_kbd_short = aac_kbd_window(aac_short_samples, 6.0)
+// Reuse only the lowest 64 long-window bins and all short-window bins. The
+// immutable rows cost 1.25 MiB and carry no per-track or per-generation state.
+const aac_imdct_long_rows = aac_imdct_rows(aac_frame_samples, 64)
+const aac_imdct_short_rows = aac_imdct_rows(aac_short_samples, aac_short_samples)
 
 fn aac_sine_window(size int) []f64 {
 	return []f64{len: size, init: math.sin(math.pi * (f64(index) + 0.5) / (2 * size))}
@@ -42,11 +46,37 @@ fn aac_kbd_window(size int, alpha f64) []f64 {
 	return half
 }
 
+fn aac_imdct_rows(size int, rows int) []f64 {
+	stride := 2 * size
+	mut kernel := []f64{len: rows * stride}
+	for k in 0 .. rows {
+		angle := math.pi * (f64(k) + 0.5) / size
+		for n in 0 .. stride {
+			kernel[k * stride + n] = math.cos(angle * (f64(n) + 0.5 + size / 2))
+		}
+	}
+	return kernel
+}
+
 fn aac_imdct(bins []f64) []f64 {
 	size := bins.len
 	mut time := []f64{len: 2 * size}
+	kernel := match size {
+		aac_frame_samples { aac_imdct_long_rows }
+		aac_short_samples { aac_imdct_short_rows }
+		else { []f64{} }
+	}
+
 	for k, value in bins {
 		if value == 0 {
+			continue
+		}
+		start := k * time.len
+		if start < kernel.len {
+			// Direct indices avoid marking the shared array allocation as sliced.
+			for n in 0 .. time.len {
+				time[n] += value * kernel[start + n]
+			}
 			continue
 		}
 		angle := math.pi * (f64(k) + 0.5) / size
@@ -69,7 +99,8 @@ fn aac_windowed_imdct(spectrum AacSpectrum, previous_kbd bool) []f64 {
 			left := if window == 0 { short_left } else { short_right }
 			for i in 0 .. aac_short_samples {
 				time[start + i] += block[i] * left[i]
-				time[start + aac_short_samples + i] += block[aac_short_samples + i] * short_right[aac_short_samples - 1 - i]
+				time[start + aac_short_samples + i] += block[aac_short_samples + i] * short_right[
+					aac_short_samples - 1 - i]
 			}
 		}
 		return time
