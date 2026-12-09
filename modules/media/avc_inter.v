@@ -145,7 +145,7 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 // Commit a fully decoded picture and its validated short-term marking plan.
 // For IDR the caller supplies an empty previous window.
 fn (mut decoder AvcDecoder) store_avc_reference(picture AvcDecodedPicture, previous AvcReference,
-	is_b bool) VideoFrame {
+	is_b bool) !VideoFrame {
 	max_pic_num := 1 << decoder.sps.frame_bits
 	mut remove_slot := picture.marking.remove_slot
 	if !picture.marking.adaptive && previous.count == int(decoder.sps.max_refs) {
@@ -164,6 +164,11 @@ fn (mut decoder AvcDecoder) store_avc_reference(picture AvcDecodedPicture, previ
 		}
 		if slot == remove_slot {
 			continue
+		}
+		// Adaptive marking can keep a reference across an entire frame_num
+		// cycle. Two kept pictures with the same PicNum are outside our DPB model.
+		if previous.frame_nums[slot] == previous.next_frame {
+			return error('AVC short-term reference frame_num is still live at wrap')
 		}
 		kept.frames[kept.count] = previous.frames[slot]
 		kept.pocs[kept.count] = previous.pocs[slot]
@@ -225,12 +230,13 @@ fn avc_crop_plane(source []u8, stride int, left int, top int, width int, height 
 }
 
 struct AvcPSliceHeader {
-	qp            int
-	deblock       AvcDeblock
-	weights       AvcPredWeightTable
-	poc           AvcPoc0Syntax
-	active_refs   int
-	modifications AvcPReferenceModifications
+	qp               int
+	deblock          AvcDeblock
+	weights          AvcPredWeightTable
+	poc              AvcPoc0Syntax
+	active_refs      int
+	modifications    AvcPReferenceModifications
+	mmco1_difference i64
 }
 
 // 7.3.3: frame_num and POC precede the reference-list syntax.
@@ -262,15 +268,20 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !AvcPSliceHeader {
 	} else {
 		AvcPredWeightTable{}
 	}
+	mut mmco1_difference := i64(0)
 	if r.read(1)! != 0 {
-		return error('AVC adaptive reference marking is unsupported')
+		if !pps.cabac {
+			return error('AVC adaptive reference marking is unsupported')
+		}
+		command := r.ue()!
+		mmco1_difference = avc_mmco1_difference(mut r, command, 'P')!
 	}
 	if pps.cabac && r.ue()! != 0 {
 		return error('High AVC CABAC P requires cabac_init_idc 0')
 	}
 	qp := avc_slice_qp(mut r, pps)!
 	deblock := avc_deblock_header(mut r, pps.deblocking_flag)!
-	return AvcPSliceHeader{qp, deblock, weights, poc, active_refs, modifications}
+	return AvcPSliceHeader{qp, deblock, weights, poc, active_refs, modifications, mmco1_difference}
 }
 
 struct AvcMotion {

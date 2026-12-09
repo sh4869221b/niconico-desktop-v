@@ -140,7 +140,14 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		return error('AVC P picture order does not follow the reference B group')
 	}
 	deblock := slice.deblock
-	reference_slots := slice.modifications.slots(slice.active_refs, reference, 1 << sps.frame_bits)!
+	max_pic_num := 1 << sps.frame_bits
+	marking := if slice.mmco1_difference != 0 {
+		reference.mmco1_removal(slice.mmco1_difference, max_pic_num, 'P')!
+	} else {
+		AvcReferenceMarking{}
+	}
+	// The current slice still predicts from the pre-marking DPB.
+	reference_slots := slice.modifications.slots(slice.active_refs, reference, max_pic_num)!
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
 	for index in 0 .. slice.active_refs {
@@ -249,6 +256,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		frame:    avc_cabac_frame(sample, width, height, y.pixels, cb.pixels, cr.pixels)
 		poc:      poc
 		col_zero: col_zero
+		marking:  marking
 	}
 }
 

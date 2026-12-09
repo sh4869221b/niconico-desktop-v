@@ -55,16 +55,26 @@ fn avc_reference_b_marking(mut r Bits, reference AvcReference, max_pic_num int,
 			adaptive: true
 		}
 	}
+	difference := avc_mmco1_difference(mut r, command, 'B')!
+	return reference.mmco1_removal(difference, max_pic_num, 'B')
+}
+
+// 7.3.3.3: this subset accepts one short-term removal and its terminator.
+fn avc_mmco1_difference(mut r Bits, command u32, kind string) !i64 {
 	if command != 1 {
-		return error('AVC reference B marking operation is unsupported')
+		return error('AVC reference ${kind} marking operation is unsupported')
 	}
 	difference := i64(r.ue()!) + 1
 	if r.ue()! != 0 {
-		return error('AVC reference B supports only one MMCO 1 before termination')
+		return error('AVC reference ${kind} supports only one MMCO 1 before termination')
 	}
+	return difference
+}
+
+fn (reference AvcReference) mmco1_removal(difference i64, max_pic_num int, kind string) !AvcReferenceMarking {
 	target := i64(reference.next_frame) - difference
 	slot := reference.short_term_slot(target, max_pic_num) or {
-		return error('AVC reference B MMCO 1 targets an unavailable short-term picture')
+		return error('AVC reference ${kind} MMCO 1 targets an unavailable short-term picture')
 	}
 	return AvcReferenceMarking{
 		adaptive:    true
