@@ -362,7 +362,7 @@ fn test_avc_au_strict_b_uses_two_l0_slots_and_per_pair_weights() ! {
 	nal := avc_sample_nal(b, 4)!
 	mut header := avc_cabac_vcl_reader(nal)!
 	slice := avc_cabac_b_header(mut header, decoder.sps, decoder.pps, anchors, false)!
-	assert slice.reference_slots == [0, 1]! && slice.second_l0 == 2 && slice.active_l0() == 2
+	assert slice.l0_slots[..2] == [0, 2] && slice.l1_slot == 1 && slice.active_l0 == 2
 	trace := avc_b_test_native_syntax(decoder, anchors, nal, 20, 4, [65, 27, 29, 769, 29, 0, 0,
 		0, 1]!)!
 	mut selected := [3]int{}
@@ -418,24 +418,29 @@ fn test_avc_au_strict_b_uses_two_l0_slots_and_per_pair_weights() ! {
 	avc_au_test_b_picture(mut decoder, b, want, coded[2 * full_size..3 * full_size])!
 }
 
-fn test_avc_b_direct_with_l0_idx_one_keeps_its_vector_when_colzero_applies() {
-	mut motion := avc_b_motion_grids(2, 2)
-	left := avc_p_partition(2, 2, 0, 0)
-	avc_b_store_motion(.bi, left, [AvcMotion{4, -8}, AvcMotion{8, 12}]!, 1, mut motion)
-	pred := avc_b_spatial_prediction(avc_p_partition(3, 2, 0, 0), motion)
-	assert pred.mode == .bi && pred.l0_idx == 1
-	assert pred.region_vectors(1, 0) == [AvcMotion{4, -8}, AvcMotion{}]!
-	assert pred.region_vectors(1, 1) == [AvcMotion{4, -8}, AvcMotion{8, 12}]!
-	// Equal motion vectors on two distinct L0 pictures still need bS=1.
-	ref0 := AvcMotionCell{
-		ready: true
+fn test_avc_b_direct_keeps_nonzero_l0_index_vector_when_colzero_applies() {
+	for idx in [u8(1), 2] {
+		mut motion := avc_b_motion_grids(2, 2)
+		left := avc_p_partition(2, 2, 0, 0)
+		avc_b_store_motion(.bi, left, [AvcMotion{4, -8}, AvcMotion{8, 12}]!, idx, mut
+			motion)
+		pred := avc_b_spatial_prediction(avc_p_partition(3, 2, 0, 0), motion)
+		assert pred.mode == .bi && pred.l0_idx == idx
+		assert pred.region_vectors(1, 0) == [AvcMotion{4, -8},
+			AvcMotion{}]!
+		assert pred.region_vectors(1, 1) == [AvcMotion{4, -8},
+			AvcMotion{8, 12}]!
+		// Equal vectors on two distinct L0 pictures still need bS=1.
+		ref0 := AvcMotionCell{
+			ready: true
+		}
+		other := AvcMotionCell{
+			ready:   true
+			ref_idx: idx
+		}
+		assert avc_b_filter_motion_changed(ref0, other)
+		assert !avc_b_filter_motion_changed(other, other)
 	}
-	ref1 := AvcMotionCell{
-		ready:   true
-		ref_idx: 1
-	}
-	assert avc_b_filter_motion_changed(ref0, ref1)
-	assert !avc_b_filter_motion_changed(ref1, ref1)
 }
 
 fn test_avc_au_strict_native_reference_b_and_dependent_b() ! {
@@ -459,7 +464,8 @@ fn test_avc_au_strict_native_reference_b_and_dependent_b() ! {
 	assert vcl[0] == 0x41 && avc_single_b_slice(vcl)
 	mut header := avc_cabac_vcl_reader(vcl)!
 	slice := avc_cabac_b_header(mut header, decoder.sps, decoder.pps, before, true)!
-	assert slice.poc.top == 2 && slice.spatial_direct && slice.reference_slots == [1, 0]!
+	assert slice.poc.top == 2 && slice.spatial_direct && slice.l0_slots[0] == 1
+		&& slice.l1_slot == 0
 
 	avc_au_test_decode_reject(mut decoder, Sample{ ...b, sync: true }, 'AVC reference B is not a sync picture')
 	avc_au_test_decode_reject(mut decoder, Sample{
@@ -486,7 +492,7 @@ fn test_avc_au_strict_native_reference_b_and_dependent_b() ! {
 	mut dependent_header := avc_cabac_vcl_reader(dependent_vcl)!
 	leaf := avc_cabac_b_header(mut dependent_header, decoder.sps, decoder.pps, stored,
 		false)!
-	assert leaf.poc.top == 4 && leaf.reference_slots == [0, 1]!
+	assert leaf.poc.top == 4 && leaf.l0_slots[0] == 0 && leaf.l1_slot == 1
 	// Flip the POC LSB from 4 to 1, before the retained reference B at POC 2.
 	mut early := dependent_vcl.clone()
 	early[2] ^= 0x02
@@ -551,7 +557,7 @@ fn test_avc_au_b_mmco1_pair_is_atomic_and_preserves_current_prediction() ! {
 	mut header := avc_cabac_vcl_reader(nal)!
 	slice := avc_cabac_b_header(mut header, decoder.sps, decoder.pps, before, true)!
 	assert slice.poc.top == 8 && slice.marking.remove_slots == [3, 1]!
-	assert slice.reference_slots == [2, 0]! && slice.second_l0 == 1
+	assert slice.l0_slots[..2] == [2, 1] && slice.l1_slot == 0
 
 	for name, reason in {
 		'duplicate': 'AVC reference B MMCO 1 repeats a short-term target'
@@ -628,6 +634,123 @@ fn test_avc_au_b_mmco1_pair_is_atomic_and_preserves_current_prediction() ! {
 		}
 		assert differences == 9412
 	}
+}
+
+fn test_avc_au_strict_reference_b_uses_three_l0_entries() ! {
+	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'b_three_l0', 7)!
+	visible := os.read_bytes(os.join_path(dir, 'b_three_l0.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, 'b_three_l0_coded.yuv'))!
+	size, full_size := 345600, 353280
+	assert visible.len == 7 * size && coded.len == 7 * full_size
+	mut decoder := new_avc_decoder(track)!
+	for index, display in [0, 3, 1, 2, 6] {
+		show := visible[display * size..(display + 1) * size]
+		full := coded[display * full_size..(display + 1) * full_size]
+		if index == 3 {
+			avc_au_test_b_picture(mut decoder, samples[index], show, full)!
+		} else {
+			avc_au_test_picture(mut decoder, samples[index], show, full)!
+		}
+	}
+
+	before := decoder.reference or { return error('missing three L0 anchors') }
+	assert before.count == 4 && before.frame_nums == [u32(3), 2, 1, 0]!
+	b := samples[5]
+	nal := avc_sample_nal(b, 4)!
+	mut header := avc_cabac_vcl_reader(nal)!
+	slice := avc_cabac_b_header(mut header, decoder.sps, decoder.pps, before, true)!
+	assert slice.poc.top == 8 && slice.active_l0 == 3 && slice.spatial_direct
+	assert slice.l0_slots == [2, 1, 3]! && slice.l1_slot == 0
+	assert slice.marking.remove_slots == [3, 1]!
+	assert before.pocs[slice.l1_slot].top == 12
+	for index, poc in [6, 2, 0] {
+		assert before.pocs[slice.l0_slots[index]].top == poc
+		weights := [AvcBWeights{43, 21}, AvcBWeights{26, 38},
+			AvcBWeights{22, 42}]!
+		assert avc_b_implicit_weights(poc, 8, 12)! == weights[index]
+	}
+	trace := avc_b_test_native_syntax(decoder, before, nal, 19, 8, [80, 43, 36, 747, 12, 0, 0,
+		0, 2]!)!
+	mut third := [2]int{}
+	mut used := [3]bool{}
+	for mb in trace {
+		for index in 0 .. mb.partitions.count {
+			prediction := mb.predictions[index]
+			if prediction.mode.uses(0) {
+				used[prediction.l0_idx] = true
+				if prediction.l0_idx == 2 {
+					part := mb.partitions.parts[index].geometry
+					third[int(prediction.mode == .bi)] += part.width * part.height / 64
+				}
+			}
+		}
+	}
+	assert used == [true, true, true]!
+	assert third == [36, 28]!
+
+	for name, reason in {
+		'alternate': 'AVC B reference list modifications are unsupported'
+		'l1_two':    'High AVC B supports at most three L0 references and one L1 reference'
+		'other_op':  'AVC reference B marking operation is unsupported'
+	} {
+		bad := os.read_bytes(os.join_path(dir, 'b_three_l0_' + name + '.nal'))!
+		avc_au_test_decode_reject(mut decoder, Sample{
+			...b
+			data: avc_au_test_pack([
+				bad,
+			], 4)
+		}, reason)
+	}
+	mut bad_index := nal.clone()
+	assert nal[7] == 0x7e
+	bad_index[7] ^= 1 // Flip the first CABAC byte's LSB; this yields an out-of-range ref_idx.
+	avc_au_test_decode_reject(mut decoder, Sample{
+		...b
+		data: avc_au_test_pack([
+			bad_index,
+		], 4)
+	}, 'High AVC CABAC reference index exceeds the active reference list')
+	mut bad_tail := nal.clone()
+	bad_tail << u8(0x80)
+	avc_au_test_decode_reject(mut decoder, Sample{
+		...b
+		data: avc_au_test_pack([
+			bad_tail,
+		], 4)
+	}, 'invalid AVC CABAC trailing zero words')
+	geometry_error := 'High AVC B with three L0 references requires a reference B with three past pictures and one future picture'
+	mut nonref := nal.clone()
+	nonref[0] &= 0x1f
+	avc_au_test_decode_reject(mut decoder, Sample{
+		...b
+		data: avc_au_test_pack([
+			nonref,
+		], 4)
+	}, geometry_error)
+	mut two_past := before
+	two_past.pocs[3] = AvcPoc0{16, 0, 16, 16}
+	mut other := AvcDecoder{
+		...decoder
+		reference: two_past
+	}
+	avc_au_test_decode_reject(mut other, b, geometry_error)
+
+	avc_au_test_picture(mut decoder, b, visible[4 * size..5 * size], coded[4 * full_size..5 * full_size])!
+	after := decoder.reference or { return error('missing post-B references') }
+	assert after.count == 3 && after.next_frame == 5 && after.b_group_end == 12
+	assert after.frame_nums[..3] == [u32(4), 3, 1]
+	assert after.frames[1] == before.frames[0] && after.frames[2] == before.frames[2]
+	follow := avc_sample_nal(samples[6], 4)!
+	mut follow_header := avc_cabac_vcl_reader(follow)!
+	follow_slice := avc_cabac_b_header(mut follow_header, decoder.sps, decoder.pps, after,
+		false)!
+	assert follow_slice.poc.top == 10 && follow_slice.active_l0 == 2
+	assert follow_slice.l0_slots[0] == 0 && after.pocs[0].top == 8
+	avc_au_test_b_picture(mut decoder, samples[6], visible[5 * size..6 * size], coded[5 * full_size..6 * full_size])!
 }
 
 fn test_avc_au_p_mmco1_pair_is_atomic_and_preserves_current_list() ! {
@@ -862,7 +985,7 @@ fn test_avc_au_mmco1_commits_after_b_and_preserves_surviving_picnums() ! {
 	nal := avc_sample_nal(idr_mark, 4)!
 	mut header := avc_cabac_vcl_reader(nal)!
 	plan := avc_cabac_b_header(mut header, decoder.sps, decoder.pps, anchors, true)!
-	assert plan.marking.remove_slots[0] == 1 && plan.reference_slots[0] == 1
+	assert plan.marking.remove_slots[0] == 1 && plan.l0_slots[0] == 1
 	native_nal := avc_sample_nal(samples[2], 4)!
 	mut native_header := avc_cabac_vcl_reader(native_nal)!
 	avc_cabac_b_header(mut native_header, decoder.sps, decoder.pps, anchors, true)!
@@ -1197,7 +1320,7 @@ fn avc_b_test_native_syntax(decoder AvcDecoder, reference AvcReference, nal []u8
 	expected_slice_qp int, poc int, expected_modes [9]int) ![]AvcBTestMacroblock {
 	mut header := avc_cabac_vcl_reader(nal)!
 	sps := decoder.sps
-	slice := avc_cabac_b_header(mut header, sps, decoder.pps, reference, false)!
+	slice := avc_cabac_b_header(mut header, sps, decoder.pps, reference, nal[0] & 0x60 != 0)!
 	assert slice.qp == expected_slice_qp && slice.deblock.enabled
 	assert slice.poc == AvcPoc0{u32(poc), 0, poc, poc}
 	blocks := sps.mb_width * sps.mb_height
@@ -1256,7 +1379,7 @@ fn avc_b_test_native_syntax(decoder AvcDecoder, reference AvcReference, nal []u8
 		} else {
 			u8(0)
 		}
-		mvds := models.b_mvd(mut a, partitions, slice.active_l0(), mut deltas)!
+		mvds := models.b_mvd(mut a, partitions, slice.active_l0, mut deltas)!
 		if expected_modes[2] == 0 && expected_modes[3] == 0 && expected_modes[4] == 0
 			&& expected_modes[5] == 0 && expected_modes[6] == 0 {
 			for pair in mvds.vectors {

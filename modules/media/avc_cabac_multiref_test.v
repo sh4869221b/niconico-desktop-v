@@ -25,6 +25,17 @@ fn test_avc_multiref_reference_context_and_second_entry_defaults() ! {
 	assert r.pos == 20
 }
 
+fn test_avc_b_three_refs_rejects_unterminated_index_at_the_third_bin() ! {
+	mut models := avc_cabac_b_models(40)
+	mut a := avc_cabac_start(Bits{ data: [u8(0xfe), 0xff, 0xff] }, 8)!
+	if _ := models.ref_index(mut a, 0, 0, 3) {
+		assert false, 'accepted a fourth B reference index'
+	} else {
+		assert err.msg() == 'High AVC CABAC reference index exceeds the active reference list'
+	}
+	assert a.bins_left == 5
+}
+
 fn test_avc_fourref_rejects_unterminated_index_at_the_fourth_bin() ! {
 	mut models := avc_cabac_p_models(40)
 	mut a := avc_cabac_start(Bits{ data: [u8(0xfe), 0xff, 0xff] }, 8)!
