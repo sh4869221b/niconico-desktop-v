@@ -3414,3 +3414,192 @@ fn test_avc_b_native_intra_and_following_reference() ! {
 		assert decoder.reference == no_b.reference && !decoder.b_between_references
 	}
 }
+
+fn avc_au_multislice_times(dir string, name string, track Track, samples []Sample) ![]i64 {
+	pts := os.read_lines(os.join_path(dir, name + '.pts'))!
+	packets := os.read_lines(os.join_path(dir, name + '.packets'))!
+	assert pts.len == samples.len + 1 && pts[0].u32() == track.timescale
+	assert packets.len == samples.len
+	for i, sample in samples {
+		times := packets[i].split(' ')
+		assert times.len == 2 && times[0].i64() == sample.dts && times[1].i64() == sample.pts
+	}
+	mut ordered := samples.map(it.pts)
+	ordered.sort()
+	assert ordered == pts[1..].map(it.i64())
+	return ordered
+}
+
+fn test_avc_au_native_two_slice_idr_and_strict_single_slice_control() ! {
+	dir := os.getenv('NICO_AVC_CABAC_MULTISLICE_TESTDATA')
+	if dir == '' {
+		return
+	}
+	visible_size, coded_size := 345600, 353280
+	for name, accepted in {
+		'single_idr': [0, 1, 3, 6]
+		'two_idr':    [1, 3]
+	} {
+		track, samples := avc_au_test_load(dir, name, 8)!
+		order := avc_au_multislice_times(dir, name, track, samples)!
+		visible := os.read_bytes(os.join_path(dir, name + '.yuv'))!
+		coded := os.read_bytes(os.join_path(dir, name + '_coded.yuv'))!
+		assert visible.len == samples.len * visible_size && coded.len == samples.len * coded_size
+		mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
+			allow_cabac_360p_two_slice_idr: name == 'two_idr'
+		})!
+		mut default_decoder := new_avc_decoder(track)!
+		mut compatible := new_avc_decoder_with_options(track, AvcDecoderOptions{
+			allow_cabac_360p_two_slice_idr:       true
+			allow_x264_cabac_final_alignment_bit: true
+			allow_dense_cabac_idr:                true
+		})!
+		for i, sample in samples {
+			assert sample.sync && order[i] == sample.pts
+			expected := visible[i * visible_size..(i + 1) * visible_size]
+			full := coded[i * coded_size..(i + 1) * coded_size]
+			if i in accepted {
+				avc_au_test_picture(mut decoder, sample, expected, full)!
+			} else {
+				avc_au_test_decode_reject(mut decoder, sample, 'nonzero codec alignment padding')
+				if name == 'two_idr' {
+					avc_au_test_decode_reject(mut compatible, sample, 'nonzero codec alignment padding')
+				}
+			}
+			if name == 'two_idr' {
+				avc_au_test_decode_reject(mut default_decoder, sample, 'AVC access unit allows only filler after its single slice NAL')
+				if i in accepted {
+					avc_au_test_picture(mut compatible, sample, expected, full)!
+				}
+			}
+		}
+	}
+	track, samples := avc_au_test_load(dir, 'two_ipb', 8)!
+	order := avc_au_multislice_times(dir, 'two_ipb', track, samples)!
+	assert order != samples.map(it.pts)
+	mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
+		allow_cabac_360p_two_slice_idr: true
+	})!
+	avc_au_test_decode_reject(mut decoder, samples[0], 'AVC two-slice IDR requires short-term marking and disabled deblocking')
+	for sample in samples[1..] {
+		avc_au_test_decode_reject(mut decoder, sample, 'AVC access unit allows only filler after its single slice NAL')
+	}
+}
+
+// Change the initial 17-bit Exp-Golomb code without touching later header
+// bits, byte alignment or entropy data. The modified code has no EPB.
+fn avc_au_test_change_slice_start(nal []u8, start u32) []u8 {
+	assert start >= 255 && start <= 510
+	assert nal[1] == 0 && nal[2] == 0xf0 && nal[3] & 0x80 != 0 // ue(480).
+	mut edited := nal.clone()
+	code := start + 1
+	edited[2] = u8(code >> 1)
+	edited[3] = (edited[3] & 0x7f) | u8((code & 1) << 7)
+	return edited
+}
+
+fn test_avc_au_two_slice_idr_rejects_incomplete_pictures_and_preserves_old_reference() ! {
+	dir := os.getenv('NICO_AVC_CABAC_MULTISLICE_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, originals := avc_au_test_load(dir, 'single_ip', 8)!
+	dual_track, dual := avc_au_test_load(dir, 'two_idr', 8)!
+	options := AvcDecoderOptions{
+		allow_cabac_360p_two_slice_idr: true
+	}
+	assert track.config == dual_track.config
+	mut decoder := new_avc_decoder_with_options(track, options)!
+	mut pristine := new_avc_decoder_with_options(track, options)!
+	assert decoder.decode(originals[0])! == pristine.decode(originals[0])!
+	replacement := dual[1]
+	slices := avc_sample_slices(replacement, decoder.length_size, true)!
+	different := avc_sample_slices(dual[0], decoder.length_size, true)!
+	for second, failure in {
+		'duplicate': 'AVC second IDR slice must start at an interior macroblock row'
+		'mid_row':   'AVC second IDR slice must start at an interior macroblock row'
+		'overlap':   'High AVC CABAC slice end does not match picture geometry'
+		'identity':  'AVC two-slice IDR headers disagree on picture identity'
+		'truncated': 'truncated or invalid codec bit field'
+	} {
+		tail := match second {
+			'duplicate' { slices.first }
+			'mid_row' { avc_au_test_change_slice_start(slices.second, 481) }
+			'overlap' { avc_au_test_change_slice_start(slices.second, 440) }
+			'identity' { different.second }
+			else { slices.second[..slices.second.len - 8] }
+		}
+		data := avc_au_test_pack([slices.first, tail], decoder.length_size)
+		avc_au_test_decode_reject(mut decoder, Sample{ ...replacement, data: data }, failure)
+	}
+	for nals in [[slices.first, slices.second, slices.second],
+		[slices.first, [u8(0x0c), 0x80], slices.second]] {
+		data := avc_au_test_pack(nals, decoder.length_size)
+		avc_au_test_decode_reject(mut decoder, Sample{ ...replacement, data: data }, 'AVC access unit allows only filler after its single slice NAL')
+	}
+	mut many := [slices.first, slices.second]
+	for _ in 0 .. max_avc_access_unit_nals - 1 {
+		many << [u8(0x0c), 0x80]
+	}
+	for data, failure in {
+		'count': 'AVC access unit exceeds the NAL count limit'
+		'size':  'AVC sample exceeds size limit'
+	} {
+		excess := if data == 'count' {
+			avc_au_test_pack(many, decoder.length_size)
+		} else {
+			[]u8{len: max_avc_sample + 1}
+		}
+		avc_au_test_decode_reject(mut decoder, Sample{ ...replacement, data: excess },
+			failure)
+	}
+	avc_au_test_decode_reject(mut decoder, Sample{ ...replacement, sync: false }, 'AVC IDR needs a sync sample')
+	// The unchanged native P sample must still consume the old IDR reference.
+	visible := os.read_bytes(os.join_path(dir, 'single_ip.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, 'single_ip_coded.yuv'))!
+	avc_au_test_picture(mut decoder, originals[1], visible[345600..691200], coded[353280..706560])!
+	pristine.decode(originals[1])!
+	assert decoder.reference == pristine.reference
+	visible_dual := os.read_bytes(os.join_path(dir, 'two_idr.yuv'))!
+	coded_dual := os.read_bytes(os.join_path(dir, 'two_idr_coded.yuv'))!
+	avc_au_test_picture(mut decoder, replacement, visible_dual[345600..691200], coded_dual[353280..706560])!
+}
+
+fn test_avc_au_two_slice_engines_share_one_picture_budget() ! {
+	dir := os.getenv('NICO_AVC_CABAC_MULTISLICE_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'two_idr', 8)!
+	decoder := new_avc_decoder(track)!
+	sample := samples[1]
+	slices := avc_sample_slices(sample, decoder.length_size, true)!
+	mut first_bits := avc_cabac_vcl_reader(slices.first)!
+	mut second_bits := avc_cabac_vcl_reader(slices.second)!
+	first := avc_slice_header(mut first_bits, decoder.sps, decoder.pps)!
+	second := avc_idr_slice_header(mut second_bits, decoder.sps, decoder.pps, true)!
+	width := decoder.sps.mb_width
+	top_rows := int(second.first_mb) / width
+	bottom_rows := decoder.sps.mb_height - top_rows
+	// Count VCL bytes once and apply the picture MB term once.
+	budget := 32 * (slices.first.len + slices.second.len) / 3 + 96 * 920
+	mut a := avc_cabac_start(first_bits, budget)!
+	avc_cabac_idr_rows(mut a, sample, width, top_rows, decoder.pps, first)!
+	mut b := avc_cabac_start(second_bits, a.bins_left)!
+	avc_cabac_idr_rows(mut b, sample, width, bottom_rows, decoder.pps, second)!
+	used := budget - b.bins_left
+	assert used > 0 && used <= budget
+
+	// With one fewer bin than both slices actually use, the first still
+	// completes and the second runs out even though its arithmetic is fresh.
+	mut limited_a := avc_cabac_start(first_bits, used - 1)!
+	avc_cabac_idr_rows(mut limited_a, sample, width, top_rows, decoder.pps, first)!
+	mut limited_b := avc_cabac_start(second_bits, limited_a.bins_left)!
+	if _ := avc_cabac_idr_rows(mut limited_b, sample, width, bottom_rows, decoder.pps,
+		second)
+	{
+		assert false, 'the second slice exceeded the shared picture budget'
+	} else {
+		assert err.msg() == 'AVC CABAC bin budget exhausted'
+	}
+}

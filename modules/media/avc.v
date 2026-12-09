@@ -314,6 +314,9 @@ fn avc_config(data []u8, allow_high bool) !(int, Sps, Pps) {
 }
 
 struct AvcSliceHeader {
+	first_mb  u32
+	idr_id    u32
+	no_output bool
 	qp        int
 	deblock   AvcDeblock
 	long_term bool
@@ -321,16 +324,27 @@ struct AvcSliceHeader {
 }
 
 fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !AvcSliceHeader {
+	return avc_idr_slice_header(mut r, sps, pps, false)
+}
+
+fn avc_idr_slice_header(mut r Bits, sps Sps, pps Pps, following bool) !AvcSliceHeader {
 	first_mb := r.ue()!
 	slice_type := r.ue()!
-	if first_mb != 0 || slice_type !in [u32(2), 7] || r.ue()! != pps.id
-		|| r.read(sps.frame_bits)! != 0 || r.ue()! > 65535 {
+	if (!following && first_mb != 0) || slice_type !in [u32(2), 7]
+		|| r.ue()! != pps.id || r.read(sps.frame_bits)! != 0 {
+		return error('unsupported AVC IDR slice header')
+	}
+	idr_id := r.ue()!
+	if idr_id > 65535 {
 		return error('unsupported AVC IDR slice header')
 	}
 	poc := avc_poc0_header(mut r, sps, pps)!
-	r.read(1)! // no_output_of_prior_pics_flag: this decoder has no output queue.
+	no_output := r.read(1)! != 0
 	long_term := r.read(1)! != 0
 	return AvcSliceHeader{
+		first_mb:  first_mb
+		idr_id:    idr_id
+		no_output: no_output
 		qp:        avc_slice_qp(mut r, pps)!
 		deblock:   avc_deblock_header(mut r, pps.deblocking_flag)!
 		long_term: long_term

@@ -46,10 +46,20 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 	budget := avc_cabac_idr_budget(nal.len, blocks, options.allow_dense_cabac_idr)!
 	mut a := avc_cabac_start(header, budget)!
 	a.padding_policy = options.cabac_padding_policy(false)
+	return AvcDecodedPicture{
+		frame: avc_cabac_idr_rows(mut a, sample, sps.mb_width, sps.mb_height, pps, slice)!
+		poc:   poc
+	}
+}
+
+// Full-width raster rows. In a separate slice, row zero has no neighbours above.
+fn avc_cabac_idr_rows(mut a AvcCabac, sample Sample, width int, height int, pps Pps,
+	slice AvcSliceHeader) !VideoFrame {
+	blocks := width * height
 	mut models := avc_cabac_i_models(slice.qp)
-	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
-	mut cb := avc_plane(sps.mb_width, sps.mb_height, 8)
-	mut cr := avc_plane(sps.mb_width, sps.mb_height, 8)
+	mut y := avc_plane(width, height, 16)
+	mut cb := avc_plane(width, height, 8)
+	mut cr := avc_plane(width, height, 8)
 	mut states := []AvcCabacIState{len: blocks}
 	mut modes := []u8{len: blocks * 16, init: avc_intra4_dc}
 	mut filter_qps := []u8{len: blocks}
@@ -57,11 +67,11 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 	mut qp := slice.qp
 	mut previous_delta := 0
 	for pos in 0 .. blocks {
-		x := pos % sps.mb_width
-		row := pos / sps.mb_width
+		x := pos % width
+		row := pos / width
 		n := AvcCabacINeighbors{
 			left:  if x > 0 { states[pos - 1] } else { AvcCabacIState{} }
-			above: if row > 0 { states[pos - sps.mb_width] } else { AvcCabacIState{} }
+			above: if row > 0 { states[pos - width] } else { AvcCabacIState{} }
 		}
 		// Table 9-36: zero selects I_NxN; a one followed by a terminating
 		// one selects I_PCM. Available I_NxN neighbours contribute zero.
@@ -73,10 +83,7 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 			if slice.deblock.enabled {
 				return error('High AVC CABAC I_PCM requires disabled deblocking')
 			}
-			return AvcDecodedPicture{
-				frame: avc_cabac_pcm(sample, a)!
-				poc:   poc
-			}
+			return avc_cabac_pcm(sample, a)
 		}
 		state, next_qp, delta := avc_cabac_apply_intra(mut a, mut models, if is_i16 {
 			AvcCabacIntraKind.i16
@@ -93,8 +100,8 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 	// Intra prediction uses unfiltered edges until the picture is complete.
 	if slice.deblock.enabled {
 		picture := AvcDeblockPicture{
-			width:        sps.mb_width
-			height:       sps.mb_height
+			width:        width
+			height:       height
 			qps:          filter_qps
 			transform8x8: filter_transforms
 		}
@@ -102,11 +109,51 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 		slice.deblock.plane(mut cb, picture, pps.chroma_qp_offset)
 		slice.deblock.plane(mut cr, picture, pps.chroma_qp_offset)
 	}
+	return avc_cabac_frame(sample, y.stride, height * 16, y.pixels, cb.pixels, cr.pixels)
+}
+
+fn avc_cabac_two_slice_idr(access AvcAccessUnit, sample Sample, sps Sps,
+	pps Pps) !AvcDecodedPicture {
+	if !sample.sync {
+		return error('AVC IDR needs a sync sample')
+	}
+	mut first_bits := avc_cabac_vcl_reader(access.first)!
+	mut second_bits := avc_cabac_vcl_reader(access.second)!
+	first := avc_slice_header(mut first_bits, sps, pps)!
+	second := avc_idr_slice_header(mut second_bits, sps, pps, true)!
+	if first.idr_id != second.idr_id || first.no_output != second.no_output
+		|| first.poc != second.poc {
+		return error('AVC two-slice IDR headers disagree on picture identity')
+	}
+	if first.long_term || second.long_term || first.deblock.enabled || second.deblock.enabled {
+		return error('AVC two-slice IDR requires short-term marking and disabled deblocking')
+	}
+	width := sps.mb_width
+	blocks := width * sps.mb_height
+	if second.first_mb == 0 || second.first_mb >= u32(blocks) || second.first_mb % u32(width) != 0 {
+		return error('AVC second IDR slice must start at an interior macroblock row')
+	}
+	rows := int(second.first_mb) / width
+	poc := first.poc.derive(sps.poc_bits, AvcPoc0{}, true)!
+	// 7.4.2.10. Both escaped VCL lengths and the picture's macroblocks
+	// contribute once, even though the arithmetic engine restarts.
+	budget := avc_cabac_single_slice_budget(access.first.len + access.second.len, blocks)!
+	mut a := avc_cabac_start(first_bits, budget)!
+	top := avc_cabac_idr_rows(mut a, sample, width, rows, pps, first)!
+	mut b := avc_cabac_start(second_bits, a.bins_left)!
+	bottom := avc_cabac_idr_rows(mut b, sample, width, sps.mb_height - rows, pps, second)!
 	return AvcDecodedPicture{
-		frame: avc_cabac_frame(sample, y.stride, sps.mb_height * 16, y.pixels, cb.pixels,
-			cr.pixels)
+		frame: avc_cabac_frame(sample, width * 16, sps.mb_height * 16, avc_join_rows(top.y,
+			bottom.y), avc_join_rows(top.cb, bottom.cb), avc_join_rows(top.cr, bottom.cr))
 		poc:   poc
 	}
+}
+
+fn avc_join_rows(top []u8, bottom []u8) []u8 {
+	mut pixels := []u8{cap: top.len + bottom.len}
+	pixels << top
+	pixels << bottom
+	return pixels
 }
 
 fn avc_cabac_pcm(sample Sample, a AvcCabac) !VideoFrame {

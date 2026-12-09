@@ -45,6 +45,9 @@ pub:
 	// Probe level-4.0 High CABAC, coded 1920x1088 and cropped at the bottom to 1080.
 	// Requires the regular CABAC bin budget.
 	allow_cabac_1080p_probe bool
+	// Probe 640x360 High CABAC IDRs with two full-width slices, disabled
+	// deblocking, strict CABAC tails, and one shared picture bin budget.
+	allow_cabac_360p_two_slice_idr bool
 }
 
 fn (options AvcDecoderOptions) cabac_padding_policy(is_b bool) AvcCabacPaddingPolicy {
@@ -97,6 +100,11 @@ pub fn new_avc_decoder_with_options(track Track, options AvcDecoderOptions) !Avc
 	if sps.max_refs == 0 || sps.max_refs > max_refs || pps.l0_default >= sps.max_refs {
 		return error('AVC sequence exceeds the supported short-term reference budget')
 	}
+	if options.allow_cabac_360p_two_slice_idr && (!pps.cabac || sps.mb_width != 40 || sps.mb_height != 23 || sps.crop != AvcCrop{
+		bottom: 4
+	}) {
+		return error('AVC two-slice IDR probe requires cropped 640x360 High CABAC')
+	}
 	if pps.cabac {
 		within_default := sps.mb_width <= max_avc_cabac_mb_width
 			&& sps.mb_height <= max_avc_cabac_mb_height
@@ -136,7 +144,8 @@ pub fn new_avc_decoder_with_options(track Track, options AvcDecoderOptions) !Avc
 // reference state is preserved so a corrected sample or a new IDR can be retried.
 pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	check_sample(decoder.track, sample, .avc)!
-	nal := avc_sample_nal(sample, decoder.length_size)!
+	access := avc_sample_slices(sample, decoder.length_size, decoder.options.allow_cabac_360p_two_slice_idr)!
+	nal := access.first
 	if decoder.pps.cabac && (nal[0] == 0x01 || avc_single_b_slice(nal)) {
 		reference := decoder.reference or {
 			return error('High AVC B picture requires two decoded reference anchors')
@@ -164,7 +173,9 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 	mut previous := AvcReference{}
 	picture := match nal[0] & 0x1f {
 		5 {
-			if decoder.pps.cabac {
+			if access.second.len != 0 {
+				avc_cabac_two_slice_idr(access, sample, decoder.sps, decoder.pps)!
+			} else if decoder.pps.cabac {
 				avc_cabac_idr(nal, sample, decoder.sps, decoder.pps, decoder.options)!
 			} else {
 				avc_idr(nal, sample, decoder.sps, decoder.pps, true)!
@@ -185,6 +196,7 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 			return error('unsupported AVC picture NAL type')
 		}
 	}
+
 	return decoder.store_avc_reference(picture, previous, false)
 }
 
