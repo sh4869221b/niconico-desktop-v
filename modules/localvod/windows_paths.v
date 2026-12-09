@@ -20,6 +20,10 @@ fn windows_part(name string) ! {
 }
 
 fn windows_master_path(path string) !(string, []string, string) {
+	return windows_media_path(path, '.m3u8')
+}
+
+fn windows_media_path(path string, extension string) !(string, []string, string) {
 	if path.len < 4 || path.len > 4095 || !path[0].is_letter() || path[0] >= 0x80
 		|| path[1..3] != ':\\' {
 		return error('Windows のドライブ文字から始まる絶対 .m3u8 パスを指定してください。')
@@ -31,7 +35,7 @@ fn windows_master_path(path string) !(string, []string, string) {
 	for part in parts {
 		windows_part(part)!
 	}
-	master := resolve('', parts.last(), '.m3u8')!
+	master := resolve('', parts.last(), extension)!
 	return path[..2].to_upper(), parts[..parts.len - 1], master
 }
 

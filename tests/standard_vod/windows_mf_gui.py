@@ -1,0 +1,117 @@
+"""Exercise Media Foundation through the actual --local-video GUI with synthetic MP4."""
+
+from argparse import ArgumentParser
+import ctypes as c
+from ctypes import wintypes as w
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+from windows_presentation import Desktop, Screen
+
+
+class Probe:
+    def __init__(self, logfile, process):
+        self.logfile = logfile
+        self.process = process
+
+    def rows(self, prefix):
+        if not self.logfile.exists():
+            return []
+        return [line.split()[1:] for line in self.logfile.read_text(encoding='utf-8', errors='replace').splitlines()
+                if line.startswith(prefix + ' ')]
+
+    def until(self, condition, limit=12):
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline and self.process.poll() is None:
+            value = condition()
+            if value is not None:
+                return value
+            time.sleep(.03)
+        raise AssertionError(self.rows('mf-state')[-4:])
+
+    def clock(self, test):
+        rows = self.rows('mf-clock')
+        if rows and len(rows[-1]) == 7:
+            state = rows[-1]
+            if test(float(state[0]), int(state[3]), int(state[4]), int(state[5])):
+                assert abs(float(state[0]) * 1000 - float(state[6])) < 1.1, state
+                return float(state[0])
+        return None
+
+
+def region_colors(desktop, hwnd, x, y):
+    at = w.POINT(x - 110, y - 70)
+    if not desktop.user.ClientToScreen(hwnd, c.byref(at)):
+        return 0
+    screen = Screen(desktop, 220, 140)
+    try:
+        if not desktop.gdi.BitBlt(screen.mem, 0, 0, 220, 140, screen.dc, at.x, at.y, 0x00CC0020):
+            return 0
+        return len({desktop.gdi.GetPixel(screen.mem, col, row) & 0xffffff
+                    for col in range(15, 220, 25) for row in range(15, 140, 20)})
+    finally:
+        screen.close()
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument('app', type=Path)
+    parser.add_argument('font', type=Path)
+    parser.add_argument('fixture', type=Path)
+    parser.add_argument('--audio', action='store_true')
+    args = parser.parse_args()
+    desktop = Desktop()
+    log = args.fixture.with_suffix('.log')
+    env = dict(os.environ, NICONICO_UI_FONT=str(args.font), NICO_MF_TEST_TRACE='1')
+    with log.open('wb') as output:
+        proc = subprocess.Popen([args.app, '--local-video', args.fixture], env=env, stdout=output,
+                                stderr=subprocess.STDOUT)
+        check = Probe(log, proc)
+        hwnd = None
+        try:
+            hwnd = check.until(lambda: desktop.window(proc))
+            desktop.user.SetForegroundWindow(hwnd)
+            play_x, play_y, stop_x, stop_y, rx, ry, rw, vx, vy = map(
+                int, check.until(lambda: next(iter(check.rows('mf-controls')), None)))
+            check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= .7 and not paused))
+            assert check.rows('mf-frame'), check.rows('mf-state')[-4:]
+            colors = check.until(lambda: n if (n := region_colors(desktop, hwnd, vx, vy)) >= 5 else None, 2)
+            desktop.click(hwnd, play_x, play_y)
+            pause = check.until(lambda: check.clock(lambda at, paused, seeking, ended: paused and not ended))
+            time.sleep(.25)
+            assert abs(check.clock(lambda *_: True) - pause) < .08
+            desktop.click(hwnd, rx + int(rw * .60), ry)
+            sought = check.until(lambda: check.clock(lambda at, paused, seeking, ended: 4 < at < 6 and paused and not seeking))
+            desktop.click(hwnd, play_x, play_y)
+            check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= sought + .3 and not paused))
+            desktop.click(hwnd, stop_x, stop_y)
+            stopped = check.until(lambda: check.clock(lambda at, paused, seeking, ended: at < .1 and paused and not seeking))
+            desktop.click(hwnd, play_x, play_y)
+            end = check.until(lambda: check.clock(lambda at, paused, seeking, ended: ended), 12)
+            frames = [row for row in check.rows('mf-frame') if len(row) == 4]
+            assert len(frames) >= 60 and all(int(row[2]) == int(args.audio) for row in frames)
+            print(json.dumps(dict(backend='media-foundation', source=args.fixture.name, colors=colors,
+                                  frame_transfers=len(frames), paused_seconds=pause, sought_seconds=sought,
+                                  stopped_seconds=stopped, end_seconds=end,
+                                  audio_track=args.audio, warp=bool(int(frames[0][3])),
+                                  comment_clock='matched Media Foundation position')), flush=True)
+        except (AssertionError, OSError, TypeError):
+            print(log.read_text(encoding='utf-8', errors='replace')[-4800:], flush=True)
+            raise
+        finally:
+            if hwnd and proc.poll() is None:
+                desktop.post(hwnd, 0x0010)
+            try:
+                code = proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+                raise
+        assert code == 0, code
+
+
+if __name__ == '__main__':
+    main()

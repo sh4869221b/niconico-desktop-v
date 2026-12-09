@@ -162,7 +162,18 @@ fn win_directory(parent voidptr, name string, path string) !voidptr {
 }
 
 fn open_windows(path string) !&Source {
-	drive, parts, master := windows_master_path(path)!
+	return win_open_source(path, '.m3u8')
+}
+
+// Media Foundation receives these bytes rather than a path it could reopen.
+pub fn read_mp4(path string) ![]u8 {
+	mut source := win_open_source(path, '.mp4')!
+	defer { source.close() }
+	return source.read_windows(source.master, 64 * 1024 * 1024)
+}
+
+fn win_open_source(path string, extension string) !&Source {
+	drive, parts, master := windows_media_path(path, extension)!
 	mut root := win_drive_volume(drive)!
 	volume := win_directory(unsafe { nil }, root + '\\', root)!
 	win_local_ntfs(volume) or {

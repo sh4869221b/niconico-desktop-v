@@ -1,0 +1,67 @@
+name: V Windows Media Foundation prototype
+
+on:
+  push:
+    branches: [feat/v053-media-foundation-backend-20261209]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Pin V and the UI
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected source revision' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value 'C:\mingw64\bin'
+          python -B tools/toolchain/development.py setup
+
+      - name: Build and verify backend selection
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tool = 'tools/toolchain/development.py'
+          python -B $tool v -- -cc gcc test modules/playback modules/localvod/windows_paths_test.v
+          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+          $flags = @('-no-prod-options', '-arch', 'amd64', '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm')
+          python -B $tool build --d3d11 --output $exe -- @flags -d mf_ui_probe
+
+      - name: Generate independent normal MP4 controls
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
+          if ((Get-FileHash $font -Algorithm SHA256).Hash -ine '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5') { throw 'Unexpected font' }
+          $archive = Join-Path $root 'ffmpeg.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Unexpected FFmpeg' }
+          7z x $archive "-o$root" -y
+          $ffmpeg = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
+          $video = 'testsrc2=size=640x360:rate=25:duration=8'
+          & $ffmpeg -nostdin -v error -f lavfi -i $video -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=8' -c:v libx264 -pix_fmt yuv420p -c:a aac -ac 2 -shortest -movflags +faststart (Join-Path $root 'with-audio.mp4')
+          & $ffmpeg -nostdin -v error -f lavfi -i $video -c:v libx264 -pix_fmt yuv420p -an -movflags +faststart (Join-Path $root 'video-only.mp4')
+
+      - name: Exercise video-only Windows GUI control
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
+          $root = $env:RUNNER_TEMP
+          python -B tests/standard_vod/windows_mf_gui.py (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'video-only.mp4')
+
+      - name: Independently exercise the audio-and-video Windows GUI
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
+          $root = $env:RUNNER_TEMP
+          python -B tests/standard_vod/windows_mf_gui.py --audio (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'with-audio.mp4')

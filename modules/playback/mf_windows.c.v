@@ -1,0 +1,122 @@
+module playback
+
+import localvod
+import math
+
+#flag windows -DCOBJMACROS
+#flag windows -luuid
+#flag windows -lmfuuid
+#flag windows -ld3d11
+#flag windows -ldxguid
+#flag windows -lshlwapi
+#flag windows -loleaut32
+#flag windows -lole32
+#flag windows -I @VMODROOT/modules/playback/native
+#include "mf_local.h"
+
+@[typedef]
+struct C.NicoMf {}
+
+@[typedef]
+struct C.NicoMfState {
+	position f64
+	duration f64
+	ready int
+	paused int
+	seeking int
+	ended int
+	audio int
+	video int
+	warp int
+	error int
+	extended int
+	width u32
+	height u32
+}
+
+fn C.nico_mf_open(&u8, u32, &&C.NicoMf, &int) int
+fn C.nico_mf_close(&C.NicoMf)
+fn C.nico_mf_state(&C.NicoMf, &C.NicoMfState)
+fn C.nico_mf_play(&C.NicoMf) int
+fn C.nico_mf_pause(&C.NicoMf) int
+fn C.nico_mf_seek(&C.NicoMf, f64) int
+fn C.nico_mf_frame(&C.NicoMf, &u8, int, int, &i64) int
+
+@[heap]
+struct FoundationSession {
+mut:
+	native &C.NicoMf = unsafe { nil }
+}
+
+fn check_hresult(operation string, code int) ! {
+	if code < 0 {
+		return error('Media Foundation ${operation} (0x${u32(code):08x})')
+	}
+}
+
+pub fn open_foundation(path string) !Session {
+	data := localvod.read_mp4(path)!
+	mut session := &FoundationSession{}
+	mut step := 0
+	hr := C.nico_mf_open(data.data, u32(data.len), &session.native, &step)
+	check_hresult('を初期化できません [${step}]', hr)!
+	return session
+}
+
+fn (session &FoundationSession) status() Status {
+	if session.native == unsafe { nil } {
+		return Status{ paused: true }
+	}
+	mut state := C.NicoMfState{}
+	C.nico_mf_state(session.native, &state)
+	return Status{
+		position: if math.is_finite(state.position) { state.position } else { 0.0 }
+		duration: if math.is_finite(state.duration) { state.duration } else { 0.0 }
+		ready: state.ready != 0
+		paused: state.paused != 0
+		seeking: state.seeking != 0
+		ended: state.ended != 0
+		audio: state.audio != 0
+		video: state.video != 0
+		warp: state.warp != 0
+		width: int(state.width)
+		height: int(state.height)
+		error_code: state.error
+		extended_error: u32(state.extended)
+	}
+}
+
+fn (mut session FoundationSession) play() ! {
+	if session.native == unsafe { nil } { return error('再生を閉じました。') }
+	check_hresult('で再生できません', C.nico_mf_play(session.native))!
+}
+
+fn (mut session FoundationSession) pause() ! {
+	if session.native == unsafe { nil } { return error('再生を閉じました。') }
+	check_hresult('で一時停止できません', C.nico_mf_pause(session.native))!
+}
+
+fn (mut session FoundationSession) seek(seconds f64) ! {
+	if session.native == unsafe { nil } { return error('再生を閉じました。') }
+	if !math.is_finite(seconds) || seconds < 0 || seconds > session.status().duration {
+		return error('シーク位置が範囲外です。')
+	}
+	check_hresult('でシークできません', C.nico_mf_seek(session.native, seconds))!
+}
+
+fn (mut session FoundationSession) frame(mut rgba []u8) !VideoTick {
+	if session.native == unsafe { nil } || rgba.len != preview_width * preview_height * 4 {
+		return error('描画先が無効です。')
+	}
+	mut pts := i64(0)
+	hr := C.nico_mf_frame(session.native, rgba.data, preview_width, preview_height, &pts)
+	check_hresult('で映像を取得できません', hr)!
+	return VideoTick{ available: hr == 0, pts: pts }
+}
+
+fn (mut session FoundationSession) close() {
+	if session.native != unsafe { nil } {
+		C.nico_mf_close(session.native)
+		session.native = unsafe { nil }
+	}
+}

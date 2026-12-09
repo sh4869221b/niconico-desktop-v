@@ -5,6 +5,7 @@ import gg
 import localvod
 import niconico
 import os
+import playback
 import ui
 
 const ink = gg.rgb(23, 38, 62)
@@ -72,6 +73,10 @@ fn main() {
 	if os.setenv('VUI_FONT', font_path, true) != 0 {
 		eprintln('日本語フォントを設定できません。')
 		exit(1)
+	}
+	if os.args.len >= 2 && os.args[1] == '--local-video' {
+		run_local_backend(font_path, os.args[2..])
+		return
 	}
 	if local_split {
 		run_split_vod_player(font_path, 0, false, true, x264_tail_compat)
@@ -332,6 +337,10 @@ fn (desktop &Desktop) search_bar() &ui.Stack {
 	mut widths := [f64(ui.compact)]
 	mut controls := []ui.Widget{}
 	controls << action('search-tab', '動画一覧', desktop.show_search)
+	$if windows && amd64 {
+		controls << action('local-media', 'ローカル動画', desktop.open_local_video)
+		widths << ui.compact
+	}
 	if desktop.fixture {
 		controls << action('mylist-tab', '合成マイリスト', desktop.show_mylist)
 		widths << ui.compact
@@ -706,4 +715,45 @@ fn japanese_font() !string {
 		return os.abs_path(path)
 	}
 	return error('実行ファイルの隣に NotoSansCJKjp-Regular.otf を置くか、NICONICO_UI_FONT に日本語 OTF/TTF ファイルを指定してください。')
+}
+
+
+fn run_local_backend(font string, args []string) {
+	value := if args.len > 0 && args[0].starts_with('--backend=') {
+		args[0].all_after('--backend=')
+	} else {
+		''
+	}
+	if args.len > 1 || (value == '' && args.len == 1 && args[0].starts_with('-')) {
+		eprintln('--local-video [ABSOLUTE-MP4 | --backend=media-foundation | --backend=pure-v]')
+		exit(1)
+	}
+	backend := playback.select_backend(value) or {
+		eprintln(err.msg())
+		exit(1)
+	}
+	if backend == .pure_v {
+		if !localvod.supported() || (args.len > 0 && value == '') {
+			eprintln('pure-v は --local-video --backend=pure-v からローカル HLS を選択してください。')
+			exit(1)
+		}
+		run_split_vod_player(font, 0, false, true, false)
+		return
+	}
+	$if windows && amd64 {
+		path := if value == '' && args.len == 1 { args[0] } else { '' }
+		run_foundation_player(font, path)
+	}
+}
+
+fn (mut desktop Desktop) open_local_video(button &ui.Button) {
+	mut child := os.new_process(os.executable())
+	child.set_args(['--local-video'])
+	child.run()
+	if child.pid <= 0 {
+		desktop.player_error = true
+		desktop.refresh_details(button.ui.window)
+		desktop.update_redraw(button.ui.window)
+	}
+	child.close()
 }
