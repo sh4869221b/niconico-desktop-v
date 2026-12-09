@@ -140,6 +140,25 @@ pub fn (s &SplitVodStream) stats() VodStreamStats {
 	}
 }
 
+// source_start returns the PTS of the first sample in presentation order,
+// once the first fragment of the lane has been validated.
+pub fn (s &SplitVodStream) source_start(codec Codec) ?VodTime {
+	r := if codec == .avc { s.video } else { s.audio }
+	if r.index == 0 {
+		return none
+	}
+	return VodTime{r.pts_from, r.init.tracks[0].timescale}
+}
+
+// lane_drained reports whether all events of the selected lane have been
+// handed to the caller. The caller may still hold an event from that lane.
+pub fn (s &SplitVodStream) lane_drained(codec Codec) bool {
+	if codec == .avc {
+		return s.video.index > 0 && s.video.next_segment() == none && s.video_chunk.order.len == 0
+	}
+	return s.audio.index > 0 && s.audio.next_segment() == none && s.audio_chunk.order.len == 0
+}
+
 struct VodStreamHead {
 	codec   Codec
 	time    VodTime

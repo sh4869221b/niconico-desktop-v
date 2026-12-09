@@ -1,0 +1,68 @@
+module main
+
+import media
+
+fn test_split_vod_source_clock_rejects_fractional_and_unsupported_positions() ! {
+	assert split_vod_sample_clock(74, 30)! == 118400
+	assert split_vod_sample_clock(73, 25)! == 140160
+	for ticks in [i64(-1), 1, split_vod_max_ticks + 1] {
+		if _ := split_vod_sample_clock(ticks, 1001) {
+			assert false
+		}
+	}
+}
+
+fn test_split_vod_publishes_only_pcm_covered_by_video() ! {
+	mut queue := new_stream_audio_queue()
+	mut mux := SplitVodMux{
+		audio_start: 1024
+		audio_end:   1024
+		video_end:   1600
+	}
+	mux.accept_audio(media.VodStreamAudio{
+		frame:    media.AudioFrame{
+			sample_rate: 48000
+			channels:    2
+			pcm:         []i16{len: 2048, init: 400}
+			pts:         1024
+			timescale:   48000
+		}
+		duration: 1024
+	})!
+	mux.flush(mut queue, false, false)!
+	assert mux.written == 1600
+	assert mux.pending.len == 2048
+	assert mux.max_pcm == 2048
+	assert queue.queued_frames() == 1600
+	queue.set_running(true)
+	mut buffer := []f32{len: 2048}
+	assert queue.fill(buffer.data, 1024, 2) == 1024
+	assert buffer.all(it == 0)
+	assert queue.fill(buffer.data, 1024, 2) == 0
+	assert queue.read_frames() == 1024
+	assert buffer.all(it == 0)
+
+	mux.video_end = 3200
+	mux.flush(mut queue, false, false)!
+	assert mux.written == 2048
+	assert mux.pending.len == 0
+	assert queue.fill(buffer.data, 1024, 2) == 1024
+	assert buffer.all(it == f32(400) / 32768)
+
+	mux.flush(mut queue, false, true)!
+	queue.finish_input()
+	assert mux.written == 3200
+	assert queue.fill(buffer.data, 1024, 2) == 1024
+	assert queue.fill(buffer.data, 1024, 2) == 128
+	assert queue.read_frames() == 3200
+	assert buffer.all(it == 0)
+}
+
+fn test_split_vod_accepts_only_flat_fixture_names() ! {
+	assert split_vod_resource('audio-1.m4s', '.m4s')! == 'audio-1.m4s'
+	for path in ['../audio.m4s', '/audio.m4s', 'https://example.invalid/audio.m4s', 'audio%2f1.m4s'] {
+		if _ := split_vod_resource(path, '.m4s') {
+			assert false
+		}
+	}
+}

@@ -4,6 +4,7 @@ import argparse
 import csv
 from fractions import Fraction
 import hashlib
+from itertools import islice
 import json
 from pathlib import Path
 import struct
@@ -101,34 +102,39 @@ def fragment(sequence, dts, duration, samples, video):
     return styp + moof(len(moof(0)) + 8) + box(b'mdat', b''.join(data for data, _ in samples))
 
 
-def generate(root):
+def generate(root, *, long=False):
     (root / 'master.m3u8').write_text(
         '#EXTM3U\n#EXT-X-VERSION:7\n'
         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="stereo",NAME="Tone",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"\n'
         '#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=640x360,CODECS="avc1.64001e,mp4a.40.2",AUDIO="stereo"\n'
         'video.m3u8\n', encoding='ascii')
     streams = {}
-    for lane, (source, track, _, per_segment, count, first_dts, duration, length, sequence) in TRACKS.items():
+    for lane, (source, track, timescale, per_segment, count, first_dts, duration, _, sequence) in TRACKS.items():
         init = single_track_init((source / 'init.mp4').read_bytes(), track)
         (root / f'{lane}-init.mp4').write_bytes(init)
         motion = lane == 'video'
+        sizes = ([24, 24, 16, 16] if motion else [25] * 5) if long else [per_segment] * count
+        total = sum(sizes)
         if motion:
             gop = list(source_samples(source / 'seg0.m4s', track, duration))
             assert len(gop) == 8 and sorted(i + cto for i, (_, cto) in enumerate(gop)) == list(range(8))
-            units = gop * (count * per_segment // len(gop))
+            units = gop * (total // len(gop))
         else:
-            units = [sample for i in range(2)
-                     for sample in source_samples(source / f'seg{i}.m4s', track, duration)]
-            assert len(units) >= count * per_segment
+            units = list(islice((sample for i in range(3)
+                                 for sample in source_samples(source / f'seg{i}.m4s', track, duration)),
+                                total))
+        assert len(units) == total
         lines = ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-TARGETDURATION:1',
                  f'#EXT-X-MEDIA-SEQUENCE:{sequence}', '#EXT-X-PLAYLIST-TYPE:VOD',
                  f'#EXT-X-MAP:URI="{lane}-init.mp4"']
         fragments = []
-        for i in range(count):
+        start = 0
+        for i, size in enumerate(sizes):
             name = f'{lane}{i}.m4s'
-            start = i * per_segment
             data = fragment(i + 1, first_dts + start * duration, duration,
-                            units[start:start + per_segment], motion)
+                            units[start:start + size], motion)
+            start += size
+            length = f'{size * duration / timescale:.6f}'
             assert len(data) <= 256 * 1024
             (root / name).write_bytes(data)
             lines.extend((f'#EXTINF:{length},', name))

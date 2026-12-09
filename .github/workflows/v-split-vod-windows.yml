@@ -2,7 +2,9 @@ name: Split VOD headless on Windows
 
 on:
   push:
-    branches: [feat/v-resume-split-vod-stream-20261209]
+    branches:
+      - feat/v-resume-split-vod-stream-20261209
+      - feat/v-resume-split-vod-gui-20261209
 
 permissions:
   contents: read
@@ -54,3 +56,36 @@ jobs:
           $probe = Join-Path $env:RUNNER_TEMP 'standard_vod_probe.exe'
           v -prod -arch amd64 -cc gcc -cflags '-fno-lto' -path "$modules|@vlib|@vmodules" -o $probe tests/standard_vod/probe
           python -B tests/standard_vod/verify.py --stream --native-only $probe
+
+      - name: Pin official UI and build and test the x64 diagnostic player
+        if: github.ref_name == 'feat/v-resume-split-vod-gui-20261209'
+        env:
+          UI_REVISION: 2f6fd14e67cf3da8cae1dff162493b762ffc8289
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:VMODULES = Join-Path $env:RUNNER_TEMP 'v-modules'
+          $ui = Join-Path $env:VMODULES 'ui'
+          New-Item -ItemType Directory -Path $ui | Out-Null
+          git init --quiet $ui
+          git -C $ui fetch --no-tags --depth=1 https://github.com/vlang/ui.git $env:UI_REVISION
+          git -C $ui checkout --quiet --detach FETCH_HEAD
+          if ((git -C $ui rev-parse HEAD) -cne $env:UI_REVISION) { throw 'Unexpected UI revision' }
+
+          $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
+          $moduleSearchPath = "$modules|@vlib|@vmodules"
+          foreach ($test in @('split_vod_playback_test.v', 'stream_audio_test.v', 'stream_decode_test.v')) {
+            v -arch amd64 -cc gcc -d demo_audio -path $moduleSearchPath "cmd/niconico-desktop-v/$test"
+          }
+          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+          v -arch amd64 -cc gcc -d demo_audio -d stream_trace -path $moduleSearchPath -o $exe cmd/niconico-desktop-v
+          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+          try {
+            if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }
+            $reader.BaseStream.Position = 0x3c
+            $reader.BaseStream.Position = $reader.ReadUInt32()
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+              throw 'Expected a Windows x64 PE header'
+            }
+          } finally {
+            $reader.Dispose()
+          }

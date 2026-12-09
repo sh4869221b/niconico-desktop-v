@@ -39,6 +39,19 @@ fn main() {
 		eprintln('日本語フォントを設定できません。')
 		exit(1)
 	}
+	if '--split-vod-player' in os.args {
+		if os.args.len != 3 || os.args[1] != '--split-vod-player' {
+			eprintln('--split-vod-player PORT')
+			exit(1)
+		}
+		port := stream_decimal(os.args[2], 65_535) or { 0 }
+		if port == 0 {
+			eprintln('ループバックのポートを数字で指定してください。')
+			exit(1)
+		}
+		run_split_vod_player(font_path, port)
+		return
+	}
 	if '--loopback-player' in os.args {
 		if os.args.len != 3 || os.args[1] != '--loopback-player' {
 			eprintln('--loopback-player PORT')
