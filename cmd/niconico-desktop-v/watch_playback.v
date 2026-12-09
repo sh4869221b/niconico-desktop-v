@@ -81,11 +81,11 @@ fn (mut player WatchPlayback) reset(window &ui.Window) {
 	player.job = none
 	player.comments_job = none
 	player.resume = none
-	player.view.clear()
 	if player.view.relay != unsafe { nil } {
 		player.view.relay.stop()
 		player.view.relay = unsafe { nil }
 	}
+	player.view.clear()
 	player.view.stopped = false
 	player.view.failure = ''
 	player.view.comments.set_comment_timeline(window, danmaku.Timeline{}, true)
@@ -261,11 +261,11 @@ fn (player &WatchPlayback) active() bool {
 
 fn (mut desktop Desktop) close_service_resources(_ &ui.Window) {
 	mut player := desktop.watch_player
-	player.view.clear()
 	if player.view.relay != unsafe { nil } {
 		player.view.relay.stop()
 		player.view.relay = unsafe { nil }
 	}
+	player.view.clear()
 	if mut trace := player.view.trace {
 		trace.close()
 	}

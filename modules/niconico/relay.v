@@ -95,19 +95,19 @@ fn (relay &StreamRelay) handle(mut socket net.TcpConn) {
 	socket.set_read_deadline(time.now().add(3 * time.second))
 	socket.set_write_timeout(5 * time.second)
 	request := relay.read_request(mut socket) or {
-		send_relay_response(mut socket, 404, '', '', '', false) or {}
+		send_relay_response(mut socket, 404, '', '', '', '', false) or {}
 		return
 	}
 	out := relay.fetch_segment(request) or {
 		status := if err.code() in [403, 410] { err.code() } else { 502 }
 		stdatomic.store_u64(&relay.failure_code, u64(status))
 		if relay.alive() {
-			send_relay_response(mut socket, status, '', '', '', false) or {}
+			send_relay_response(mut socket, status, '', '', '', '', false) or {}
 		}
 		return
 	}
 	if relay.alive() {
-		send_relay_response(mut socket, out.status, out.mime, out.content_range, out.body,
+		send_relay_response(mut socket, out.status, out.mime, out.content_range, out.content_length, out.body,
 			request.method == .head) or {}
 	}
 }
@@ -185,6 +185,7 @@ struct RelayedResource {
 	status int
 	mime string
 	content_range string
+	content_length string
 	body string
 }
 
@@ -195,18 +196,23 @@ fn (relay &StreamRelay) fetch_segment(request RelayRequest) !RelayedResource {
 	header.add(.accept_encoding, 'identity')
 	header.add(.referer, watch_origin + '/')
 	header.add_custom('Origin', watch_origin)!
-	if base.host == delivery_host && relay.source.delivery_cookie != '' {
+	if base.host == delivery_host && relay.source.delivery_cookie != ''
+		&& cookie_path_matches(relay.source.delivery_path, base.path) {
+		if relay.source.delivery_expires > 0 && relay.source.delivery_expires <= time.now().unix() {
+			return error_with_code('media grant expired', 410)
+		}
 		header.add(.cookie, 'domand_bid=' + relay.source.delivery_cookie)
 	}
 	if !is_playlist && request.range_header != '' {
 		header.add_custom('Range', request.range_header)!
 	}
-	out := relay.client.fetch(watch_request(request.method, request.target, header, '',
+	method := if is_playlist { http.Method.get } else { request.method }
+	out := relay.client.fetch(watch_request(method, request.target, header, '',
 		if is_playlist { max_playlist } else { max_fragment }))!
 	if out.status_code !in [200, 206] {
 		return error_with_code('media delivery rejected', out.status_code)
 	}
-	if is_playlist && request.method == .get {
+	if is_playlist {
 		mut relay_ptr := unsafe { &StreamRelay(relay) }
 		return RelayedResource{
 			status: 200
@@ -220,10 +226,16 @@ fn (relay &StreamRelay) fetch_segment(request RelayRequest) !RelayedResource {
 		|| (out.status_code == 206 && content_range == '') {
 		return error('invalid media byte range response')
 	}
+
+	length := out.header.get(.content_length) or { '' }
+	if length.len > 12 || !length.bytes().all(it >= `0` && it <= `9`) {
+		return error('invalid media response length')
+	}
 	return RelayedResource{
 		status: out.status_code
 		mime: mime
 		content_range: content_range
+		content_length: length
 		body: out.body
 	}
 }
@@ -240,8 +252,9 @@ fn media_type(path string) string {
 	}
 }
 
-fn send_relay_response(mut socket net.TcpConn, status int, mime string, range_header string, body string, head bool) ! {
-	mut header := 'HTTP/1.1 ${status} ${if status == 200 { 'OK' } else if status == 206 { 'Partial Content' } else { 'Media unavailable' }}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Length: ${body.len}\r\n'
+fn send_relay_response(mut socket net.TcpConn, status int, mime string, range_header string, content_length string, body string, head bool) ! {
+	size := if head && content_length != '' { content_length } else { body.len.str() }
+	mut header := 'HTTP/1.1 ${status} ${if status == 200 { 'OK' } else if status == 206 { 'Partial Content' } else { 'Media unavailable' }}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Length: ${size}\r\n'
 	if mime != '' {
 		header += 'Content-Type: ${mime}\r\n'
 	}

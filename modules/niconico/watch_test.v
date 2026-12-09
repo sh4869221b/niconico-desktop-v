@@ -101,6 +101,7 @@ fn test_hls_rewrite_uses_only_opaque_local_routes_and_keeps_delivery_expiry_sepa
 	mut relay := client.relay(AuthorizedStream{
 		playlist: 'https://delivery.domand.nicovideo.jp/master.m3u8'
 		delivery_cookie: 'synthetic-grant'
+		delivery_path: '/'
 	})!
 	defer { relay.stop() }
 	master := http.get(relay.url)!
@@ -113,4 +114,11 @@ fn test_hls_rewrite_uses_only_opaque_local_routes_and_keeps_delivery_expiry_sepa
 	assert account_action(.initial_playback, relay.failure(), .signed_in) == .none
 	relay.stop()
 	assert !relay.alive()
+}
+
+fn test_delivery_cookie_scope_requires_path_boundary() {
+	assert cookie_path_matches('/watch/item', '/watch/item')
+	assert cookie_path_matches('/watch/item', '/watch/item/32.m4s')
+	assert !cookie_path_matches('/watch/item', '/watch/items/32.m4s')
+	assert cookie_path_matches('/', '/watch/item')
 }

@@ -87,7 +87,7 @@ fn (mut view FoundationView) init(window &ui.Window) {
 		min_filter: .nearest
 		mag_filter: .nearest
 	)
-	if view.trace != none {
+	if view.trace != none && !view.remote {
 		view.comments.load_comments(window, PlayerSelection{ id: 'demo-005', fixture: true })
 	}
 	if view.start_path != '' {

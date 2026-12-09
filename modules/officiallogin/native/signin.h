@@ -70,7 +70,8 @@ static HRESULT STDMETHODCALLTYPE login_navigation_invoke(ICoreWebView2Navigation
     LPWSTR uri = NULL;
     HRESULT hr = ICoreWebView2NavigationStartingEventArgs_get_Uri(args, &uri);
     BOOL allowed = SUCCEEDED(hr) && login_allowed(uri);
-    if (allowed && _wcsnicmp(uri, L"https://account.nicovideo.jp/logout", 34) == 0)
+    const wchar_t logout[] = L"https://account.nicovideo.jp/logout";
+    if (allowed && _wcsnicmp(uri, logout, ARRAYSIZE(logout)-1) == 0)
         login_account_action = TRUE;
     CoTaskMemFree(uri);
     return ICoreWebView2NavigationStartingEventArgs_put_Cancel(args, !allowed);

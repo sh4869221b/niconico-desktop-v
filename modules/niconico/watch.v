@@ -89,6 +89,8 @@ struct RequestedOutputs {
 pub struct AuthorizedStream {
 	playlist string
 	delivery_cookie string
+	delivery_path string
+	delivery_expires i64
 	comments WatchCommentSource
 pub:
 	title string
@@ -107,7 +109,7 @@ fn available_tracks(tracks []WatchTrack) []WatchTrack {
 		}
 	}
 	result.sort_with_compare(fn (a &WatchTrack, b &WatchTrack) int {
-		return a.quality_level - b.quality_level
+		return if a.quality_level < b.quality_level { -1 } else if a.quality_level > b.quality_level { 1 } else { 0 }
 	})
 	return result
 }
@@ -191,7 +193,7 @@ fn watch_request(method http.Method, target string, header http.Header, body str
 		user_agent: app_name
 		validate: true
 		allow_redirect: false
-		max_retries: 0
+		max_retries: 1
 		read_timeout: 8 * time.second
 		write_timeout: 8 * time.second
 		stop_receiving_limit: limit + header_limit
@@ -258,20 +260,26 @@ fn permitted_delivery(raw string) !urllib.URL {
 	return error('配信アドレスの形式を確認できませんでした。')
 }
 
-fn delivery_grant(response http.Response, playlist urllib.URL) string {
-	mut found := ''
+fn cookie_path_matches(scope string, request_path string) bool {
+	return scope == request_path || request_path.starts_with(scope)
+		&& (scope.ends_with('/') || request_path[scope.len] == `/`)
+}
+
+fn delivery_grant(response http.Response, playlist urllib.URL) ?http.Cookie {
+	mut found := ?http.Cookie(none)
 	for cookie in response.cookies() {
 		domain := cookie.domain.trim_left('.')
 		if cookie.name != 'domand_bid' || !cookie.secure || !valid_cookie_value(cookie.value)
 			|| domain !in [delivery_host, 'domand.nicovideo.jp', 'nicovideo.jp']
-			|| cookie.path == '' || !playlist.path.starts_with(cookie.path) || cookie.max_age < 0
-			|| (cookie.expires.unix() > 0 && cookie.expires.unix() <= time.now().unix()) {
+			|| !cookie.path.starts_with('/') || !cookie_path_matches(cookie.path, playlist.path)
+			|| cookie.max_age < 0 || (cookie.max_age == 0 && cookie.expires.unix() > 0
+			&& cookie.expires.unix() <= time.now().unix()) {
 			continue
 		}
-		if found != '' {
-			return ''
+		if found != none {
+			return none
 		}
-		found = cookie.value
+		found = cookie
 	}
 	return found
 }
@@ -307,13 +315,14 @@ pub fn (c WatchClient) authorize(id string, session string, quality StreamQualit
 	if playlist.host != delivery_host {
 		return watch_error(.server, 0, 'ニコニコの配信先を確認できませんでした。')
 	}
-	grant := delivery_grant(reply, playlist)
-	if grant == '' {
+	grant := delivery_grant(reply, playlist) or {
 		return watch_error(.insufficient_entitlement, 0, 'ニコニコの配信許可を確認できませんでした。')
 	}
 	return AuthorizedStream{
 		playlist: rights.content_url
-		delivery_cookie: grant
+		delivery_cookie: grant.value
+		delivery_path: grant.path
+		delivery_expires: if grant.max_age > 0 { time.now().unix() + grant.max_age } else { grant.expires.unix() }
 		title: data.video.title
 		comments: data.comment.nv_comment
 	}
