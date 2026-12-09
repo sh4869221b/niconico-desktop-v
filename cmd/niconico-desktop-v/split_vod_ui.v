@@ -11,16 +11,17 @@ import ui
 @[heap]
 struct SplitVodView {
 mut:
-	playback    &SplitVodPlayback
-	sink        StreamAudio
-	worker      ?thread
-	texture     int
-	rgba        []u8
-	has_image   bool
-	visible_end i64
-	device      bool
-	started     bool
-	stage       string
+	playback        &SplitVodPlayback
+	sink            StreamAudio
+	worker          ?thread
+	texture         int
+	rgba            []u8
+	has_image       bool
+	visible_end     i64
+	device          bool
+	started         bool
+	stage           string
+	queue_sample_ns u64
 }
 
 fn run_split_vod_player(font_path string, port int) {
@@ -97,6 +98,13 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 	// Written can change on the producer thread. Load it after the consumed
 	// cursor, which cannot include samples from any earlier written position.
 	written := i64(stdatomic.load_u64(&playback.queue.written))
+	$if split_endurance_trace ? {
+		sample_ns := time.sys_mono_now()
+		if sample_ns - view.queue_sample_ns >= 100_000_000 {
+			view.queue_sample_ns = sample_ns
+			println('split queue ${sample_ns} ${read} ${playback.occupancy()} ${written - read}')
+		}
+	}
 	if state.configured
 		&& (view.started || written >= split_vod_preroll || state.preroll_blocked || state.finished) {
 		if picture := playback.take(state.origin + read) {

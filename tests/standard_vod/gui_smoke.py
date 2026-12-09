@@ -98,7 +98,7 @@ def reference(args, fixture, streams, output):
     return list(zip([p * RATE // 30 for p in points], rgba_reference(video))), pcm
 
 
-def measure_audio(folder, source, lead, played):
+def measure_audio(folder, source, lead, played, *, independent=False):
     # A deliberate lead is accounted for by the callback cursor and the source
     # origin. Its all-zero samples are indistinguishable from device startup.
     observed = (folder / 'backend.pcm').read_bytes()
@@ -113,13 +113,28 @@ def measure_audio(folder, source, lead, played):
     matched = []
     zeros = []
     cursor = 0
+    differences = max_lsb = 0
+    lsb = 0.75 / 32768
+    if independent:
+        assert all(source[i:i + len(zero)] != zero for i in range(0, len(source), len(zero)))
     for index, (_, end, _, _) in enumerate(timestamps):
         block = observed[index * len(zero):(index + 1) * len(zero)]
         if block == zero:
             zeros.append(index)
             continue
         remaining = min(len(zero), len(source) - cursor)
-        assert remaining > 0 and block == source[cursor:cursor + remaining].ljust(len(zero), b'\0')
+        assert remaining > 0
+        if independent:
+            actual = np.frombuffer(block[:remaining], dtype='<f4')
+            expected = np.frombuffer(source[cursor:cursor + remaining], dtype='<f4')
+            scaled = actual.astype(np.float64) / lsb
+            assert np.all(scaled == np.rint(scaled))
+            delta = np.abs(actual - expected)
+            assert np.max(delta) <= lsb and block[remaining:] == zero[remaining:]
+            differences += int(np.count_nonzero(delta))
+            max_lsb = max(max_lsb, int(np.max(delta) / lsb))
+        else:
+            assert block == source[cursor:cursor + remaining].ljust(len(zero), b'\0')
         cursor += remaining
         matched.append((index, end, lead + cursor // BYTES))
     assert cursor == len(source)
@@ -128,12 +143,25 @@ def measure_audio(folder, source, lead, played):
     return dict(pcm_frames=media_frames, intentional_lead_frames=lead,
                 leading_zero_periods=first[0], trailing_zero_periods=len(timestamps) - last[0] - 1,
                 interior_zero_periods=sum(first[0] < i < last[0] for i in zeros),
+                pcm_changed_values=differences, pcm_max_lsb=max_lsb,
                 virtual_clock=[(end, content) for _, end, content in matched])
 
 
-def run_trial(args, name, display_name, fixture, refs, pcm, delay=None, cut=None, lead=0):
+def process_sample(pid):
+    proc = Path(f'/proc/{pid}')
+    fields = (proc / 'stat').read_text().rsplit(')', 1)[1].split()
+    cpu = (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+    info = (proc / 'status').read_text().splitlines()
+    memory = {key: int(value.split()[0]) for key, _, value in
+              (line.partition(':') for line in info) if key in ('VmRSS', 'VmHWM')}
+    return time.monotonic_ns(), cpu, memory.get('VmRSS', 0), memory.get('VmHWM', 0)
+
+
+def run_trial(args, name, display_name, fixture, refs, pcm, delay=None, cut=None, lead=0, *,
+              independent=False, endurance=False):
     folder = args.output / name
     folder.mkdir()
+    resources = []
     with fixture_server(fixture, delay, cut) as (port, requests), capture(folder, RATE, 'paced') as alsa:
         env = dict(os.environ, DISPLAY=display_name, LIBGL_ALWAYS_SOFTWARE='1', LP_NUM_THREADS='2',
                    NICONICO_UI_FONT=str(args.font), ALSA_CONFIG_PATH=str(alsa),
@@ -147,15 +175,29 @@ def run_trial(args, name, display_name, fixture, refs, pcm, delay=None, cut=None
                                     env=env, stdout=log, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL)
             try:
-                marker = '取得・復号エラー' if cut else '再生完了'
-                deadline = time.monotonic() + 22
-                while marker not in (folder / 'player.log').read_text(errors='replace'):
-                    assert time.monotonic() < deadline and proc.poll() is None, (name, folder / 'player.log')
-                    time.sleep(.015)
+                error_marker = '取得・復号エラー'.encode()
+                marker = error_marker if cut else '再生完了'.encode()
+                deadline = time.monotonic() + max(22, len(pcm) / (RATE * BYTES) * 2 + 5)
+                next_sample = 0
+                previous = b''
+                with (folder / 'player.log').open('rb') as trace:
+                    while True:
+                        text = previous + trace.read()
+                        if marker in text:
+                            break
+                        assert error_marker not in text, (name, folder / 'player.log')
+                        assert time.monotonic() < deadline and proc.poll() is None, (name, folder / 'player.log')
+                        previous = text[-len(error_marker):]
+                        if endurance and time.monotonic_ns() >= next_sample:
+                            resources.append(process_sample(proc.pid))
+                            next_sample = resources[-1][0] + 100_000_000
+                        time.sleep(.015)
                 # The last consumed callback is asynchronously written to ALSA.
                 time.sleep(.55 if cut else .12)
                 window = subprocess.check_output(['xdotool', 'search', '--onlyvisible', '--name',
                                                   'Niconico Desktop V'], env=env, text=True, timeout=5)
+                if endurance:
+                    resources.append(process_sample(proc.pid))
                 close_window(display_name, window.splitlines()[0])
                 assert proc.wait(timeout=8) == 0
             finally:
@@ -179,7 +221,7 @@ def run_trial(args, name, display_name, fixture, refs, pcm, delay=None, cut=None
     assert video_start == origin and audio_start == origin + lead
     played = int(next(e[2] for e in events if e[1] == 'closed'))
     assert played == (38400 if cut else len(pcm) // BYTES + lead)
-    audio = measure_audio(folder, pcm, lead, played)
+    audio = measure_audio(folder, pcm, lead, played, independent=independent)
     clock = audio.pop('virtual_clock')
     times = [end for end, _ in clock]
     lag_callback = []
@@ -211,10 +253,36 @@ def run_trial(args, name, display_name, fixture, refs, pcm, delay=None, cut=None
     report.update(max_pictures=held, max_pcm_frames=high_pcm)
     if delay:
         assert audio['interior_zero_periods'] > 0
+    if endurance:
+        for lane in ('video', 'audio'):
+            count = len(list(fixture.glob(f'{lane}*.m4s')))
+            requested = [item[0] for item in requests if item[0].startswith(lane) and
+                         item[0].endswith('.m4s')]
+            assert requested == [f'{lane}{i}.m4s' for i in range(count)]
+        assert next(e for e in events if e[1] == 'stage' and e[-1] == '再生完了')[3] == str(played)
+        queue = [tuple(map(int, e[2:])) for e in events if e[1] == 'queue']
+        assert queue and resources
+        assert all(0 <= pictures <= 12 and 0 <= pcm_frames <= 230400
+                   for _, _, pictures, pcm_frames in queue)
+        window = [e for e in queue if played // 5 < e[1] < played * 4 // 5]
+        assert window
+        steady_rss = [rss for at, _, rss, _ in resources if window[0][0] <= at <= window[-1][0]]
+        assert steady_rss
+        report.update(
+            player_cpu_s=resources[-1][1],
+            player_rss_peak_kib=max(row[3] for row in resources),
+            player_rss_steady_kib=[int(p) for p in np.percentile(steady_rss, [50, 95])],
+            player_rss_first_last_kib=[steady_rss[0], steady_rss[-1]],
+            ready_picture_steady=[float(p) for p in np.percentile([q[2] for q in window], [50, 95])],
+            ring_pcm_steady_frames=[int(p) for p in np.percentile([q[3] for q in window], [50, 95])],
+            queue_samples=len(window),
+        )
+        (folder / 'sampled.json').write_text(json.dumps({'player': resources, 'queue': queue}))
     report['inserted_silence_ms'] = audio['interior_zero_periods'] * PERIOD / 48
     (folder / 'requests.json').write_text(json.dumps(requests, indent=2))
     (folder / 'result.json').write_text(json.dumps(report, indent=2))
     print(json.dumps(report), flush=True)
+    return report
 
 
 def main():

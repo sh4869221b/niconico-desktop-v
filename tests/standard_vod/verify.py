@@ -62,7 +62,7 @@ def source_samples(path, track, duration):
              if kind == b'traf' and unpack_u32(item(body, b'tfhd'), 4) == track)
     tfhd, trun = item(traf, b'tfhd'), item(traf, b'trun')
     version_flags, count, offset = struct.unpack_from('>IIi', trun)
-    if unpack_u32(tfhd) != 0x020038 or version_flags not in (0x1000A05, 0x201, 0x301):
+    if unpack_u32(tfhd) != 0x020038 or version_flags not in (0x1000A05, 0x201, 0x301, 0x601):
         raise ValueError('unexpected checked-in fixture fragment layout')
     flags = version_flags & 0xFFFFFF
     cursor = 12 + (4 if flags & 4 else 0)
@@ -72,6 +72,7 @@ def source_samples(path, track, duration):
         cursor += 4 if flags & 0x100 else 0
         size = unpack_u32(trun, cursor)
         cursor += 4
+        cursor += 4 if flags & 0x400 else 0
         cto = struct.unpack_from('>i', trun, cursor)[0] if flags & 0x800 else 0
         cursor += 4 if flags & 0x800 else 0
         if run_duration != duration or size == 0 or not mdat[0] <= pos < pos + size <= mdat[1]:
@@ -82,14 +83,14 @@ def source_samples(path, track, duration):
         raise ValueError('unexpected checked-in fixture run length')
 
 
-def fragment(sequence, dts, duration, samples, video):
+def fragment(sequence, dts, duration, samples, video, *, gop_size=8, composition_bias=2):
     def moof(offset):
         tfhd = fullbox(b'tfhd', 0x020008, struct.pack('>II', 1, duration))
         tfdt = fullbox(b'tfdt', 0x01000000, struct.pack('>Q', dts))
         if video:
             entries = b''.join(struct.pack('>III', len(data),
-                                           0x02000000 if i % 8 == 0 else 0x01010000,
-                                           cto + 2)
+                                           0x02000000 if i % gop_size == 0 else 0x01010000,
+                                           cto + composition_bias)
                                for i, (data, cto) in enumerate(samples))
         else:
             entries = b''.join(struct.pack('>I', len(data)) for data, _ in samples)
@@ -102,12 +103,16 @@ def fragment(sequence, dts, duration, samples, video):
     return styp + moof(len(moof(0)) + 8) + box(b'mdat', b''.join(data for data, _ in samples))
 
 
-def generate(root, *, long=False):
+def write_master(root):
     (root / 'master.m3u8').write_text(
         '#EXTM3U\n#EXT-X-VERSION:7\n'
         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="stereo",NAME="Tone",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"\n'
         '#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=640x360,CODECS="avc1.64001e,mp4a.40.2",AUDIO="stereo"\n'
         'video.m3u8\n', encoding='ascii')
+
+
+def generate(root, *, long=False):
+    write_master(root)
     streams = {}
     for lane, (source, track, timescale, per_segment, count, first_dts, duration, _, sequence) in TRACKS.items():
         init = single_track_init((source / 'init.mp4').read_bytes(), track)
