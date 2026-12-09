@@ -7,10 +7,15 @@ x264_revision=31e19f92f00c7003fa115047ce50978bc98c3a0d
 root=$1
 mkdir -p "$root"
 cd "$root"
-prefix="$PWD/install"
+install_root="$PWD/install"
+prefix="$install_root"
 target=()
 case "$(uname -s)" in
-    MSYS*|MINGW*) target=(--target-os=mingw32) ;;
+    MSYS*|MINGW*)
+        target=(--target-os=mingw32)
+        # gcc-ranlib launches a native child that expects a drive path.
+        prefix="$(cygpath -m "$install_root")"
+        ;;
 esac
 
 curl --fail --silent --show-error --location \
@@ -48,7 +53,7 @@ printf 'Fixture encoder x264 %s\n' "$x264_revision"
 )
 (
     cd ffmpeg-7.1.5
-    export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+    export PKG_CONFIG_PATH="$install_root/lib/pkgconfig"
     ./configure "${target[@]}" --prefix="$prefix" --cc="${CC:-gcc}" --pkg-config-flags=--static \
         --disable-autodetect --disable-everything --disable-doc --disable-debug \
         --disable-network --disable-ffplay \

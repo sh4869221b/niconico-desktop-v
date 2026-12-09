@@ -46,19 +46,6 @@ jobs:
           git -C $candidate rev-parse HEAD
           python -B tools/toolchain/development.py --root (Join-Path $root 'toolchain') setup
 
-      - name: Build both x64 apps with identical flags
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $root = $env:NICO_PAIR_ROOT
-          $toolchain = Join-Path $root 'toolchain'
-          $flags = @('-no-prod-options', '-arch', 'amd64', '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm')
-          foreach ($name in @('base', 'candidate')) {
-            $source = Join-Path $root $name
-            if (git -C $source status --porcelain) { throw "Source checkout changed: $name" }
-            $tool = Join-Path $source 'tools/toolchain/development.py'
-            python -B $tool --root $toolchain build --d3d11 --output (Join-Path $root "$name.exe") -- @flags -d local_vod_ci -showcc
-          }
-
       - name: Build the pinned public generator and independent reference decoder
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -75,6 +62,19 @@ jobs:
           & $bash -c 'export PATH=/usr/bin:$PATH; export CC=/c/mingw64/bin/gcc.exe; bash tests/standard_vod/build_b16_generator.sh "$(cygpath "$NICO_GENERATOR_ROOT")"'
           Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $env:NICO_GENERATOR_ROOT 'install/bin')
           python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
+
+      - name: Build both x64 apps with identical flags
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:NICO_PAIR_ROOT
+          $toolchain = Join-Path $root 'toolchain'
+          $flags = @('-no-prod-options', '-arch', 'amd64', '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm')
+          foreach ($name in @('base', 'candidate')) {
+            $source = Join-Path $root $name
+            if (git -C $source status --porcelain) { throw "Source checkout changed: $name" }
+            $tool = Join-Path $source 'tools/toolchain/development.py'
+            python -B $tool --root $toolchain build --d3d11 --output (Join-Path $root "$name.exe") -- @flags -d local_vod_ci -showcc
+          }
 
       - name: Regenerate and compare strict noninteractive playback
         run: |
