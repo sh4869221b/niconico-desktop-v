@@ -6,6 +6,7 @@ on:
       - feat/v-incremental-loopback
       - feat/v-incremental-playback-profile
       - feat/v-resume-playback-20261209
+      - feat/v-resume-decoder-integration-20261209
 
 permissions:
   contents: read
@@ -67,6 +68,13 @@ jobs:
           foreach ($test in @('stream_decode_test.v', 'stream_audio_test.v')) {
             v -arch amd64 -cc gcc -d demo_audio -path "$modules|@vlib|@vmodules" "cmd/niconico-desktop-v/$test"
           }
+
+      - name: Test strict eight-picture fixture on Windows x64
+        if: github.ref_name == 'feat/v-resume-decoder-integration-20261209'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
+          v -arch amd64 -cc gcc -d demo_audio -d demo_earlier_b -path "$modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
 
       - name: Build and inspect the Windows x64 native player
         run: |
