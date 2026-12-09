@@ -76,11 +76,11 @@ class Desktop:
 class Screen:
     """Sample a 78x8 marker from the composed desktop, never the app texture."""
 
-    def __init__(self, desktop):
+    def __init__(self, desktop, width=78, height=8):
         self.desktop = desktop
         self.dc = desktop.user.GetDC(None)
         self.mem = desktop.gdi.CreateCompatibleDC(self.dc) if self.dc else None
-        self.bitmap = desktop.gdi.CreateCompatibleBitmap(self.dc, 78, 8) if self.mem else None
+        self.bitmap = desktop.gdi.CreateCompatibleBitmap(self.dc, width, height) if self.mem else None
         self.original = desktop.gdi.SelectObject(self.mem, self.bitmap) if self.bitmap else None
         self.counts = Counter()
         self.first_bad_strip = None
@@ -214,7 +214,7 @@ def summarize(trace, observed, fps, pause, resume):
     return output
 
 
-def play(desktop, app, font, master, folder, fps, software):
+def play(desktop, app, font, master, folder, fps, software, *, capture_paused_palette=True):
     folder.mkdir()
     trace = Trace(folder / 'frames.tsv')
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_LOCAL_VOD_UI_TRACE=str(trace.path),
@@ -268,7 +268,8 @@ def play(desktop, app, font, master, folder, fps, software):
                 ack = wait(process, trace, lambda: trace.last('control'), 3)
                 assert ack and ack[0] == '0', ack
                 pause = list(map(int, ack))
-                paused_palette = screen.client_palette(hwnd)
+                if capture_paused_palette:
+                    paused_palette = screen.client_palette(hwnd)
             elif pause and not resume and time.perf_counter_ns() - pause[2] >= 900_000_000:
                 desktop.click(hwnd, pause_x, pause_y)
                 ack = wait(process, trace, lambda: trace.last('control') if trace.last('control')[0] == '1'

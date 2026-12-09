@@ -1,9 +1,9 @@
-name: Compare Windows local GUI on V 0.5.2 and 0.5.3
+name: Verify the isolated V 0.5.3 D3D11 fix
 
 on:
   push:
     branches:
-      - feat/v-resume-windows-ui-v053-compat-20261209
+      - feat/v-resume-windows-v053-d3d11-fix-20261209
 
 permissions:
   contents: read
@@ -12,12 +12,12 @@ jobs:
   compare:
     if: github.repository == 'sh4869221b/niconico-desktop-v'
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
     env:
-      SOURCE_SHA: e37b964ed1402f0e7f9cc7b36fea3ef6f57f7397
+      SOURCE_SHA: ae40d29e7ebfd30c9a67d9a31ea96bf34559fe97
       UI052_SHA: 2f6fd14e67cf3da8cae1dff162493b762ffc8289
       UI053_SHA: 1042ba31b0d4b07eca0b221f58bcc5940a2307f8
       V052_SHA: 7647ce1c6fad63b5578bc07883139906de74b2f8
@@ -38,13 +38,11 @@ jobs:
           if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
           git fetch --no-tags --depth=1 origin $env:SOURCE_SHA
           $allowed = @('.github/workflows/v-windows-ui-v053.yml',
-                       'cmd/niconico-desktop-v/local_vod_ui_probe.v',
-                       'cmd/niconico-desktop-v/local_vod_ui_probe_d_local_vod_ui_probe.c.v',
-                       'cmd/niconico-desktop-v/split_vod_ui.v',
-                       'docs/media/windows-local-presentation.md',
-                       'docs/media/windows-ui-v053-compat-comparison.md',
+                       'docs/media/windows-v053-d3d11-fix.md',
+                       'tests/standard_vod/d3d11_draw/main.v',
+                       'tests/standard_vod/windows_d3d11_verify.py',
                        'tests/standard_vod/windows_presentation.py',
-                       'tests/standard_vod/windows_presentation_compare.py')
+                       'tools/toolchain/prepare_v053_d3d11.py')
           $delta = @(git diff --name-only $env:SOURCE_SHA HEAD | Where-Object { $_ -cnotin $allowed })
           if ($delta.Count) { throw ('Unexpected differences from the fixed source: ' + ($delta -join ', ')) }
 
@@ -74,27 +72,37 @@ jobs:
           7z x $ffmpeg "-o$root" -y
           Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $root 'ffmpeg-9.1-essentials_build/bin')
 
-      - name: Build both GUI binaries with release-specific V directories
+      - name: Build the isolated negative control and GUI comparison binaries
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $root = $env:V_COMPARE_ROOT
-          $versions = @(
-            @{ Name = '0.5.2'; Commit = $env:V052_SHA; Digest = $env:V052_ZIP; Ui = $env:UI052_SHA; Patch = $false },
-            @{ Name = '0.5.3'; Commit = $env:V053_SHA; Digest = $env:V053_ZIP; Ui = $env:UI053_SHA; Patch = $true }
+          $variants = @(
+            @{ Id = '0.5.3-unpatched'; Name = '0.5.3'; Fix = $false; Cache = $true },
+            @{ Id = '0.5.2'; Name = '0.5.2'; Fix = $false; Cache = $true },
+            @{ Id = '0.5.3-cache'; Name = '0.5.3'; Fix = $true; Cache = $true },
+            @{ Id = '0.5.3-no-cache'; Name = '0.5.3'; Fix = $true; Cache = $false }
           )
-          foreach ($version in $versions) {
-            $name = $version.Name
+          foreach ($variant in $variants) {
+            $name = $variant.Name
+            $isV3 = $name -eq '0.5.3'
+            $commit = if ($isV3) { $env:V053_SHA } else { $env:V052_SHA }
+            $digest = if ($isV3) { $env:V053_ZIP } else { $env:V052_ZIP }
+            $uiRevision = if ($isV3) { $env:UI053_SHA } else { $env:UI052_SHA }
             $pin = git ls-remote --tags https://github.com/vlang/v.git "refs/tags/$name"
-            if ($pin -cne "$($version.Commit)`trefs/tags/$name") { throw "Unexpected V $name release tag" }
-            $dir = Join-Path $root $name
+            if ($pin -cne "${commit}`trefs/tags/$name") { throw "Unexpected V $name release tag" }
+            $dir = Join-Path $root $variant.Id
             New-Item -ItemType Directory -Path $dir | Out-Null
             $archive = Join-Path $dir 'v_windows.zip'
             Invoke-WebRequest -Uri "https://github.com/vlang/v/releases/download/$name/v_windows.zip" -OutFile $archive
-            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $version.Digest) {
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $digest) {
               throw "Unexpected V $name Windows ZIP SHA-256"
             }
             $distribution = Join-Path $dir 'distribution'
-            Expand-Archive -LiteralPath $archive -DestinationPath $distribution
+            if ($variant.Fix) {
+              python -B tools/toolchain/prepare_v053_d3d11.py $archive $distribution
+            } else {
+              Expand-Archive -LiteralPath $archive -DestinationPath $distribution
+            }
             $compiler = Join-Path $distribution 'v/v.exe'
             $env:VMODULES = Join-Path $dir 'vmodules'
             $env:VCACHE = Join-Path $dir 'vcache'
@@ -102,32 +110,38 @@ jobs:
             $env:V3CACHE = Join-Path $dir 'v3cache'
             Remove-Item Env:VFLAGS -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Path $env:VMODULES, $env:VCACHE, $env:VTMP, $env:V3CACHE | Out-Null
+            $actual = (& $compiler version | Out-String).Trim()
+            if (!$actual.StartsWith("V $name ") -or !$actual.Contains($commit.Substring(0, 7))) {
+              throw "Unexpected compiler $actual"
+            }
+            $flags = @('-prod', '-no-prod-options', '-showcc', '-arch', 'amd64', '-cc', 'gcc',
+                       '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm',
+                       '-d', 'sokol_d3d11')
+            if (!$variant.Cache) { $flags += '-nocache' }
+            if ($isV3) { $env:V3_CACHE_TRACE = '1' }
+            Write-Output "$($variant.Id) $actual; V3CACHE=$env:V3CACHE; VCACHE=$env:VCACHE; VTMP=$env:VTMP"
+            if ($isV3) {
+              $pattern = Join-Path $dir 'D3D11Pattern.exe'
+              & $compiler @flags -o $pattern tests/standard_vod/d3d11_draw
+            }
+            if ($variant.Id -eq '0.5.3-unpatched') { continue }
+
             $ui = Join-Path $env:VMODULES 'ui'
             git init --quiet $ui
             git -C $ui config core.autocrlf false
-            git -C $ui fetch --no-tags --depth=1 https://github.com/vlang/ui.git $version.Ui
+            git -C $ui fetch --no-tags --depth=1 https://github.com/vlang/ui.git $uiRevision
             git -C $ui checkout --quiet --detach FETCH_HEAD
-            if ((git -C $ui rev-parse HEAD) -cne $version.Ui) { throw "Unexpected UI revision for V $name" }
-            $audioAbi = @()
-            if ($version.Patch) {
+            if ((git -C $ui rev-parse HEAD) -cne $uiRevision) { throw "Unexpected UI revision for V $name" }
+            if ($isV3) {
               git -C $ui apply (Join-Path $env:GITHUB_WORKSPACE 'tools/toolchain/ui-v053-compat.patch')
             } else {
-              $audioAbi = @('-d', 'legacy_sokol_audio_abi')
+              $flags += @('-d', 'legacy_sokol_audio_abi')
             }
-            Write-Output "V $name UI $($version.Ui), compatibility patch: $($version.Patch)"
-            $actual = (& $compiler version | Out-String).Trim()
-            if (!$actual.StartsWith("V $name ") -or !$actual.Contains($version.Commit.Substring(0, 7))) {
-              throw "Unexpected compiler $actual"
-            }
-
+            Write-Output "$($variant.Id) UI $uiRevision, compatibility patch: $isV3"
             $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
             $exe = Join-Path $dir 'NiconicoDesktopV.exe'
-            $flags = @('-prod', '-no-prod-options', '-showcc', '-arch', 'amd64', '-cc', 'gcc',
-                       '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm',
-                       '-d', 'demo_audio', '-d', 'local_vod_ci', '-d', 'local_vod_ui_probe', '-d', 'sokol_d3d11') +
-                     $audioAbi + @(
-                       '-path', "$modules|@vlib|@vmodules", '-o', $exe, 'cmd/niconico-desktop-v')
-            Write-Output "$actual; VMODULES=$env:VMODULES; VCACHE=$env:VCACHE; VTMP=$env:VTMP; V3CACHE=$env:V3CACHE"
+            $flags += @('-d', 'demo_audio', '-d', 'local_vod_ci', '-d', 'local_vod_ui_probe',
+                        '-path', "$modules|@vlib|@vmodules", '-o', $exe, 'cmd/niconico-desktop-v')
             Write-Output "Building $compiler $flags"
             $log = Join-Path $dir 'build.log'
             $PSNativeCommandUseErrorActionPreference = $false
@@ -139,7 +153,7 @@ jobs:
               Select-String -LiteralPath $log -Pattern 'error:','compiler error','panic' -Context 1,4 |
                 Select-Object -First 12 | ForEach-Object { $_.ToString() }
               Get-Content -LiteralPath $log -Tail 20
-              continue
+              throw "Build failed for $($variant.Id)"
             }
             $ccOutput = Get-Content -LiteralPath $log | Where-Object { $_ -match '-O3|-flto|-fno-lto|gcc.*\.exe' }
             $ccOutput
@@ -159,14 +173,17 @@ jobs:
             } finally {
               $reader.Dispose()
             }
-            Write-Output "V $name built Windows x64"
+            $objects = @(Get-ChildItem -LiteralPath $env:V3CACHE -File -Recurse -Filter '*.o').Count
+            Write-Output "$($variant.Id) built Windows x64; requested cache=$($variant.Cache); V3CACHE object files=$objects"
+            if ($isV3) {
+              Get-Content -LiteralPath $log | Select-String 'cache.*(disabled|skip|hit|miss|module)' |
+                Select-Object -First 18
+            }
           }
-          # A compiler failure is reported after exercising the available control.
-          $global:LASTEXITCODE = 0
 
-      - name: Present the same synthetic clips with both compilers in alternating order
+      - name: Verify the visible pattern and present the same synthetic clips in both orders
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           if (![Environment]::UserInteractive) { throw 'No interactive Windows desktop for the comparison' }
-          python -B tests/standard_vod/windows_presentation_compare.py $env:V_COMPARE_ROOT
+          python -B tests/standard_vod/windows_d3d11_verify.py $env:V_COMPARE_ROOT
