@@ -37,6 +37,7 @@ mut:
 	range          int
 	offset         int
 	bins_left      int
+	bypass_credit  int
 	terminated     bool
 	padding_policy AvcCabacPaddingPolicy
 }
@@ -165,7 +166,13 @@ fn (mut a AvcCabac) regular(mut context AvcCabacContext) !int {
 fn (mut a AvcCabac) bypass() !int {
 	a.check_bin()!
 	offset := int((u32(a.offset) << 1) | a.bits.read(1)!)
-	a.bins_left--
+	// Debit only after reading the physical bit. Regular and termination
+	// decisions always debit the original budget.
+	if a.bypass_credit > 0 {
+		a.bypass_credit--
+	} else {
+		a.bins_left--
+	}
 	if offset >= a.range {
 		a.offset = offset - a.range
 		return 1

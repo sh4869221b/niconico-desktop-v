@@ -453,6 +453,34 @@ def write_dense_idr_control(video, expected_bytes, bins):
     video.with_name(video.stem + "_zero_words.nal").write_bytes(padded)
 
 
+def write_dense_p_control(dest):
+    video = dest / "corpus_automaton_bounded.mp4"
+    units, slices = annex_b_units(video)
+    assert len(slices) == 12
+    index = slices[1]
+    native = units[index]
+    # Independent arithmetic trace: 610,963 bins and a strict 10000000
+    # stop/alignment byte. Preserve every original byte and append words.
+    bins = 610963
+    assert len(native) == 34122 and native[0] == 0x41 and native[-1] == 0x80
+    minimum_bytes = (3 * (bins - 96 * 920) + 31) // 32
+    words = (minimum_bytes - len(native) + 2) // 3
+    assert words == 4959
+    padded = native + b"\x00\x00\x03" * words
+    units[index] = padded
+    stream = b"".join(b"\x00\x00\x00\x01" + unit for unit in units)
+
+    for suffix, size, opts in ((".yuv", 345600, ()),
+                               ("_coded.yuv", 353280, ("-apply_cropping", "0"))):
+        decoded = ffmpeg("-xerror", "-threads", "1", *opts, "-f", "h264", "-i", "pipe:0",
+                         "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-f",
+                         "rawvideo", "pipe:1", data=stream)
+        original = video.with_name(video.stem + suffix).read_bytes()
+        # The modified P is a reference. This also checks all downstream pictures.
+        assert len(decoded) == 12 * size and decoded == original
+    (dest / "dense_p_zero_words.nal").write_bytes(padded)
+
+
 def write_dense_idr_limit_cases(dest):
     for name, length, bins in (("default", 143227, 1830321), ("bounded", 247987, 4353878)):
         write_dense_idr_control(dest / f"corpus_automaton_{name}.mp4", length, bins)
@@ -501,6 +529,7 @@ def generate(dest):
     write_p_mmco1_pair(dest, test_pattern)
     write_x264_corpus(dest)
     write_dense_idr_limit_cases(dest)
+    write_dense_p_control(dest)
 
 
 if __name__ == "__main__":

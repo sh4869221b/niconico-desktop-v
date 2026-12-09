@@ -343,6 +343,117 @@ fn test_avc_au_dense_idr_bin_budget_and_strict_zero_words() ! {
 	}
 }
 
+fn test_avc_au_dense_p_bypass_is_distinct_from_normative_padding() ! {
+	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
+	if dir == '' {
+		return
+	}
+	name := 'corpus_automaton_bounded'
+	track, samples := avc_au_test_load(dir, name, 12)!
+	visible := os.read_bytes(os.join_path(dir, name + '.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, name + '_coded.yuv'))!
+	size, full_size := 345600, 353280
+	idr := os.read_bytes(os.join_path(dir, name + '_zero_words.nal'))!
+	anchor := Sample{
+		...samples[0]
+		data: avc_au_test_pack([idr], 4)
+	}
+	p := samples[1]
+	native := avc_sample_nal(p, 4)!
+	padded := os.read_bytes(os.join_path(dir, 'dense_p_zero_words.nal'))!
+	assert native.len == 34122 && padded.len == 48999 && padded[..native.len] == native
+	assert avc_cabac_single_slice_budget(native.len, 920)! == 452288
+	assert avc_cabac_single_slice_budget(padded.len - 3, 920)! == 610944
+	assert avc_cabac_single_slice_budget(padded.len, 920)! == 610976
+	display := samples.filter(it.pts < p.pts).len
+	show := visible[display * size..(display + 1) * size]
+	full := coded[display * full_size..(display + 1) * full_size]
+
+	// A strictly padded IDR isolates the P budget and tail from the IDR policy.
+	mut p_on_idr := new_avc_decoder_with_options(track, AvcDecoderOptions{
+		allow_dense_cabac_p_bypass:           true
+		allow_x264_cabac_final_alignment_bit: true
+	})!
+	avc_au_test_decode_reject(mut p_on_idr, samples[0], 'AVC CABAC bin budget exhausted')
+	mut strict := new_avc_decoder(track)!
+	avc_au_test_picture(mut strict, anchor, visible[..size], coded[..full_size])!
+	mut only_p := AvcDecoder{
+		...strict
+		options: AvcDecoderOptions{
+			allow_dense_cabac_p_bypass: true
+		}
+	}
+	mut existing := AvcDecoder{
+		...strict
+		options: AvcDecoderOptions{
+			allow_dense_cabac_idr:                true
+			allow_x264_cabac_final_alignment_bit: true
+		}
+	}
+	avc_au_test_decode_reject(mut existing, p, 'AVC CABAC bin budget exhausted')
+	avc_au_test_decode_reject(mut strict, p, 'AVC CABAC bin budget exhausted')
+	avc_au_test_decode_reject(mut strict, Sample{
+		...p
+		data: avc_au_test_pack([
+			padded[..padded.len - 3],
+		], 4)
+	}, 'AVC CABAC bin budget exhausted')
+	corrected := Sample{
+		...p
+		data: avc_au_test_pack([padded], 4)
+	}
+	avc_au_test_picture(mut strict, corrected, show, full)!
+
+	mut bad_stop := native[..native.len - 1].clone()
+	bad_stop << padded[native.len..]
+	mut bad_align := padded.clone()
+	bad_align[native.len - 1] = 0x81
+	mut bad_word := padded.clone()
+	bad_word << u8(1)
+	for bad in [
+		AvcDensePInvalid{bad_stop, 'invalid AVC CABAC terminating bit'},
+		AvcDensePInvalid{bad_align, 'nonzero codec alignment padding'},
+		AvcDensePInvalid{bad_word, 'invalid AVC CABAC trailing zero words'},
+	] {
+		avc_au_test_decode_reject(mut only_p, Sample{
+			...p
+			data: avc_au_test_pack([
+				bad.nal,
+			], 4)
+		}, bad.message)
+	}
+	// The x264 low-bit exception still requires that no zero words follow.
+	mut with_alignment := AvcDecoder{
+		...only_p
+		options: AvcDecoderOptions{
+			allow_dense_cabac_p_bypass:           true
+			allow_x264_cabac_final_alignment_bit: true
+		}
+	}
+	avc_au_test_decode_reject(mut with_alignment, Sample{
+		...p
+		data: avc_au_test_pack([
+			bad_align,
+		], 4)
+	}, 'nonzero codec alignment padding')
+	avc_au_test_picture(mut only_p, p, show, full)!
+	assert only_p.reference == strict.reference
+	avc_au_test_decode_reject(mut only_p, samples[2], 'nonzero codec alignment padding')
+
+	// All native reference and dependent pictures remain byte-for-byte intact.
+	count, issue := avc_au_test_corpus_prefix(dir, name, 12, AvcDecoderOptions{
+		allow_dense_cabac_idr:                true
+		allow_dense_cabac_p_bypass:           true
+		allow_x264_cabac_final_alignment_bit: true
+	})!
+	assert count == 12 && issue == ''
+}
+
+struct AvcDensePInvalid {
+	nal     []u8
+	message string
+}
+
 fn test_avc_au_final_alignment_rejects_corruption_without_committing_reference_b() ! {
 	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
 	if dir == '' {

@@ -32,6 +32,9 @@ pub:
 	// Grant a bounded extra bin allowance to compressed multi-MB IDRs.
 	// The ordinary budget and all alignment policies remain the default.
 	allow_dense_cabac_idr bool
+	// Give multi-MB High CABAC P a separate credit only for bypass bins
+	// that consume a physical RBSP bit. Does not imply bitstream conformance.
+	allow_dense_cabac_p_bypass bool
 }
 
 fn (options AvcDecoderOptions) cabac_padding_policy(is_b bool) AvcCabacPaddingPolicy {

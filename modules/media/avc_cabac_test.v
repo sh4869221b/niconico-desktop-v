@@ -374,6 +374,42 @@ fn test_cabac_bin_budget_and_probability_bounds() ! {
 	}
 }
 
+fn test_cabac_extra_work_is_charged_to_successful_bypass_bits_only() ! {
+	mut a := avc_cabac_start(Bits{ data: [u8(0), 0] }, 2)!
+	a.bypass_credit = 1
+	assert a.bypass()! == 0
+	assert a.bits.pos == 10 && a.bypass_credit == 0 && a.bins_left == 2
+	assert a.bypass()! == 0
+	assert a.bits.pos == 11 && a.bypass_credit == 0 && a.bins_left == 1
+
+	mut limited := avc_cabac_start(Bits{ data: [u8(0), 0] }, 1)!
+	limited.bypass_credit = 5
+	mut context := AvcCabacContext{
+		state_idx: 62
+	}
+	assert limited.regular(mut context)! == 0
+	if _ := limited.regular(mut context) {
+		assert false, 'regular decision spent bypass credit'
+	} else {
+		assert err.msg() == 'AVC CABAC bin budget exhausted'
+	}
+	if _ := limited.terminate() {
+		assert false, 'termination spent bypass credit'
+	} else {
+		assert err.msg() == 'AVC CABAC bin budget exhausted'
+	}
+	assert limited.bypass_credit == 5 && limited.bits.pos == 9
+
+	a.bits.pos = 16
+	a.bypass_credit = 1
+	if _ := a.bypass() {
+		assert false, 'bypass credit was available beyond the physical input'
+	} else {
+		assert err.msg() == 'truncated or invalid codec bit field'
+	}
+	assert a.bypass_credit == 1 && a.bins_left == 1 && a.bits.pos == 16
+}
+
 fn test_cabac_vcl_reader_keeps_baseline_limits_and_unescapes_padding() ! {
 	// A non-reference VCL NAL ends in one zero word and an emulation byte.
 	nal := [u8(0x01), 0xfe, 0x80, 0, 0, 3]

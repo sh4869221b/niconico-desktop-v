@@ -153,7 +153,13 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		}
 	}
 	blocks := sps.mb_width * sps.mb_height
-	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
+	budget := avc_cabac_single_slice_budget(nal.len, blocks)!
+	mut a := avc_cabac_start(header, budget)!
+	if options.allow_dense_cabac_p_bypass && blocks > 1 {
+		// Charge additional work only for bypass bins, and preserve the
+		// engine's absolute limit even when every credit is spent.
+		a.bypass_credit = avc_clip(avc_clip(8 * nal.len, 2048 * blocks), avc_cabac_max_bins - budget)
+	}
 	a.padding_policy = options.cabac_padding_policy(false)
 	mut models := avc_cabac_p_models(slice.qp)
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
