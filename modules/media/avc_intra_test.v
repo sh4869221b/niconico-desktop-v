@@ -295,12 +295,12 @@ fn test_intra4_all_prediction_modes() ! {
 		assert actual == pixels, 'Intra_4x4 prediction mode ${mode}'
 	}
 	top_only := avc_predict4(AvcIntra4Edges{ ...edges, has_left: false }, avc_intra4_dc)!
-	for pixel in top_only {
-		assert pixel == 70
+	for i in 0 .. top_only.len {
+		assert top_only[i] == 70
 	}
 	left_only := avc_predict4(AvcIntra4Edges{ ...edges, has_top: false }, avc_intra4_dc)!
-	for pixel in left_only {
-		assert pixel == 45
+	for i in 0 .. left_only.len {
+		assert left_only[i] == 45
 	}
 }
 

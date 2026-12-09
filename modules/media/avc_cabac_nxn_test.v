@@ -349,7 +349,8 @@ fn cabac_nxn_idr_syntax(decoder AvcDecoder, sample Sample) !(int, int, int) {
 			i4_count++
 			for y in 0 .. 4 {
 				for bx in 0 .. 4 {
-					mode_mask |= 1 << modes[(row * 4 + y) * width * 4 + x * 4 + bx]
+					mode := int(modes[(row * 4 + y) * width * 4 + x * 4 + bx])
+					mode_mask |= 1 << mode
 				}
 			}
 			colored_i4 = colored_i4
