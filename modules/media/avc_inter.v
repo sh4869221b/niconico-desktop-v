@@ -76,7 +76,7 @@ struct AvcDecodedPicture {
 	frame     VideoFrame
 	poc       AvcPoc0
 	col_zero  []u8
-	marking   AvcReferenceMarking
+	marking   AvcReferenceMarking = AvcReferenceMarking{}
 	earlier_b bool
 }
 

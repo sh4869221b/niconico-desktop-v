@@ -330,8 +330,10 @@ fn test_aac_rejects_spectral_data_and_extra_elements() ! {
 	}
 }
 
-fn reference_command(command string) ! {
-	result := os.execute(command)
+fn reference_command(arguments []string) ! {
+	mut args := ['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error']
+	args << arguments
+	result := os.exec(args)
 	if result.exit_code != 0 {
 		return error('reference FFmpeg failed: ${result.output}')
 	}
@@ -356,10 +358,13 @@ fn test_reference_hls_remux() ! {
 		mut adts := [u8(0xff), 0xf1, 0x4c, 0x40, 0x01, 0x7f, 0xfc]
 		adts << fixture_aac_sample()
 		os.write_file_array(aac, adts)!
-		ffmpeg := 'ffmpeg -nostdin -hide_banner -loglevel error'
-		reference_command('${ffmpeg} -f h264 -i ${os.quoted_path(h264)} -frames:v 1 -pix_fmt yuv420p -f rawvideo ${os.quoted_path(yuv_path)}')!
-		reference_command('${ffmpeg} -f aac -i ${os.quoted_path(aac)} -frames:a 1 -f s16le ${os.quoted_path(pcm_path)}')!
-		reference_command('${ffmpeg} -framerate 1 -i ${os.quoted_path(h264)} -i ${os.quoted_path(aac)} -c copy -bsf:v "filter_units=remove_types=7|8" -bsf:a aac_adtstoasc -f hls -hls_segment_type fmp4 -hls_segment_options use_editlist=0 -hls_list_size 0 ${os.quoted_path(playlist_path)}')!
+		reference_command(['-f', 'h264', '-i', h264, '-frames:v', '1', '-pix_fmt', 'yuv420p', '-f',
+			'rawvideo', yuv_path])!
+		reference_command(['-f', 'aac', '-i', aac, '-frames:a', '1', '-f', 's16le', pcm_path])!
+		reference_command(['-framerate', '1', '-i', h264, '-i', aac, '-c', 'copy', '-bsf:v',
+			'filter_units=remove_types=7|8', '-bsf:a', 'aac_adtstoasc', '-f', 'hls',
+			'-hls_segment_type', 'fmp4', '-hls_segment_options', 'use_editlist=0', '-hls_list_size',
+			'0', playlist_path])!
 		playlist := parse_playlist(os.read_file(playlist_path)!)!
 		assert playlist.segments.len == 1
 		segment := playlist.segments[0]
