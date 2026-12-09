@@ -61,8 +61,15 @@ def accept(app, fixture, output):
 
 
 def invalid_mode(app, arguments):
-    result = subprocess.run([app, *arguments], capture_output=True, text=True, timeout=5)
-    assert result.returncode == 1 and '--local-split-vod' in result.stderr, (result.returncode, result.stderr)
+    result = subprocess.run([app, *arguments], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=5)
+    diagnostic = (result.stderr + result.stdout).strip()
+    # The Windows GUI executable can exit before a console stream is visible.
+    # Record the actual exit independently, and check any captured diagnostic.
+    assert result.returncode == 1, (result.returncode, diagnostic)
+    if os.name != 'nt' or diagnostic:
+        assert '--local-split-vod' in diagnostic, diagnostic
+    return {'exit_code': result.returncode, 'diagnostic_observed': bool(diagnostic)}
 
 
 def screen_smoke(app, font, fixture, folder):
