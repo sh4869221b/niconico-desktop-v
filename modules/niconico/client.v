@@ -44,6 +44,7 @@ pub fn new_proxy_client(proxy_url string, ca_file string) !Client {
 
 @[heap]
 struct ResponseHeader {
+	limit int = response_limit
 mut:
 	prefix   string
 	complete bool
@@ -52,8 +53,12 @@ mut:
 // V 0.5.2 decodes Content-Encoding internally. Request identity and check the
 // raw HTTP/1.1 header before net.http can decompress an unexpected response.
 fn fetch_metadata(config http.FetchConfig) !http.Response {
+	return fetch_bounded(config, response_limit)
+}
+
+fn fetch_bounded(config http.FetchConfig, limit int) !http.Response {
 	mut request := config
-	guard := &ResponseHeader{}
+	guard := &ResponseHeader{limit: limit}
 	request.user_ptr = guard
 	request.on_progress = check_response_header
 	request.enable_http2 = false
@@ -73,7 +78,7 @@ fn check_response_header(req &http.Request, chunk []u8, received u64) ! {
 }
 
 fn (mut guard ResponseHeader) inspect(chunk []u8, received u64) ! {
-	if received > response_limit + header_limit {
+	if received > u64(guard.limit + header_limit) {
 		return ServiceError{
 			kind: .invalid_response
 		}

@@ -20,3 +20,16 @@ fn test_only_account_expiry_on_a_protected_entry_offers_signin() {
 	}
 	assert account_action(.other, .session_expired, .signed_in) == .none
 }
+
+fn test_account_switch_and_cancel_ignore_delayed_responses() {
+	mut state := AccountState{}
+	old := state.invalidate()
+	assert state.apply(old, .signed_in)
+	pending := state.invalidate()
+	assert state.status == .unavailable
+	assert !state.apply(old, .signed_in)
+	returned := state.invalidate()
+	assert !state.apply(pending, .signed_in)
+	assert state.apply(returned, .signed_out)
+	assert state.status == .signed_out
+}

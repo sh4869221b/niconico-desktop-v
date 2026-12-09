@@ -65,3 +65,25 @@ pub fn account_action(event AccountEvent, failure AccountFailure, prior SessionS
 	}
 	return .none
 }
+
+// A change to the account generation invalidates evidence from all requests
+// started before the account window opened, including a cancelled window.
+pub struct AccountState {
+pub mut:
+	generation u64
+	status SessionStatus
+}
+
+pub fn (mut state AccountState) invalidate() u64 {
+	state.generation++
+	state.status = .unavailable
+	return state.generation
+}
+
+pub fn (mut state AccountState) apply(ticket u64, status SessionStatus) bool {
+	if ticket != state.generation {
+		return false
+	}
+	state.status = status
+	return true
+}
