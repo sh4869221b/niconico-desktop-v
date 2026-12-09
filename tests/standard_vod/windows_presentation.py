@@ -1,7 +1,7 @@
 """Drive the official Windows local VOD window on a disposable CI desktop."""
 
 from argparse import ArgumentParser
-from collections import defaultdict
+from collections import Counter, defaultdict
 import ctypes as c
 from ctypes import wintypes as w
 import json
@@ -28,6 +28,7 @@ class Desktop:
             (self.user, 'SetForegroundWindow', w.BOOL, [w.HWND]),
             (self.user, 'GetForegroundWindow', w.HWND, []),
             (self.user, 'ClientToScreen', w.BOOL, [w.HWND, c.POINTER(w.POINT)]),
+            (self.user, 'GetClientRect', w.BOOL, [w.HWND, c.POINTER(w.RECT)]),
             (self.user, 'GetDC', w.HDC, [w.HWND]),
             (self.user, 'ReleaseDC', c.c_int, [w.HWND, w.HDC]),
             (self.user, 'PostMessageW', w.BOOL, [w.HWND, w.UINT, w.WPARAM, w.LPARAM]),
@@ -81,23 +82,52 @@ class Screen:
         self.mem = desktop.gdi.CreateCompatibleDC(self.dc) if self.dc else None
         self.bitmap = desktop.gdi.CreateCompatibleBitmap(self.dc, 78, 8) if self.mem else None
         self.original = desktop.gdi.SelectObject(self.mem, self.bitmap) if self.bitmap else None
+        self.counts = Counter()
+        self.first_bad_strip = None
 
     def sample(self, hwnd):
         user, gdi = self.desktop.user, self.desktop.gdi
-        if not self.original or user.GetForegroundWindow() != hwnd:
+        if not self.original:
+            self.counts['capture_unavailable'] += 1
+            return None
+        if user.GetForegroundWindow() != hwnd:
+            self.counts['not_foreground'] += 1
             return None
         at = w.POINT(12, 4)
         if not user.ClientToScreen(hwnd, c.byref(at)):
+            self.counts['position_unavailable'] += 1
             return None
         if not gdi.BitBlt(self.mem, 0, 0, 78, 8, self.dc, at.x, at.y, 0x00CC0020):
+            self.counts['capture_unavailable'] += 1
             return None
         pixel = lambda i: gdi.GetPixel(self.mem, 3 + 6 * i, 4)
         if pixel(0) != 0xFF00FF or pixel(12) != 0xFF00FF:
+            self.counts['anchors_absent'] += 1
+            if self.first_bad_strip is None:
+                self.first_bad_strip = [f'{pixel(i):06x}' for i in range(13)]
             return None
         bits = [pixel(i) for i in range(1, 12)]
         if any(value not in (0, 0xFFFFFF) for value in bits):
+            self.counts['invalid_bits'] += 1
             return None
+        self.counts['valid_marker'] += 1
         return sum(1 << bit for bit, value in enumerate(bits) if value)
+
+    def client_palette(self, hwnd):
+        # Read a few fixed pixels within the synthetic foreground player's client
+        # area. Report counts, with no captured image or desktop artifact.
+        user, gdi = self.desktop.user, self.desktop.gdi
+        rect = w.RECT()
+        at = w.POINT(0, 0)
+        if (not self.dc or user.GetForegroundWindow() != hwnd
+                or not user.GetClientRect(hwnd, c.byref(rect))
+                or not user.ClientToScreen(hwnd, c.byref(at))):
+            return None
+        width, height = rect.right, rect.bottom
+        colors = Counter(gdi.GetPixel(self.dc, at.x + width * x // 16, at.y + height * y // 16)
+                         for y in range(4, 16) for x in range(2, 15))
+        return {'client_dimensions': [width, height], 'distinct_colors': len(colors),
+                'colors': [(f'{color:06x}', count) for color, count in colors.most_common(4)]}
 
     def close(self):
         gdi = self.desktop.gdi
@@ -213,6 +243,7 @@ def play(desktop, app, font, master, folder, fps, software):
         audio_ready_at = None
         observed = {}
         pause = resume = None
+        paused_palette = None
         deadline = time.monotonic() + 65
         input_deadline = time.monotonic() + 6
         while process.poll() is None and time.monotonic() < deadline:
@@ -237,6 +268,7 @@ def play(desktop, app, font, master, folder, fps, software):
                 ack = wait(process, trace, lambda: trace.last('control'), 3)
                 assert ack and ack[0] == '0', ack
                 pause = list(map(int, ack))
+                paused_palette = screen.client_palette(hwnd)
             elif pause and not resume and time.perf_counter_ns() - pause[2] >= 900_000_000:
                 desktop.click(hwnd, pause_x, pause_y)
                 ack = wait(process, trace, lambda: trace.last('control') if trace.last('control')[0] == '1'
@@ -246,7 +278,9 @@ def play(desktop, app, font, master, folder, fps, software):
             stage = trace.last('stage')
             if stage and stage[-1] == '再生完了':
                 assert pause and resume
-                return dict(result, **summarize(trace, observed, fps, pause, resume))
+                return dict(result, **summarize(trace, observed, fps, pause, resume),
+                            desktop_marker_samples=screen.counts, marker_ids_sampled=len(observed),
+                            first_bad_strip=screen.first_bad_strip, paused_client_palette=paused_palette)
             if stage and stage[-1].startswith('取得・復号エラー'):
                 raise AssertionError(stage)
             time.sleep(.005)
