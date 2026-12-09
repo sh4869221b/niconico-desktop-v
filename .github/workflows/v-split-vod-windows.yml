@@ -2,7 +2,7 @@ name: V 0.5.3 Windows D3D11 and local playback
 
 on:
   push:
-    branches: [dev/v0.5.3]
+    branches: [dev/v0.5.3, feat/v053-p-reference-windows-validation-20261209]
   pull_request:
     branches: [dev/v0.5.3]
 
@@ -30,6 +30,12 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          if ($env:GITHUB_REF_NAME -eq 'feat/v053-p-reference-windows-validation-20261209') {
+            $candidate = 'f43795d1ac5be5f86e5ee396b4f9dd2423404537'
+            git fetch --no-tags --depth=1 origin $candidate
+            git diff --exit-code $candidate -- cmd modules tools/toolchain
+            Write-Output "Candidate $candidate; tested checkout $env:GITHUB_SHA; application tree $(git rev-parse HEAD:cmd/niconico-desktop-v); module tree $(git rev-parse HEAD:modules)"
+          }
           $mingw = 'C:\mingw64\bin'
           $gcc = Join-Path $mingw 'gcc.exe'
           if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
@@ -87,4 +93,6 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if (![Environment]::UserInteractive) { throw 'No interactive Windows desktop for the screen check' }
-          python -B tests/standard_vod/windows_d3d11_verify.py --single $env:NICO_LOCAL_SCREEN_ROOT
+          $diagnostics = @()
+          if ($env:GITHUB_REF_NAME -eq 'feat/v053-p-reference-windows-validation-20261209') { $diagnostics = @('--diagnose-first-pattern') }
+          python -B tests/standard_vod/windows_d3d11_verify.py --single $env:NICO_LOCAL_SCREEN_ROOT @diagnostics

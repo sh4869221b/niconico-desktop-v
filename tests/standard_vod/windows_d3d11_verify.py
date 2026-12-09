@@ -28,6 +28,7 @@ def observe_pattern(desktop, binary, root, *, negative):
     process = subprocess.Popen([binary], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     window = None
     samples = Counter()
+    first_sample = None
     screen = Screen(desktop, 344, 192)
     try:
         window = wait(process, Trace(root / 'unused'), lambda: desktop.window(process), 12)
@@ -46,6 +47,8 @@ def observe_pattern(desktop, binary, root, *, negative):
                 if desktop.gdi.BitBlt(screen.mem, 0, 0, 344, 192, screen.dc, pos.x, pos.y, 0x00CC0020):
                     values = tuple(desktop.gdi.GetPixel(screen.mem, x, y) for x, y, _ in PATTERN)
                     if 0xFFFFFFFF not in values:
+                        if first_sample is None:
+                            first_sample = values
                         samples[values] += 1
                         if not negative and samples[expected] >= 3:
                             break
@@ -53,6 +56,8 @@ def observe_pattern(desktop, binary, root, *, negative):
         result = {
             'pattern_valid_samples': samples[expected],
             'pattern_screen_samples': sum(samples.values()),
+            'pattern_first_rgb': [rgb_string(color) for color in first_sample] if first_sample else [],
+            'pattern_white_samples': samples[(0xFFFFFF,) * len(PATTERN)],
             'pattern_expected_rgb': [rgb_string(color) for color in expected],
             'pattern_typical_rgb': [rgb_string(color) for color in samples.most_common(1)[0][0]]
             if samples else [],
@@ -78,6 +83,8 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--single', action='store_true', help='check only the patched V 0.5.3 build once per rate')
+    parser.add_argument('--diagnose-first-pattern', action='store_true',
+                        help='report one diagnostic retry without clearing a first-attempt failure')
     args = parser.parse_args()
     root = args.root.resolve()
     font = root / 'NotoSansCJKjp-Regular.otf'
@@ -87,13 +94,25 @@ def main():
     patterns = variants if args.single else (NEGATIVE, *VARIANTS[1:])
     failed = False
     for variant in patterns:
-        result = observe_pattern(desktop, root / variant / 'D3D11Pattern.exe', root,
-                                 negative=variant == NEGATIVE)
-        passed = (result['pattern_valid_samples'] == 0 if variant == NEGATIVE
-                  else result['pattern_valid_samples'] >= 3)
-        passed &= result['pattern_screen_samples'] >= 3 and result['pattern_exit'] == 0
-        report(dict(variant=variant, pattern_passed=passed, **result))
+        binary = root / variant / 'D3D11Pattern.exe'
+        negative = variant == NEGATIVE
+        def attempt(number):
+            try:
+                result = observe_pattern(desktop, binary, root, negative=negative)
+                passed = (result['pattern_valid_samples'] == 0 if negative
+                          else result['pattern_valid_samples'] >= 3)
+                passed &= result['pattern_screen_samples'] >= 3 and result['pattern_exit'] == 0
+            except (AssertionError, OSError, subprocess.TimeoutExpired) as err:
+                if not args.diagnose_first_pattern:
+                    raise
+                result, passed = {'pattern_error': str(err)}, False
+            report(dict(variant=variant, pattern_attempt=number, pattern_passed=passed, **result))
+            return passed
+
+        passed = attempt(1)
         failed |= not passed
+        if not passed and args.diagnose_first_pattern:
+            attempt(2)
 
     for variant in variants:
         binary = root / variant / 'NiconicoDesktopV.exe'
