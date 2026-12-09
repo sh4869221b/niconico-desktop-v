@@ -116,8 +116,11 @@ def fragment(index, video, audio, *, picture_duration=2):
     start = index * AUDIO_UNITS
     first = max(0, start - 1)
     # After segment zero, prime the fresh decoder with the exact preceding AU.
-    samples = audio[first:start + AUDIO_UNITS]
+    return write_fragment(index, video, audio[first:start + AUDIO_UNITS], first,
+                          picture_duration=picture_duration)
 
+
+def write_fragment(index, video, samples, first_audio_unit, *, picture_duration):
     def traf(track, base, duration, entries, offset, run_flags):
         tfhd = fullbox(b'tfhd', 0x020008, struct.pack('>II', track, duration))
         tfdt = fullbox(b'tfdt', 0x01000000, struct.pack('>Q', base))
@@ -140,7 +143,8 @@ def fragment(index, video, audio, *, picture_duration=2):
         return box(b'moof', mfhd +
                    traf(1, index * len(video) * picture_duration, picture_duration,
                         video_entries, offset, 0x01000e01) +
-                   traf(2, first * 1024, 1024, audio_entries, offset + len(video_payload), 0x0201))
+                   traf(2, first_audio_unit * 1024, 1024,
+                        audio_entries, offset + len(video_payload), 0x0201))
 
     media_offset = len(moof(0)) + 8
     data = moof(media_offset) + box(b'mdat', video_payload + audio_payload)
@@ -188,8 +192,9 @@ class Request:
 class FixtureServer:
     """Serve exact fixture routes on 127.0.0.1. Gate/delay/fault keys are 0-based segment numbers."""
 
-    def __init__(self, directory, *, gated=(), delays=None, truncate_first=()):
+    def __init__(self, directory, *, segment_count=SEGMENTS, gated=(), delays=None, truncate_first=()):
         self.directory = Path(directory)
+        self.segment_count = segment_count
         self._gates = {i: threading.Event() for i in gated}
         self._delays = dict(delays or {})
         self._faults = set(truncate_first)
@@ -221,7 +226,8 @@ class FixtureServer:
             def do_GET(self):
                 match = re.fullmatch(r'/seg(0|[1-9][0-9]?)\.m4s', self.path)
                 segment = int(match[1]) if match else None
-                if self.path not in ('/clip.m3u8', '/init.mp4') and (segment is None or segment >= SEGMENTS):
+                if self.path not in ('/clip.m3u8', '/init.mp4') and (
+                        segment is None or segment >= fixture.segment_count):
                     self.send_error(404)
                     return
                 data = (fixture.directory / self.path[1:]).read_bytes()

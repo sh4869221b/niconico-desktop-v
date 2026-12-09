@@ -10,14 +10,14 @@ fn test_stream_index_and_http_bounds() {
 	for i in 0 .. stream_max_segments {
 		segments += '#EXTINF:1.600,\nseg${i}.m4s\n'
 	}
-	assert stream_segment_count(prefix + segments + '#EXT-X-ENDLIST\n')! == stream_max_segments
+	assert stream_segment_count(prefix + segments + '#EXT-X-ENDLIST\n', StreamLayout{})! == stream_max_segments
 	for invalid in [prefix + segments,
 		prefix + segments + '#EXTINF:1.600,\nseg40.m4s\n#EXT-X-ENDLIST\n',
 		prefix +
 			'#EXTINF:1.600,\nseg1.m4s\n#EXT-X-ENDLIST\n',
 		prefix +
 			'#EXTINF:1.600,\nhttps://example.invalid/seg0.m4s\n#EXT-X-ENDLIST\n'] {
-		if _ := stream_segment_count(invalid) {
+		if _ := stream_segment_count(invalid, StreamLayout{}) {
 			assert false, 'invalid index admitted'
 		}
 	}
@@ -46,7 +46,7 @@ fn test_stream_decode_with_generated_fixture() {
 		return
 	}
 	manifest := os.read_file(os.join_path(folder, 'clip.m3u8'))!
-	count := stream_segment_count(manifest)!
+	count := stream_segment_count(manifest, StreamLayout{})!
 	assert count == 20
 	init := stream_init(os.read_bytes(os.join_path(folder, 'init.mp4'))!)!
 	mut continuous := media.new_aac_decoder(init.tracks[1])!
@@ -148,4 +148,55 @@ fn test_stream_presentation_overwrites_reused_rgba() {
 			assert rgba[offset..offset + 4] == [gray, gray, gray, 255]
 		}
 	}
+}
+
+fn test_fractional_cadence_boundaries_and_audio_preroll() {
+	for rate in [u32(25), 30] {
+		layout := stream_layout(rate)!
+		index := StreamIndex{
+			count:  int(rate) * 6 / 5
+			layout: layout
+		}
+		assert index.duration() == 4_800_000_000
+		for n in 0 .. index.count {
+			boundary := layout.boundary(n)
+			assert stream_frame_at(boundary) == n * layout.fragment_frames()
+			assert index.segment_at(boundary) == n
+			if n > 0 {
+				assert index.segment_at(boundary - 1) == n - 1
+			}
+			window := stream_audio_window(layout, n)
+			assert window.start == n * layout.fragment_frames()
+			assert window.end - window.start == layout.fragment_frames()
+			assert window.last_au * stream_aac_frames >= window.end
+			assert (window.last_au - 1) * stream_aac_frames < window.end
+			assert window.last_au - window.first_au <= 9
+			if n > 0 {
+				assert window.first_au == window.start / stream_aac_frames - 1
+			}
+		}
+		assert index.segment_at(index.duration()) == index.count - 1
+	}
+}
+
+fn test_short_cadence_playlist_declared_duration() {
+	prefix := '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MAP:URI="init.mp4"\n'
+	suffix := ',\nseg0.m4s\n#EXT-X-ENDLIST\n'
+	ntsc := stream_layout(30)!
+	pal := stream_layout(25)!
+	assert stream_segment_count(prefix + '#EXTINF:0.133333' + suffix, ntsc)! == 1
+	assert stream_segment_count(prefix + '#EXTINF:0.160' + suffix, pal)! == 1
+	if _ := stream_segment_count(prefix + '#EXTINF:0.133334' + suffix, ntsc) {
+		assert false, 'wrong fragment duration was admitted'
+	}
+}
+
+fn test_stream_picture_at_keeps_the_end_exclusive() {
+	pictures := [StreamPicture{ pts_ns: 0, end_ns: 33_333_333 },
+		StreamPicture{ pts_ns: 33_333_333, end_ns: 66_666_666 }]
+	assert stream_picture_at(pictures, -1) == -1
+	assert stream_picture_at(pictures, 33_333_332) == 0
+	assert stream_picture_at(pictures, 33_333_333) == 1
+	assert stream_picture_at(pictures, 66_666_665) == 1
+	assert stream_picture_at(pictures, 66_666_666) == -1
 }

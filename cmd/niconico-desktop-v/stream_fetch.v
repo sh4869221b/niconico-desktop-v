@@ -112,11 +112,13 @@ struct StreamResult {
 
 fn load_stream_index(port int, epoch &StreamEpoch, generation u64) !StreamIndex {
 	manifest := stream_get(port, 'clip.m3u8', stream_playlist_cap, epoch, generation)!
-	count := stream_segment_count(manifest.bytestr())!
 	bytes := stream_get(port, 'init.mp4', stream_init_cap, epoch, generation)!
+	init := stream_init(bytes)!
+	layout := stream_layout(init.tracks[0].timescale)!
 	return StreamIndex{
-		count: count
-		init:  stream_init(bytes)!
+		count:  stream_segment_count(manifest.bytestr(), layout)!
+		init:   init
+		layout: layout
 	}
 }
 

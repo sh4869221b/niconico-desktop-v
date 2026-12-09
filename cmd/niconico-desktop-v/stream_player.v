@@ -82,7 +82,7 @@ fn (player &StreamPlayer) position(now i64) i64 {
 		return presentation_ns(player.start_frame + player.queue.read_frames(), stream_rate)
 	}
 	position := player.clock.at(now)
-	horizon := (player.tail_number() + 1) * stream_segment_ns
+	horizon := player.index.layout.boundary(player.tail_number() + 1)
 	if player.current != none && position > horizon {
 		return horizon
 	}
@@ -104,7 +104,7 @@ fn (mut player StreamPlayer) gain(volume int, muted bool) {
 	}
 }
 
-fn (mut player StreamPlayer) poll(now i64, volume int, muted bool) {
+fn (mut player StreamPlayer) poll(now i64, volume int, muted bool) i64 {
 	select {
 		result := <-player.ready {
 			player.in_flight = false
@@ -132,15 +132,15 @@ fn (mut player StreamPlayer) poll(now i64, volume int, muted bool) {
 		else {}
 	}
 	if !player.device && player.current != none {
-		horizon := (player.tail_number() + 1) * stream_segment_ns
+		horizon := player.index.layout.boundary(player.tail_number() + 1)
 		if player.clock.at(now) >= horizon {
 			player.clock.move_to(horizon, false, now)
 		}
 	}
-	position := player.position(now)
+	position := player.position(i64(time.sys_mono_now()))
 	for {
 		next := player.next or { break }
-		if position < next.number * stream_segment_ns {
+		if position < player.index.layout.boundary(next.number) {
 			break
 		}
 		player.current = next
@@ -149,7 +149,7 @@ fn (mut player StreamPlayer) poll(now i64, volume int, muted bool) {
 	}
 	// Reserve one presentation slot for the in-flight job or its result.
 	if player.in_flight || player.failure != '' || player.following != none {
-		return
+		return position
 	}
 	number := if player.index.count == 0 {
 		-1
@@ -159,11 +159,12 @@ fn (mut player StreamPlayer) poll(now i64, volume int, muted bool) {
 		player.tail_number() + 1
 	}
 	if number >= player.index.count {
-		return
+		return position
 	}
 	player.in_flight = true
 	spawn stream_worker(player.port, number, player.index, player.epoch, player.generation,
 		player.ready)
+	return position
 }
 
 fn (mut player StreamPlayer) accept(segment StreamSegment, now i64, volume int, muted bool) {
@@ -171,8 +172,8 @@ fn (mut player StreamPlayer) accept(segment StreamSegment, now i64, volume int, 
 	if player.current == none {
 		mut queue := new_stream_audio_queue()
 		// Represent the seek position in the same integral frame domain as audio.
-		frame := player.start_ns * stream_rate / ns_per_second
-		offset := int(frame - segment.number * stream_segment_frames)
+		frame := stream_frame_at(player.start_ns)
+		offset := int(frame - segment.number * player.index.layout.fragment_frames())
 		player.start_frame = frame
 		player.start_ns = presentation_ns(frame, stream_rate)
 		if !queue.enqueue(segment.pcm, offset) {
@@ -237,6 +238,9 @@ fn stream_picture_at(pictures []StreamPicture, position i64) int {
 	for index + 1 < pictures.len && pictures[index + 1].pts_ns <= position {
 		index++
 	}
+	if index >= 0 && position >= pictures[index].end_ns {
+		return -1
+	}
 	return index
 }
 
@@ -249,39 +253,50 @@ fn (mut view PlayerView) draw_stream(window &ui.Window) {
 		player.reset(view.stream_seek_ns, view.resume_seek)
 		view.picture = -1
 	}
-	player.poll(now, view.volume, view.muted)
+	mut position := player.poll(now, view.volume, view.muted)
 	duration := player.index.duration()
-	mut position := player.position(i64(time.sys_mono_now()))
 	if position > duration {
 		position = duration
 	}
 	ended := duration > 0 && position >= duration
 	if current := player.current {
-		picture := stream_picture_at(current.pictures, position)
+		// An explicit seek to EOF, and the legacy slideshow, show the last picture.
+		picture_position := if ended
+			&& (player.index.layout.timescale == 5 || player.start_ns == duration) {
+			duration - 1
+		} else {
+			position
+		}
+		picture := stream_picture_at(current.pictures, picture_position)
 		key := current.number * stream_picture_count + picture
-		if picture >= 0 {
-			mut graphics := window.get_ui().gg
-			if view.picture != key {
-				view.picture = key
-				// Only the UI writes this scratch. The pinned Sokol upload consumes
-				// the source pixels before returning.
-				if player.rgba.len == 0 {
-					player.rgba = []u8{len: stream_width * stream_height * 4, init: 255}
-				}
-				convert_started := stream_perf_now()
-				fill_demo_rgba(current.pictures[picture].frame, mut player.rgba)
-				upload_started := stream_perf_now()
-				graphics.update_pixel_data(view.image, player.rgba.data)
-				$if stream_perf ? {
-					upload_ended := stream_perf_now()
-					println('stream perf-convert ${player.generation} ${current.number} ${picture} ${upload_started - convert_started}')
-					digest := sha256.sum(player.rgba).hex()
-					println('stream perf-frame ${player.generation} ${current.number} ${picture} ${upload_started} ${upload_ended} ${digest}')
-				}
-				$if stream_trace ? {
-					println('stream picture ${player.generation} ${current.number} ${picture} ${position}')
+		mut graphics := window.get_ui().gg
+		if picture >= 0 && view.picture != key {
+			view.picture = key
+			// Only the UI writes this scratch. The pinned Sokol upload consumes
+			// the source pixels before returning.
+			if player.rgba.len == 0 {
+				player.rgba = []u8{len: stream_width * stream_height * 4, init: 255}
+			}
+			convert_started := stream_perf_now()
+			fill_demo_rgba(current.pictures[picture].frame, mut player.rgba)
+			upload_started := stream_perf_now()
+			graphics.update_pixel_data(view.image, player.rgba.data)
+			$if stream_perf ? {
+				upload_ended := stream_perf_now()
+				println('stream perf-convert ${player.generation} ${current.number} ${picture} ${upload_started - convert_started}')
+				digest := sha256.sum(player.rgba).hex()
+				println('stream perf-frame ${player.generation} ${current.number} ${picture} ${upload_started} ${upload_ended} ${digest}')
+				if player.index.layout.timescale != 5 {
+					println('stream perf-cadence ${player.generation} ${current.number} ${picture} ${current.pictures[picture].pts_ns} ${position} ${upload_started}')
 				}
 			}
+			$if stream_trace ? {
+				println('stream picture ${player.generation} ${current.number} ${picture} ${position}')
+			}
+		}
+		// A late fragment can hold the already displayed texture. An
+		// expired picture is not newly uploaded during that hold.
+		if view.picture >= 0 {
 			rect := view.video_rect(window)
 			if rect.width > 0 {
 				graphics.draw_image_by_id(rect.x, rect.y, rect.width, rect.height, view.image)
