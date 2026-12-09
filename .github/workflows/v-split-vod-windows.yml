@@ -2,7 +2,7 @@ name: V 0.5.3 Windows D3D11 and local playback
 
 on:
   push:
-    branches: [dev/v0.5.3]
+    branches: [dev/v0.5.3, feat/v053-decoder-integration-20261209]
   pull_request:
     branches: [dev/v0.5.3]
 
@@ -30,6 +30,8 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          git diff --exit-code HEAD -- modules/media cmd/niconico-desktop-v
+          Write-Output "Native source $(git rev-parse HEAD); AVC inverse transform blob $(git rev-parse HEAD:modules/media/avc_intra.v)"
           $mingw = 'C:\mingw64\bin'
           $gcc = Join-Path $mingw 'gcc.exe'
           if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
@@ -81,10 +83,38 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $root = $env:NICO_LOCAL_SCREEN_ROOT
-          python -B tests/standard_vod/local_headless.py (Join-Path $root '0.5.3-cache/NiconicoDesktopV.exe') (Join-Path $root 'ntfs-evidence')
+          $player = Join-Path $root '0.5.3-cache/NiconicoDesktopV.exe'
+          Write-Output "NTFS check on $env:GITHUB_SHA; player SHA-256 $((Get-FileHash -LiteralPath $player).Hash)"
+          python -B tests/standard_vod/local_headless.py $player (Join-Path $root 'ntfs-evidence')
 
       - name: Verify composed D3D11 pixels and actual playback windows
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if (![Environment]::UserInteractive) { throw 'No interactive Windows desktop for the screen check' }
           python -B tests/standard_vod/windows_d3d11_verify.py --single $env:NICO_LOCAL_SCREEN_ROOT
+
+      - name: Compare the pinned decoder baseline and candidate on the same desktop
+        if: github.event_name == 'push' && github.ref_name == 'feat/v053-decoder-integration-20261209'
+        env:
+          DECODER_BASELINE: 028bd32472b77dbf3b69fa9a06e3ebf526c51eda
+          DECODER_CANDIDATE: 4cddf31687bd3ea7c1560db8c1dbf80acb42d5f1
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git fetch --no-tags --depth=1 origin $env:DECODER_BASELINE $env:DECODER_CANDIDATE
+          git diff --exit-code $env:DECODER_CANDIDATE HEAD -- modules cmd tools/toolchain
+          git diff --exit-code HEAD -- modules cmd tools/toolchain
+          $root = $env:NICO_LOCAL_SCREEN_ROOT
+          $baseline = Join-Path $env:RUNNER_TEMP 'decoder-baseline'
+          git worktree add --detach $baseline $env:DECODER_BASELINE
+          if ((git -C $baseline rev-parse HEAD) -cne $env:DECODER_BASELINE) { throw 'Unexpected baseline checkout' }
+          $tool = Join-Path $baseline 'tools/toolchain/development.py'
+          $old = Join-Path $root 'Baseline.exe'
+          $new = Join-Path $root '0.5.3-cache/NiconicoDesktopV.exe'
+          $screenFlags = @('-no-prod-options', '-arch', 'amd64', '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm')
+          python -B $tool setup
+          python -B $tool build --d3d11 --output $old -- @screenFlags -d local_vod_ci -d local_vod_ui_probe -showcc
+          Write-Output "Baseline $env:DECODER_BASELINE; AVC blob $(git -C $baseline rev-parse HEAD:modules/media/avc_intra.v); player SHA-256 $((Get-FileHash -LiteralPath $old).Hash)"
+          Write-Output "Candidate $env:DECODER_CANDIDATE built from $env:GITHUB_SHA; AVC blob $(git rev-parse HEAD:modules/media/avc_intra.v); player SHA-256 $((Get-FileHash -LiteralPath $new).Hash)"
+          gcc --version | Select-Object -First 1
+          Get-Service Audiosrv, AudioEndpointBuilder | Select-Object Name, Status | Format-Table
+          python -B tests/standard_vod/windows_decoder_compare.py $root $old $new

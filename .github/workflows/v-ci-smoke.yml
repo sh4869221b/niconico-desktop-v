@@ -2,7 +2,7 @@ name: V 0.5.3 development smoke
 
 on:
   push:
-    branches: [dev/v0.5.3]
+    branches: [dev/v0.5.3, feat/v053-decoder-integration-20261209]
   pull_request:
     branches: [dev/v0.5.3]
 
@@ -48,6 +48,8 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          git diff --exit-code HEAD -- modules/media cmd/niconico-desktop-v
+          Write-Output "Native source $(git rev-parse HEAD); AVC inverse transform blob $(git rev-parse HEAD:modules/media/avc_intra.v)"
           python -B tools/toolchain/development.py setup
 
       - name: Run module, player and PCM tests
