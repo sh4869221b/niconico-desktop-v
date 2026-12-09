@@ -71,6 +71,12 @@ jobs:
             python -B tests/standard_vod/verify_formats.py $probe
           }
 
+      - name: Query Direct3D capabilities of the Windows runner
+        if: github.ref_name == 'feat/v-resume-windows-ui-presentation-20261209'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -B tests/standard_vod/windows_presentation.py --capabilities
+
       - name: Pin official UI and build and test the x64 diagnostic player
         if: github.ref_name == 'feat/v-resume-split-vod-gui-20261209' || github.ref_name == 'feat/v-resume-split-vod-endurance-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-seek-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-boundary-20261209' || github.ref_name == 'feat/v-resume-guest-readiness-20261209' || github.ref_name == 'feat/v-resume-local-playback-20261209' || github.ref_name == 'feat/v-resume-windows-local-playback-20261209' || github.ref_name == 'feat/v-resume-windows-ui-presentation-20261209'
         env:
@@ -95,7 +101,7 @@ jobs:
             $env:NICO_LOCAL_VOD_WINDOWS_TEST = $env:RUNNER_TEMP
             v -arch amd64 -cc gcc test modules/localvod/paths_test.v modules/localvod/windows_paths_test.v modules/localvod/files_windows_test.v modules/media/local_hls_test.v
             $probeFlags = @()
-            if ($env:GITHUB_REF_NAME -eq 'feat/v-resume-windows-ui-presentation-20261209') { $probeFlags = @('-d', 'local_vod_ui_probe') }
+            if ($env:GITHUB_REF_NAME -eq 'feat/v-resume-windows-ui-presentation-20261209') { $probeFlags = @('-d', 'local_vod_ui_probe', '-d', 'sokol_d3d11') }
             v -prod -arch amd64 -cc gcc -cflags '-fno-lto' -d demo_audio -d local_vod_ci @probeFlags -path $moduleSearchPath -o $exe cmd/niconico-desktop-v
           } else {
             v -arch amd64 -cc gcc -d demo_audio -d stream_trace -path $moduleSearchPath -o $exe cmd/niconico-desktop-v

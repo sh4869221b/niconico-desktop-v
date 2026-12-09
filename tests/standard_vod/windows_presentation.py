@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import statistics
 import subprocess
+import sys
 import time
 
 from endurance_fixture import PLAY_SECONDS, RATE, generate
@@ -132,7 +133,7 @@ class Trace:
             self.events[name].append(values)
 
     def last(self, name):
-        events = self.events[name]
+        events = self.events.get(name)
         return events[-1] if events else None
 
 
@@ -283,7 +284,28 @@ def probe_window(desktop, app, font, folder):
             process.wait(timeout=6)
 
 
+def graphics_capabilities():
+    # Match the feature levels and flags requested by the official
+    # Sokol D3D11 path. Null output interfaces request capability only.
+    create = c.WinDLL('d3d11').D3D11CreateDevice
+    create.argtypes = [c.c_void_p, c.c_uint, c.c_void_p, c.c_uint,
+                       c.POINTER(c.c_uint), c.c_uint, c.c_uint, c.c_void_p,
+                       c.POINTER(c.c_uint), c.c_void_p]
+    create.restype = c.c_long
+    levels = (c.c_uint * 2)(0xB100, 0xB000)
+    observed = {}
+    for name, driver in [('hardware', 1), ('warp', 5)]:
+        level = c.c_uint()
+        status = create(None, driver, None, 0x21, levels, len(levels), 7, None, c.byref(level), None)
+        observed[name] = {'hresult': f'0x{status & 0xffffffff:08x}',
+                          'feature_level': f'0x{level.value:04x}' if status >= 0 else None}
+    return observed
+
+
 def main():
+    if sys.argv[1:] == ['--capabilities']:
+        print(json.dumps({'d3d11': graphics_capabilities()}), flush=True)
+        return
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('app', type=Path)
     parser.add_argument('font', type=Path)
