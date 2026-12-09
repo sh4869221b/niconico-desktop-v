@@ -29,6 +29,16 @@ printf 'Fixture encoder x264 %s\n' "$x264_revision"
     cd x264
     ./configure --prefix="$prefix" --enable-static --disable-cli --disable-asm \
         --bit-depth=8 --chroma-format=420
+    if [[ "$(uname -s)" == MSYS* || "$(uname -s)" == MINGW* ]]; then
+        # The r3108 dependency recipe joins many compiler calls into one
+        # command, which exceeds the Windows process command-line limit.
+        # This is a fresh source checkout, so only generated inputs need
+        # to exist before the independent per-object compile commands.
+        if grep -Fxq 'HAVE_OPENCL=yes' config.mak; then
+            make common/oclobj.h
+        fi
+        touch .depend
+    fi
     make -j4 > "$root/x264-build.log" 2>&1 || { tail -60 "$root/x264-build.log"; exit 1; }
     make install-lib-static > "$root/x264-install.log" 2>&1 || { tail -60 "$root/x264-install.log"; exit 1; }
 )
