@@ -48,8 +48,8 @@ struct AvcDecodedPicture {
 
 // new_avc_decoder opens the bounded Baseline I/P or up-to-40x23-macroblock High
 // CABAC I4/I8/I16/I_PCM/P subset. High admits four short-term references and a
-// bounded reference and non-reference B subset with up to two active L0 entries
-// and one active L1 entry.
+// bounded B subset with one active L1 entry and up to two active L0 entries.
+// A reference B with exactly three past pictures and one future may use three L0 entries.
 // Baseline admits one reference.
 pub fn new_avc_decoder(track Track) !AvcDecoder {
 	return new_avc_decoder_with_options(track, AvcDecoderOptions{})
