@@ -33,7 +33,6 @@ SURVEY = (
 )
 COMPAT_REJECTIONS = {
     'motion-medium': ALIGNMENT_ERROR,
-    'motion-no-b': 'AVC P active reference count exceeds the sequence budget',
     'motion-two-slices': SLICE_ERROR,
 }
 
@@ -47,7 +46,7 @@ class Fixture:
     composition_bias: int
 
 
-def generate(case, source, preset, params):
+def generate(case, source, preset, params, *, save_planes=False):
     case.mkdir()
     native = case / 'native.mp4'
     encode = ['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', source,
@@ -91,6 +90,18 @@ def generate(case, source, preset, params):
     timing, pts, yuv = oracle(video, 'video', FPS)
     assert timing == [(FPS + p['dts'], FPS + bias + p['pts'], 1) for p in packets]
     assert pts == sorted(FPS + bias + p['pts'] for p in packets)
+    if save_planes:
+        coded = subprocess.check_output([
+            'ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-threads', '1',
+            '-apply_cropping', '0', '-i', native, '-an', '-pix_fmt', 'yuv420p',
+            '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1',
+        ])
+        assert len(yuv) == PICTURES * 640 * 360 * 3 // 2
+        assert len(coded) == PICTURES * 640 * 368 * 3 // 2
+        (case / 'native.yuv').write_bytes(yuv)
+        (case / 'native_coded.yuv').write_bytes(coded)
+        (case / 'native.packets').write_text(
+            ''.join(f"{p['dts']} {p['pts']}\n" for p in packets), encoding='ascii', newline='\n')
     _, _, pcm = oracle(audio, 'audio', RATE)
     expected = array('f', (sample * (0.75 / 32768) for sample in np.frombuffer(pcm, '<i2'))).tobytes()
     pictures = list(zip((value * RATE // FPS for value in pts), rgba_reference(yuv)))
@@ -104,6 +115,12 @@ def reject(app, fixture, output, expected, *flags):
     reason = output.with_suffix('.f32le.error').read_text()
     assert reason in expected, reason
     print(f'{output.stem}: rejected: {reason}', flush=True)
+
+
+def verify_compat(app, fixture, pcm):
+    result = launch(app, fixture.master, pcm, COMPAT)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    check_playback(pcm, fixture.pictures, fixture.stereo_pcm, FPS)
 
 
 def damage_final_slice_byte(fixture, root):
@@ -141,21 +158,23 @@ def main():
     app, output = args.app.resolve(), args.output.resolve()
     output.mkdir()
     for name, source, preset, params, reason in SURVEY:
-        fixture = generate(output / name, source, preset, params)
+        fixture = generate(output / name, source, preset, params, save_planes=name == 'motion-no-b')
         if args.base:
             reject(args.base.resolve(), fixture, output / f'base-{name}.f32le', {reason})
         reject(app, fixture, output / f'strict-{name}.f32le', {reason})
-        if name in COMPAT_REJECTIONS:
+        if name == 'motion-no-b':
+            if args.base:
+                reject(args.base.resolve(), fixture, output / f'base-compat-{name}.f32le',
+                       {'AVC P active reference count exceeds the sequence budget'}, COMPAT)
+            verify_compat(app, fixture, output / f'compat-{name}.f32le')
+        elif name in COMPAT_REJECTIONS:
             reject(app, fixture, output / f'compat-{name}.f32le', {COMPAT_REJECTIONS[name]}, COMPAT)
     for name, source in (('motion-ip', MOTION), ('scroll-ip', SCROLL)):
         fixture = generate(output / name, source, 'medium', 'bframes=0:ref=1')
         if args.base:
             reject(args.base.resolve(), fixture, output / f'base-{name}.f32le', {ALIGNMENT_ERROR})
         reject(app, fixture, output / f'strict-{name}.f32le', {ALIGNMENT_ERROR})
-        pcm = output / f'compat-{name}.f32le'
-        result = launch(app, fixture.master, pcm, COMPAT)
-        assert result.returncode == 0, (result.stdout, result.stderr)
-        check_playback(pcm, fixture.pictures, fixture.stereo_pcm, FPS)
+        verify_compat(app, fixture, output / f'compat-{name}.f32le')
         if name == 'motion-ip':
             damaged = damage_final_slice_byte(fixture, output / 'damaged-hls')
             reject(app, damaged, output / 'damaged-tail.f32le',

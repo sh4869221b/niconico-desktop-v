@@ -259,7 +259,10 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !AvcPSliceHeader {
 	}
 	poc := avc_poc0_header(mut r, sps, pps)!
 	active_minus1 := if r.read(1)! != 0 { r.ue()! } else { pps.l0_default }
-	if active_minus1 >= sps.max_refs || active_minus1 >= u32(max_avc_cabac_references) {
+	// 7.4.3 and 8.2.4.3.1: L0 indices and stored pictures have separate bounds.
+	// Explicit CABAC list modification can put one live picture in several slots.
+	exceeds_stored_limit := active_minus1 >= sps.max_refs
+	if active_minus1 >= u32(max_avc_cabac_references) || (exceeds_stored_limit && !pps.cabac) {
 		return error('AVC P active reference count exceeds the sequence budget')
 	}
 	active_refs := int(active_minus1) + 1
@@ -269,6 +272,9 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !AvcPSliceHeader {
 		}
 		avc_p_reference_modifications(mut r, active_refs, 1 << sps.frame_bits)!
 	} else {
+		if exceeds_stored_limit {
+			return error('AVC P active reference count exceeds the sequence budget')
+		}
 		AvcPReferenceModifications{}
 	}
 	weights := if pps.weighted_pred {

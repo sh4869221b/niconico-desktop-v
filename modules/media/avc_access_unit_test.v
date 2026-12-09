@@ -208,6 +208,87 @@ fn avc_au_test_decode_reject(mut decoder AvcDecoder, sample Sample, message stri
 		&& decoder.earlier_b_used == earlier_before
 }
 
+fn test_avc_au_native_p_uses_four_slots_with_three_stored_pictures() ! {
+	dir := os.getenv('NICO_AVC_CABAC_P_SLOTS_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'native', 16)!
+	visible := os.read_bytes(os.join_path(dir, 'native.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, 'native_coded.yuv'))!
+	packets := os.read_lines(os.join_path(dir, 'native.packets'))!
+	assert visible.len == samples.len * 345600 && coded.len == samples.len * 353280
+	assert packets.len == samples.len
+	mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
+		allow_x264_cabac_padding_bit: true
+	})!
+	assert decoder.sps.max_refs == 3 && decoder.pps.l0_default == 2
+	for i, sample in samples {
+		stamp := packets[i].split(' ')
+		assert stamp.len == 2
+		assert sample.dts == stamp[0].i64() && sample.pts == stamp[1].i64()
+		assert i == 0 || samples[i - 1].pts < sample.pts
+		picture := visible[i * 345600..(i + 1) * 345600]
+		if i == 3 {
+			avc_au_test_p_extra_slot(mut decoder, sample, picture)!
+		}
+		avc_au_test_picture(mut decoder, sample, picture, coded[i * 353280..(i + 1) * 353280])!
+		window := decoder.reference or { return error('missing native P reference window') }
+		assert window.count <= 3
+	}
+}
+
+fn avc_au_test_p_extra_slot(mut decoder AvcDecoder, sample Sample, pixels []u8) ! {
+	prior := decoder.reference or { return error('missing original three references') }
+	vcl := avc_sample_nal(sample, decoder.length_size)!
+	mut reader := avc_cabac_vcl_reader(vcl)!
+	slice := avc_p_header(mut reader, decoder.sps, decoder.pps, prior.next_frame)!
+	assert prior.count == 3 && prior.next_frame == 3
+	assert slice.active_refs == 4 && slice.modifications.count == 4
+	slots := slice.modifications.slots(slice.active_refs, prior, 1 << decoder.sps.frame_bits)!
+	assert slots == [u8(0), 0, 1, 2]!
+	assert slice.weights.entries[0].y == AvcPredWeight{0, 1, 0}
+	assert slice.weights.entries[1].y == AvcPredWeight{0, 1, -1}
+
+	// The fourth L0 entry alone names the oldest picture. Changing that
+	// picture changes this frame's output, so the extra entry is exercised.
+	mut control := decoder
+	mut changed := prior
+	oldest := prior.frames[slots[3]]
+	changed.frames[slots[3]] = VideoFrame{ ...oldest, y: []u8{len: oldest.y.len} }
+	control.reference = changed
+	control_frame := control.decode(sample)!
+	assert control_frame.y != pixels[..640 * 360]
+
+	// Bits 24 and 25 of the native NAL finish the count and signal modification.
+	mut too_many := vcl.clone()
+	too_many[3] ^= u8(0x80) // Five active slots.
+	mut default_list := vcl.clone()
+	default_list[3] ^= u8(0x40) // Four slots without an explicit modification.
+	for rejected in [too_many, default_list] {
+		avc_au_test_decode_reject(mut decoder, Sample{
+			...sample
+			data: avc_au_test_pack([rejected], decoder.length_size)
+		}, 'AVC P active reference count exceeds the sequence budget')
+	}
+	// Minimal headers for the same frame and four active slots. Subtracting
+	// four selects an absent PicNum. Subtracting one and stopping leaves a hole.
+	missing_ref := [u8(0x41), 0x9a, 0x72, 0x64, 0x26, 0, 0xff]
+	incomplete_list := [u8(0x41), 0x9a, 0x72, 0x72, 0x60, 0x0f, 0xff]
+	for reason, rejected in {
+		'AVC P reference list modification selects a missing short-term picture': missing_ref
+		'AVC P active reference list is incomplete':                              incomplete_list
+	} {
+		avc_au_test_decode_reject(mut decoder, Sample{
+			...sample
+			data: avc_au_test_pack([rejected], decoder.length_size)
+		}, reason)
+	}
+	after := decoder.reference or { return error('lost native P references after rejection') }
+	assert after == prior
+	// The caller retries this same native access unit and compares all planes.
+}
+
 fn test_avc_au_native_sei_strict_and_synthetic_aud() ! {
 	dir := os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
 	if dir == '' {
