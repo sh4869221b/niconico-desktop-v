@@ -12,6 +12,7 @@ on:
       - feat/v-resume-local-playback-20261209
       - feat/v-resume-windows-local-playback-20261209
       - feat/v-resume-toolchain-0.5.3-20261209
+      - feat/v-resume-toolchain-v053-nocache-20261209
 
 permissions:
   contents: read
@@ -25,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: ${{ fromJSON(github.ref_name == 'feat/v-resume-toolchain-0.5.3-20261209' && '["0.5.2","0.5.3"]' || '["0.5.2"]') }}
+        v: ${{ fromJSON(github.ref_name == 'feat/v-resume-toolchain-v053-nocache-20261209' && '["0.5.3"]' || github.ref_name == 'feat/v-resume-toolchain-0.5.3-20261209' && '["0.5.2","0.5.3"]' || '["0.5.2"]') }}
     defaults:
       run:
         shell: pwsh
@@ -33,6 +34,7 @@ jobs:
       V_VERSION: ${{ matrix.v }}
       V_REVISION: ${{ matrix.v == '0.5.3' && 'c53fad065b549fcb50406f59aeea1b1c320541af' || '7647ce1c6fad63b5578bc07883139906de74b2f8' }}
       V_SHA256: ${{ matrix.v == '0.5.3' && 'a77196c097ca6a720c4d03bb46fc398429afc2dc05a25bf597972f9ff41d7274' || '5f1d619b6b04a2b54b4ad21826a25bdcba2acf75a941c8f72fc95672b6b064ca' }}
+      V_BUILD_MODE: ${{ github.ref_name == 'feat/v-resume-toolchain-v053-nocache-20261209' && 'nocache' || 'default' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,6 +62,9 @@ jobs:
           Write-Output $version
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $compiler
+          if ($env:V_BUILD_MODE -eq 'nocache') {
+            Add-Content -LiteralPath $env:GITHUB_ENV -Value "V3CACHE=$(Join-Path $env:RUNNER_TEMP 'v3cache-nocache')"
+          }
 
       - name: Test media bounds and run the native headless probe
         run: |
@@ -67,18 +72,20 @@ jobs:
           v -arch amd64 -cc gcc test modules/media/vod_test.v modules/media/vod_stream_test.v modules/media/vod_seek_test.v
           $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
           $probe = Join-Path $env:RUNNER_TEMP 'standard_vod_probe.exe'
-          v -prod -arch amd64 -cc gcc -cflags '-fno-lto' -path "$modules|@vlib|@vmodules" -o $probe tests/standard_vod/probe
+          $buildMode = @()
+          if ($env:V_BUILD_MODE -eq 'nocache') { $buildMode = @('-nocache', '-showcc') }
+          v -prod -arch amd64 -cc gcc -cflags '-fno-lto' @buildMode -path "$modules|@vlib|@vmodules" -o $probe tests/standard_vod/probe
           python -B tests/standard_vod/verify.py --stream --native-only $probe
           python -B tests/standard_vod/verify_seek.py --native-only $probe
-          if ($env:GITHUB_REF_NAME -in @('feat/v-resume-local-playback-20261209', 'feat/v-resume-toolchain-0.5.3-20261209')) {
+          if ($env:V_BUILD_MODE -eq 'nocache' -or $env:GITHUB_REF_NAME -in @('feat/v-resume-local-playback-20261209', 'feat/v-resume-toolchain-0.5.3-20261209')) {
             v -arch amd64 -cc gcc test modules/localvod/paths_test.v modules/media/local_hls_test.v modules/media/avc_access_unit_test.v
           }
-          if ($env:GITHUB_REF_NAME -in @('feat/v-resume-guest-readiness-20261209', 'feat/v-resume-local-playback-20261209', 'feat/v-resume-toolchain-0.5.3-20261209')) {
+          if ($env:V_BUILD_MODE -eq 'nocache' -or $env:GITHUB_REF_NAME -in @('feat/v-resume-guest-readiness-20261209', 'feat/v-resume-local-playback-20261209', 'feat/v-resume-toolchain-0.5.3-20261209')) {
             python -B tests/standard_vod/verify_formats.py $probe
           }
 
       - name: Pin official UI and build and test the x64 diagnostic player
-        if: github.ref_name == 'feat/v-resume-split-vod-gui-20261209' || github.ref_name == 'feat/v-resume-split-vod-endurance-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-seek-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-boundary-20261209' || github.ref_name == 'feat/v-resume-guest-readiness-20261209' || github.ref_name == 'feat/v-resume-local-playback-20261209' || github.ref_name == 'feat/v-resume-windows-local-playback-20261209' || github.ref_name == 'feat/v-resume-toolchain-0.5.3-20261209'
+        if: env.V_BUILD_MODE == 'nocache' || github.ref_name == 'feat/v-resume-split-vod-gui-20261209' || github.ref_name == 'feat/v-resume-split-vod-endurance-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-seek-20261209' || github.ref_name == 'feat/v-resume-split-vod-gui-boundary-20261209' || github.ref_name == 'feat/v-resume-guest-readiness-20261209' || github.ref_name == 'feat/v-resume-local-playback-20261209' || github.ref_name == 'feat/v-resume-windows-local-playback-20261209' || github.ref_name == 'feat/v-resume-toolchain-0.5.3-20261209'
         env:
           UI_REVISION: ${{ matrix.v == '0.5.3' && '1042ba31b0d4b07eca0b221f58bcc5940a2307f8' || '2f6fd14e67cf3da8cae1dff162493b762ffc8289' }}
         run: |
@@ -107,10 +114,12 @@ jobs:
             v -arch amd64 -cc gcc -d demo_audio @audioAbi -path $moduleSearchPath "cmd/niconico-desktop-v/$test"
           }
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
-          if ($env:GITHUB_REF_NAME -in @('feat/v-resume-windows-local-playback-20261209', 'feat/v-resume-toolchain-0.5.3-20261209')) {
+          if ($env:V_BUILD_MODE -eq 'nocache' -or $env:GITHUB_REF_NAME -in @('feat/v-resume-windows-local-playback-20261209', 'feat/v-resume-toolchain-0.5.3-20261209')) {
             $env:NICO_LOCAL_VOD_WINDOWS_TEST = $env:RUNNER_TEMP
             v -arch amd64 -cc gcc test modules/localvod/paths_test.v modules/localvod/windows_paths_test.v modules/localvod/files_windows_test.v modules/media/local_hls_test.v
-            v -prod -arch amd64 -cc gcc -cflags '-fno-lto' -d demo_audio -d local_vod_ci @audioAbi -path $moduleSearchPath -o $exe cmd/niconico-desktop-v
+            $buildMode = @()
+            if ($env:V_BUILD_MODE -eq 'nocache') { $buildMode = @('-nocache', '-showcc') }
+            v -prod -arch amd64 -cc gcc -cflags '-fno-lto' @buildMode -d demo_audio -d local_vod_ci @audioAbi -path $moduleSearchPath -o $exe cmd/niconico-desktop-v
           } else {
             v -arch amd64 -cc gcc -d demo_audio -d stream_trace -path $moduleSearchPath -o $exe cmd/niconico-desktop-v
           }
@@ -138,7 +147,7 @@ jobs:
           }
 
       - name: Compare native local playback and reject unsafe paths on NTFS
-        if: github.ref_name == 'feat/v-resume-windows-local-playback-20261209' || github.ref_name == 'feat/v-resume-toolchain-0.5.3-20261209'
+        if: env.V_BUILD_MODE == 'nocache' || github.ref_name == 'feat/v-resume-windows-local-playback-20261209' || github.ref_name == 'feat/v-resume-toolchain-0.5.3-20261209'
         env:
           FFMPEG_SHA256: 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
         run: |
@@ -155,7 +164,7 @@ jobs:
 
 
       - name: Observe the regular diagnostic window when a desktop is available
-        if: github.ref_name == 'feat/v-resume-windows-local-playback-20261209' || github.ref_name == 'feat/v-resume-toolchain-0.5.3-20261209'
+        if: env.V_BUILD_MODE == 'nocache' || github.ref_name == 'feat/v-resume-windows-local-playback-20261209' || github.ref_name == 'feat/v-resume-toolchain-0.5.3-20261209'
         run: |
           if (![Environment]::UserInteractive) {
             Write-Output 'Window check unavailable: the runner session is noninteractive.'

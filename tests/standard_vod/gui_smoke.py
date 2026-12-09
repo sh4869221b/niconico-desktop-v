@@ -114,6 +114,7 @@ def measure_audio(folder, source, lead, played, *, independent=False):
     zeros = []
     cursor = 0
     differences = max_lsb = 0
+    pcm_hash = sha256()
     lsb = 0.75 / 32768
     if independent:
         assert all(source[i:i + len(zero)] != zero for i in range(0, len(source), len(zero)))
@@ -135,6 +136,7 @@ def measure_audio(folder, source, lead, played, *, independent=False):
             max_lsb = max(max_lsb, int(np.max(delta) / lsb))
         else:
             assert block == source[cursor:cursor + remaining].ljust(len(zero), b'\0')
+        pcm_hash.update(block[:remaining])
         cursor += remaining
         matched.append((index, end, lead + cursor // BYTES))
     assert cursor == len(source)
@@ -144,6 +146,7 @@ def measure_audio(folder, source, lead, played, *, independent=False):
                 leading_zero_periods=first[0], trailing_zero_periods=len(timestamps) - last[0] - 1,
                 interior_zero_periods=sum(first[0] < i < last[0] for i in zeros),
                 pcm_changed_values=differences, pcm_max_lsb=max_lsb,
+                media_pcm_sha256=pcm_hash.hexdigest(),
                 virtual_clock=[(end, content) for _, end, content in matched])
 
 

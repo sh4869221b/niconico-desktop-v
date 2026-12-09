@@ -14,7 +14,7 @@ import time
 
 import numpy as np
 
-from gui_smoke import BYTES, RATE, TESTS, capture, close_window, display, measure_audio, rgba_reference
+from gui_smoke import BYTES, RATE, TESTS, capture, close_window, display, measure_audio, process_sample, rgba_reference
 from endurance_fixture import get_video
 from fixture import retime_init
 from verify import SOURCES, fragment, oracle, single_track_init, source_samples
@@ -115,8 +115,8 @@ def fixture(folder, fps, count, nested):
     return master, ref, expected
 
 
-def wait_for(proc, folder, marker):
-    deadline = time.monotonic() + 14
+def wait_for(proc, folder, marker, timeout=14):
+    deadline = time.monotonic() + timeout
     path = folder / 'player.log'
     while time.monotonic() < deadline and proc.poll() is None:
         log = path.read_text(errors='replace')
@@ -156,12 +156,16 @@ def enter(env, window, path, click):
         subprocess.run(['xdotool', *command], env=env, check=True, timeout=8)
 
 
-def positive(args, root, screen, master, ref, pcm, click):
+def positive(args, root, screen, master, ref, pcm, click, *, timing_observation=False):
     root.mkdir()
     with player(args, root, screen) as (proc, env, window):
         wait_for(proc, root, 'マスタープレイリストを選択')
+        begin = time.monotonic()
         enter(env, window, master, click)
-        wait_for(proc, root, '再生完了')
+        wait_for(proc, root, '再生完了', timeout=max(14, 2 * len(pcm) / (RATE * BYTES) + 5))
+        wall = time.monotonic() - begin
+        if timing_observation:
+            _, cpu, _, rss = process_sample(proc.pid)
         time.sleep(.12)
     trace = [line.split() for line in (root / 'player.log').read_text().splitlines() if line.startswith('split ')]
     pictures = [(int(e[2]), e[6]) for e in trace if e[1] == 'picture']
@@ -173,16 +177,21 @@ def positive(args, root, screen, master, ref, pcm, click):
     played, = [int(e[2]) for e in trace if e[1] == 'closed']
     assert played == len(pcm) // BYTES
     measured = measure_audio(root, pcm, 0, played, independent=True)
-    assert measured['interior_zero_periods'] == 0
+    if not timing_observation:
+        assert measured['interior_zero_periods'] == 0
     assert int(next(e[5] for e in trace if e[1] == 'picture')) < int(next(e[2] for e in trace if e[1] == 'eof'))
     assert measured['virtual_clock'][0][0] < int(next(e[2] for e in trace if e[1] == 'eof'))
     max_pictures, max_pcm = map(int, next(e[2:] for e in trace if e[1] == 'budget'))
     assert 0 < max_pictures <= 12 and 0 < max_pcm <= 230400
-    print(json.dumps(dict(case=root.name, pictures=len(pictures), expected_pictures=len(ref),
-                          skipped_pts=skipped, pcm_frames=played,
-                          pcm_max_lsb=measured['pcm_max_lsb'], max_pictures=max_pictures,
-                          max_pcm_frames=max_pcm, interior_silence_periods=0, source_sha256=sha256(
-                              master.read_bytes()).hexdigest())), flush=True)
+    report = dict(case=root.name, pictures=len(pictures), expected_pictures=len(ref), skipped_pts=skipped,
+                  pcm_frames=played, pcm_max_lsb=measured['pcm_max_lsb'], max_pictures=max_pictures,
+                  max_pcm_frames=max_pcm, interior_silence_periods=measured['interior_zero_periods'],
+                  media_pcm_sha256=measured['media_pcm_sha256'],
+                  source_sha256=sha256(master.read_bytes()).hexdigest())
+    if timing_observation:
+        report.update(wall_seconds=wall, process_cpu_seconds=cpu, process_peak_rss_kib=rss)
+    print(json.dumps(report), flush=True)
+    return report
 
 
 def negatives(args, screen, master):

@@ -1,4 +1,4 @@
-"""Compare two optimized split-VOD probes on the same synthetic bytes on Linux."""
+"""Compare optimized split-VOD probes on the same synthetic bytes on Linux."""
 import argparse
 import hashlib
 import json
@@ -44,8 +44,13 @@ def comparison(binaries, output):
         sources = {p.name: digest(p) for p in sorted(source.iterdir()) if p.is_file()}
         common = None
         results = []
-        for pair in range(4):
-            order = ('reference', 'candidate') if pair % 2 == 0 else ('candidate', 'reference')
+        labels = tuple(binaries)
+        if len(labels) == 2:
+            orders = [labels, labels[::-1], labels, labels[::-1]]
+        else:
+            a, b, c, d = labels
+            orders = [labels, labels, labels[::-1], (b, a, d, c), (c, d, a, b)]
+        for pair, order in enumerate(orders):
             for label in order:
                 name = f'{pair}-{label}'
                 counters, checksums = playback(binaries[label], source, root / name, root / f'{name}.log')
@@ -77,9 +82,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for label in ('reference', 'candidate', 'output'):
         parser.add_argument(label, type=Path)
+    parser.add_argument('--additional', type=Path, nargs=2, metavar=('THIRD', 'FOURTH'))
     args = parser.parse_args()
-    comparison({'reference': args.reference.resolve(), 'candidate': args.candidate.resolve()},
-               args.output.resolve())
+    binaries = {'reference': args.reference.resolve(), 'candidate': args.candidate.resolve()}
+    if args.additional:
+        binaries.update(zip(('third', 'fourth'), (path.resolve() for path in args.additional)))
+    comparison(binaries, args.output.resolve())
 
 
 if __name__ == '__main__':
