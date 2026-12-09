@@ -123,12 +123,13 @@ def packet_hashes(video):
     return [packet["data_hash"] for packet in json.loads(data)["packets"]]
 
 
-def write_b_gop(dest, test_pattern, name, count, pyramid, *, start_frame=48, preroll=7, refs=2):
+def write_b_gop(dest, test_pattern, name, count, pyramid, *, start_frame=48, preroll=7, refs=2,
+                bframes=2, qp=18):
     raw = ffmpeg("-f", "lavfi", "-i", test_pattern + f",trim=start_frame={start_frame},setpts=PTS-STARTPTS",
                  "-frames:v", str(count), "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1")
-    params = (f"threads=1:ref={refs}:bframes=2:b-adapt=0:b-pyramid={pyramid}:weightp=0:"
+    params = (f"threads=1:ref={refs}:bframes={bframes}:b-adapt=0:b-pyramid={pyramid}:weightp=0:"
               "weightb=1:keyint=90:scenecut=0:partitions=none:direct=spatial")
-    return write_native_gop(dest, name, raw, count, params, preroll)
+    return write_native_gop(dest, name, raw, count, params, preroll, qp=qp)
 
 
 def write_b_two_l0(dest, test_pattern):
@@ -353,6 +354,53 @@ def write_b_three_l0(dest, test_pattern):
 
 
 
+def write_native_gop(dest, name, raw, count, params, preroll, *, qp=18):
+    video = dest / (name + ".mp4")
+    with TemporaryDirectory() as tmp:
+        source = Path(tmp) / "source.mp4"
+        ffmpeg("-f", "rawvideo", "-s", "640x360", "-pix_fmt", "yuv420p", "-r", "30",
+               "-i", "pipe:0", "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast",
+               "-qp", str(qp), "-x264-params", params, "-force_key_frames", f"expr:eq(n,{preroll})",
+               "-forced-idr", "1", source, data=raw[:345600] * preroll + raw)
+        seek_us = (preroll * 1_000_000 + 29) // 30
+        ffmpeg("-ss", f"{seek_us / 1_000_000:.6f}", "-i", source, "-c", "copy",
+               "-movflags", "empty_moov+default_base_moof+frag_every_frame", "-use_editlist", "0",
+               video)
+        packets = packet_hashes(video)
+        assert len(packets) == count and packets == packet_hashes(source)[-count:]
+    return video
+
+
+
+def write_b_earlier_l1(dest, test_pattern):
+    name = "b_earlier_l1"
+    video = write_b_gop(dest, test_pattern, name, 8, "normal",
+                        start_frame=45, preroll=6, bframes=3, qp=22)
+    units, slices = annex_b_units(video)
+    assert len(slices) == 8
+    index = slices[3]
+    raw = units[index]
+    # Start of CABAC is byte 6. Change only L1 list modification to select
+    # PicNum 2 twice, keeping L1[0] and the original CABAC payload intact.
+    assert raw[:6].hex() == "019e617449ff"
+    replacement = bytes.fromhex("019e6174f08124ff") + raw[6:]
+    (dest / (name + "_alternate.nal")).write_bytes(replacement)
+    alternate = b"".join(b"\x00\x00\x00\x01" + unit
+                         for unit in [*units[:index], replacement, *units[index + 1:]])
+
+    for suffix, size, opts in ((".yuv", 345600, ()),
+                               ("_coded.yuv", 353280, ("-apply_cropping", "0"))):
+        flags = ("-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
+        native = ffmpeg("-xerror", "-threads", "1", *opts, "-i", video, *flags)
+        changed = ffmpeg("-xerror", "-threads", "1", *opts, "-f", "h264", "-i", "pipe:0",
+                         *flags, data=alternate)
+        assert len(native) == len(changed) == 8 * size
+        assert native[:size] == changed[:size] and native[2 * size:] == changed[2 * size:]
+        assert sum(a != b for a, b in zip(native[size:2 * size], changed[size:2 * size])) == 6029
+        (dest / (name + suffix)).write_bytes(native)
+
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     test_pattern = "testsrc2=s=640x360:r=30"
@@ -386,6 +434,7 @@ def generate(dest):
     write_b_mmco1_pair(dest, test_pattern)
     write_p_mmco1_pair(dest, test_pattern)
     write_b_three_l0(dest, test_pattern)
+    write_b_earlier_l1(dest, test_pattern)
 
 
 if __name__ == "__main__":
