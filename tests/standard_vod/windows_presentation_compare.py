@@ -49,7 +49,7 @@ def main():
         report(dict(fps=fps, fixture_sha256=digest, files=len(files)))
         master = fixture / 'master.m3u8'
         for index in range(3):
-            order = VERSIONS if (fps == 25) == (index == 0) else VERSIONS[::-1]
+            order = VERSIONS if (fps == 25) == (index % 2 == 0) else VERSIONS[::-1]
             for version in order:
                 if version not in available:
                     continue
