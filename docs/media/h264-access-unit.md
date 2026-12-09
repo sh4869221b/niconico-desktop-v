@@ -19,6 +19,8 @@ FFmpeg 7.1.5とlibx264 r3108（`31e19f9`）で、合成 `testsrc2` 640×360・30
 | `p_mmco1_normal`・`p_mmco1_strict` | B ピラミッド設定が異なる未編集の合成6画像。厳格モードで P の短期参照除去から後続 B まで全画素が FFmpeg と一致します。 [参照の使用と除去の対照](h264-cabac-fourref.md#p-の単一-mmco-1) |
 | `b_mmco1_pair` | 未編集の合成7画像。既定厳格モードで参照 B の2件の除去と後続 B まで全画素が FFmpeg と一致します。 [両方を使ってから除去する対照](h264-cabac-b.md#参照-b-の連続する2件の-mmco-1) |
 | `b_three_l0` | 第3枠も使う参照 B と、その画像を参照する後続 B を含む未編集の合成7画像。既定厳格モードで FFmpeg と全画素が一致します。 [第3枠の独立対照](h264-cabac-b.md#参照-b-の-l0-3枠) |
+| `b_earlier_l1` | 厳格モードの未編集8画像。参照 B より先に表示する非参照 B が L1 第2枠を使い、同じグループの遅い側の B と後続参照も一致します。 [構文と独立対照](h264-cabac-b.md#参照-b-より先に表示する非参照-b) |
+| `testsrc2_default_25fps` | 既定の x264 High 25 fps の未編集12画像。既存の最終整列オプションで全画像が一致します。 [コーパス](h264-x264-verification.md#未編集の-640360-コーパス) |
 | `p_mmco1_pair` | 未編集の合成6画像。既定厳格モードで参照 P の2件の除去と後続 B まで全画素が FFmpeg と一致します。 [現在の L0 と後続画素の対照](h264-cabac-fourref.md#p-の連続する2件の-mmco-1) |
 
 破損対照は不正長、過大な型・サイズ拡張、SEIのエスケープ、短いUUID、末尾不正、SEIの予算、AUD順序、複数VCL、未対応SEIを検証します。表示タイミングSEIで失敗したPの後は、同じデコーダーで元のPを復号して参照を照合します。
@@ -76,7 +78,7 @@ Astra が FFmpeg の算術終端に計測を追加し、未編集の NAL を使�
 ```sh
 au_dir="$(mktemp -d)"
 python3 -B modules/media/testdata/avc_access_unit/generate.py "$au_dir"
-for name in default_x264 default_x264_four default_x264_shifted reference_b b_two_l0 p_mmco1_normal p_mmco1_strict b_mmco1_pair b_three_l0 p_mmco1_pair; do
+for name in default_x264 default_x264_four default_x264_shifted reference_b b_two_l0 p_mmco1_normal p_mmco1_strict b_mmco1_pair b_three_l0 b_earlier_l1 testsrc2_default_25fps p_mmco1_pair; do
   ffmpeg -nostdin -loglevel info -i "$au_dir/$name.mp4" \
     -c:v copy -bsf:v trace_headers -f null -
 done
@@ -87,3 +89,10 @@ NICO_AVC_ACCESS_UNIT_TESTDATA="$au_dir" \
 表示順の並べ替え、長期参照、対応する P・参照 B の範囲を超える適応マーキング、Bの参照リスト変更、複数スライスは対象外です。FFmpegとx264はオフラインで使用します。公開物はソース、試験、生成手順です。
 
 密な IDR のビン数制約と、独立に指定する処理枠は [CABAC のビン上限](h264-cabac-bin-budget.md) を参照してください。
+
+
+## アプリから利用する場合
+
+`25b3201b5af177e498316a35bf3937b383f6ebe0` を取り込んだデコーダーに対する今回の実行時差分は `avc_cabac_b.v`、`avc_cabac_b_spatial.v`、`avc_inter.v` の3ファイルです。既存の `media.new_avc_decoder(track)` と `AvcDecoder.decode(sample)` を使います。復号順は fMP4 の DTS 順を維持し、出力 PTS に基づいて表示を並べます。今回の早い側の B では最大2画像分の並べ替えが必要です。音声クロックと映像の表示時刻は呼び出し側で同期させます。整列は既定で厳格です。今回の通常 x264 合成系列が使う最終整列オプションは、呼び出し側が明示的に選びます。
+
+保存版 `e88c8513844fb710a7d8076a5f29ed0be3cbfa67` は別系統です。先に AVC の参照ウィンドウ、MMCO 1、境界強度、CABAC 整列・予算などの依存差分を確認し、AVC のパス単位で移植します。保存版に対する `git apply --check` では、この3ファイルすべてに競合があります。ループバックアプリの固定サンプル数・DTS/PTS・寸法チェックは別に検証する必要があります。アプリ、AAC、MP4 の実装は今回の差分に含まれていません。

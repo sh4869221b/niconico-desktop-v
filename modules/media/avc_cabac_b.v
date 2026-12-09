@@ -6,13 +6,15 @@ struct AvcBSliceHeader {
 	poc            AvcPoc0
 	spatial_direct bool
 	l0_slots       [3]int
-	l1_slot        int
+	l1_slots       [2]int
 	active_l0      int
+	active_l1      int
+	earlier_leaf   bool
 	marking        AvcReferenceMarking
 }
 
 // 7.3.3 and 8.2.4.2.3. The active default lists are disjoint:
-// up to three past L0 pictures and a single future L1 picture.
+// up to three past L0 pictures or up to two future L1 pictures.
 fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 	is_reference bool) !AvcBSliceHeader {
 	if r.ue()! != 0 || r.ue()! !in [u32(1), 6] || r.ue()! != pps.id {
@@ -44,10 +46,10 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 	}
 	syntax := avc_poc0_header(mut r, sps, pps)!
 	poc := syntax.derive_fields(sps.poc_bits, reference.pocs[0])!
-	// Only the later leaf is supported. An earlier leaf could require two
-	// pictures decoded ahead of it in output order instead of one.
-	if !is_reference && reference.latest_b && poc.first_field() <= reference.pocs[0].last_field() {
-		return error('High AVC dependent B must follow its reference B in picture order')
+	dependent := !is_reference && reference.latest_b
+	earlier_leaf := dependent && poc.last_field() < reference.pocs[0].first_field()
+	if dependent && !earlier_leaf && poc.first_field() <= reference.pocs[0].last_field() {
+		return error('High AVC dependent B overlaps its reference B in picture order')
 	}
 	past, future, past_count := avc_b_straddling_slots(reference, poc)!
 	spatial_direct := r.read(1)! != 0
@@ -68,8 +70,17 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 	} else {
 		AvcReferenceMarking{}
 	}
-	if l0 > 2 || l1 != 0 {
-		return error('High AVC B supports at most three L0 references and one L1 reference')
+	if l0 > 2 || l1 > 1 {
+		return error('High AVC B supports at most three L0 references and two L1 references')
+	}
+	if earlier_leaf {
+		if max_reorder < 2 || !spatial_direct || reference.count != 3 || past_count != 1
+			|| future[0] != 0 || reference.pocs[future[1]].last_field() != reference.b_group_end
+			|| l0 != 0 || l1 != 1 {
+			return error('High AVC earlier B requires one past and two future references with spatial direct and reorder depth two')
+		}
+	} else if l1 != 0 {
+		return error('High AVC B supports two L1 references only on an earlier dependent B')
 	}
 	if is_reference && reference.latest_b {
 		return error('High AVC reference B does not support nested reference B pictures')
@@ -100,17 +111,19 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 		poc:            poc
 		spatial_direct: spatial_direct
 		l0_slots:       past
-		l1_slot:        future
+		l1_slots:       future
 		active_l0:      int(l0) + 1
+		active_l1:      int(l1) + 1
+		earlier_leaf:   earlier_leaf
 		marking:        marking
 	}
 }
 
 // 8.2.4.2.3: the first default L0/L1 entries are the nearest past/future
 // pictures. Requiring both sides makes the identical-list swap inapplicable.
-fn avc_b_straddling_slots(reference AvcReference, poc AvcPoc0) !([3]int, int, int) {
+fn avc_b_straddling_slots(reference AvcReference, poc AvcPoc0) !([3]int, [2]int, int) {
 	mut past := [max_avc_cabac_references]int{init: -1}
-	mut future := -1
+	mut future := [-1, -1]!
 	mut past_count := 0
 	for slot in 0 .. reference.count {
 		candidate := reference.pocs[slot]
@@ -123,14 +136,18 @@ fn avc_b_straddling_slots(reference AvcReference, poc AvcPoc0) !([3]int, int, in
 			past[index] = slot
 			past_count++
 		} else if candidate.first_field() > poc.last_field() {
-			if future < 0 || candidate.first_field() < reference.pocs[future].first_field() {
-				future = slot
+			if future[0] < 0 || candidate.first_field() < reference.pocs[future[0]].first_field() {
+				future[1] = future[0]
+				future[0] = slot
+			} else if future[1] < 0
+				|| candidate.first_field() < reference.pocs[future[1]].first_field() {
+				future[1] = slot
 			}
 		} else {
 			return error('AVC B picture order does not lie strictly between its anchors')
 		}
 	}
-	if past_count == 0 || future < 0 {
+	if past_count == 0 || future[0] < 0 {
 		return error('AVC B picture order does not lie strictly between its anchors')
 	}
 	return [past[0], past[1], past[2]]!, future, past_count
@@ -342,28 +359,31 @@ fn avc_b_motion_grids(width int, height int) [2]AvcMotionGrid {
 }
 
 struct AvcBPartDeltas {
-	vectors    [4][2]AvcMotion // Partition, then reference list.
-	l0_indices [4]u8
+	vectors     [4][2]AvcMotion // Partition, then reference list.
+	ref_indices [4][2]u8
 }
 
 fn (mut models AvcCabacModels) b_mvd(mut a AvcCabac, partitions AvcBPartitions,
-	l0_active int, mut deltas [2]AvcMotionGrid) !AvcBPartDeltas {
+	active [2]int, mut deltas [2]AvcMotionGrid) !AvcBPartDeltas {
 	mut vectors := [4][2]AvcMotion{}
-	mut l0_indices := [4]u8{}
-	// All explicit L0 indices precede any MVD. Direct, skip and unused
-	// partitions leave ref_idx zero in this syntax grid.
-	if l0_active > 1 {
+	mut ref_indices := [4][2]u8{}
+	// Read each list's explicit indices before either list's MVD.
+	// Direct, skip and unused partitions leave the syntax context at zero.
+	for list, count in active {
+		if count == 1 {
+			continue
+		}
 		for index in 0 .. partitions.count {
 			part := partitions.parts[index]
-			if !part.mode.uses(0) {
+			if !part.mode.uses(list) {
 				continue
 			}
 			x := part.geometry.x / 4
 			y := part.geometry.y / 4
-			ref_idx := models.ref_index(mut a, deltas[0].at(x - 1, y).ref_idx, deltas[0].at(x,
-				y - 1).ref_idx, l0_active)!
-			l0_indices[index] = ref_idx
-			deltas[0].store_cell(part.geometry, AvcMotionCell{ ref_idx: ref_idx })
+			ref_idx := models.ref_index(mut a, deltas[list].at(x - 1, y).ref_idx, deltas[list].at(x,
+				y - 1).ref_idx, count)!
+			ref_indices[index][list] = ref_idx
+			deltas[list].store_cell(part.geometry, AvcMotionCell{ ref_idx: ref_idx })
 		}
 	}
 	// Read every partition for L0 before the first for L1.
@@ -383,36 +403,36 @@ fn (mut models AvcCabacModels) b_mvd(mut a AvcCabac, partitions AvcBPartitions,
 			}
 			deltas[list].store_cell(part.geometry, AvcMotionCell{
 				vector:  mvd
-				ref_idx: if list == 0 { l0_indices[index] } else { u8(0) }
+				ref_idx: ref_indices[index][list]
 			})
 			vectors[index][list] = mvd
 		}
 	}
-	return AvcBPartDeltas{vectors, l0_indices}
+	return AvcBPartDeltas{vectors, ref_indices}
 }
 
 fn avc_b_predict_motion(mode AvcCabacBMode, part AvcPartition, deltas [2]AvcMotion,
-	l0_idx u8, mut motion [2]AvcMotionGrid) [2]AvcMotion {
+	ref_indices [2]u8, mut motion [2]AvcMotionGrid) [2]AvcMotion {
 	mut vectors := [2]AvcMotion{}
 	for list in 0 .. 2 {
 		if mode.uses(list) {
-			ref_idx := if list == 0 { l0_idx } else { u8(0) }
+			ref_idx := ref_indices[list]
 			pred := motion[list].predict(part, false, ref_idx)
 			vectors[list] = AvcMotion{pred.x + deltas[list].x, pred.y + deltas[list].y}
 		}
 	}
-	avc_b_store_motion(mode, part, vectors, l0_idx, mut motion)
+	avc_b_store_motion(mode, part, vectors, ref_indices, mut motion)
 	return vectors
 }
 
 fn avc_b_store_motion(mode AvcCabacBMode, part AvcPartition, vectors [2]AvcMotion,
-	l0_idx u8, mut motion [2]AvcMotionGrid) {
+	ref_indices [2]u8, mut motion [2]AvcMotionGrid) {
 	for list in 0 .. 2 {
 		if mode.uses(list) {
 			motion[list].store_cell(part, AvcMotionCell{
 				vector:  vectors[list]
 				ready:   true
-				ref_idx: if list == 0 { l0_idx } else { u8(0) }
+				ref_idx: ref_indices[list]
 			})
 		} else {
 			// An unused list has refIdx=-1. Its neighbour is still
@@ -436,14 +456,14 @@ fn avc_b_partition_predictions(partitions AvcBPartitions, pos int, width int,
 		part := partitions.parts[index]
 		if part.mode == .direct {
 			vectors := spatial.region_vectors(collocated, index)
-			avc_b_store_motion(spatial.mode, part.geometry, vectors, spatial.l0_idx, mut
+			avc_b_store_motion(spatial.mode, part.geometry, vectors, spatial.ref_indices, mut
 				motion)
-			predictions[index] = AvcBPrediction{spatial.mode, vectors, spatial.l0_idx}
+			predictions[index] = AvcBPrediction{spatial.mode, vectors, spatial.ref_indices}
 		} else {
-			l0_idx := mvds.l0_indices[index]
+			indices := mvds.ref_indices[index]
 			vectors := avc_b_predict_motion(part.mode, part.geometry, mvds.vectors[index],
-				l0_idx, mut motion)
-			predictions[index] = AvcBPrediction{part.mode, vectors, l0_idx}
+				indices, mut motion)
+			predictions[index] = AvcBPrediction{part.mode, vectors, indices}
 		}
 	}
 	return predictions
@@ -497,11 +517,11 @@ fn (weights AvcBWeights) combine(part AvcPartition, stride int, packed []u8, mut
 struct AvcBBlend {
 	l0_pocs     [3]int
 	current_poc int
-	l1_poc      int
+	l1_pocs     [2]int
 	implicit    bool
 mut:
-	weights [3]AvcBWeights = [3]AvcBWeights{init: AvcBWeights{}}
-	ready   [3]bool
+	weights [3][2]AvcBWeights = [3][2]AvcBWeights{init: [2]AvcBWeights{init: AvcBWeights{}}}
+	ready   [3][2]bool
 	y       []u8 = []u8{len: 256}
 	cb      []u8 = []u8{len: 64}
 	cr      []u8 = []u8{len: 64}
@@ -515,23 +535,23 @@ fn (mut blend AvcBBlend) predict(anchors [2]VideoFrame, part AvcPartition,
 		cb.pixels, mut cr.pixels)!
 	if prediction.mode == .bi {
 		// Leave the POC difference unused until the first Bi partition.
-		idx := prediction.l0_idx
-		if blend.implicit && !blend.ready[idx] {
-			blend.weights[idx] = avc_b_implicit_weights(blend.l0_pocs[idx], blend.current_poc,
-				blend.l1_poc)!
-			blend.ready[idx] = true
+		l0, l1 := prediction.ref_indices[0], prediction.ref_indices[1]
+		if blend.implicit && !blend.ready[l0][l1] {
+			blend.weights[l0][l1] = avc_b_implicit_weights(blend.l0_pocs[l0], blend.current_poc,
+				blend.l1_pocs[l1])!
+			blend.ready[l0][l1] = true
 		}
 		avc_predict_partition_into(anchors[1], part, prediction.vectors[1], policy, true, mut
 			blend.y, mut blend.cb, mut blend.cr)!
 		chroma := AvcPartition{part.x / 2, part.y / 2, part.width / 2, part.height / 2}
-		blend.weights[idx].combine(part, y.stride, blend.y, mut y.pixels)
-		blend.weights[idx].combine(chroma, cb.stride, blend.cb, mut cb.pixels)
-		blend.weights[idx].combine(chroma, cr.stride, blend.cr, mut cr.pixels)
+		blend.weights[l0][l1].combine(part, y.stride, blend.y, mut y.pixels)
+		blend.weights[l0][l1].combine(chroma, cb.stride, blend.cb, mut cb.pixels)
+		blend.weights[l0][l1].combine(chroma, cr.stride, blend.cr, mut cr.pixels)
 	}
 }
 
 fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReference,
-	options AvcDecoderOptions) !AvcDecodedPicture {
+	options AvcDecoderOptions, earlier_leaf_used bool) !AvcDecodedPicture {
 	is_reference := nal[0] & 0x60 != 0
 	if sample.sync {
 		if is_reference {
@@ -541,19 +561,28 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	}
 	mut header := avc_cabac_vcl_reader(nal)!
 	slice := avc_cabac_b_header(mut header, sps, pps, reference, is_reference)!
-	future := slice.l1_slot
+	if slice.earlier_leaf && earlier_leaf_used {
+		return error('High AVC B already decoded the earlier picture in this reference group')
+	}
 	width := sps.mb_width * 16
 	height := sps.mb_height * 16
+	active := [slice.active_l0, slice.active_l1]!
 	mut l0_pocs := [3]int{}
-	for index in 0 .. slice.active_l0 + 1 {
-		slot := if index == slice.active_l0 { future } else { slice.l0_slots[index] }
-		anchor := reference.frames[slot]
-		if anchor.width != width || anchor.height != height || anchor.y.len != width * height
-			|| anchor.cb.len != width * height / 4 || anchor.cr.len != width * height / 4 {
-			return error('invalid stored AVC B reference plane geometry')
-		}
-		if index < slice.active_l0 {
-			l0_pocs[index] = reference.pocs[slot].first_field()
+	mut l1_pocs := [2]int{}
+	for list, count in active {
+		for index in 0 .. count {
+			slot := if list == 0 { slice.l0_slots[index] } else { slice.l1_slots[index] }
+			anchor := reference.frames[slot]
+			if anchor.width != width || anchor.height != height || anchor.y.len != width * height
+				|| anchor.cb.len != width * height / 4 || anchor.cr.len != width * height / 4 {
+				return error('invalid stored AVC B reference plane geometry')
+			}
+			poc := reference.pocs[slot].first_field()
+			if list == 0 {
+				l0_pocs[index] = poc
+			} else {
+				l1_pocs[index] = poc
+			}
 		}
 	}
 	blocks := sps.mb_width * sps.mb_height
@@ -570,7 +599,7 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	mut blend := AvcBBlend{
 		l0_pocs:     l0_pocs
 		current_poc: slice.poc.first_field()
-		l1_poc:      reference.pocs[future].first_field()
+		l1_pocs:     l1_pocs
 		implicit:    pps.weighted_bipred == 2
 	}
 	mut states := []AvcCabacBState{len: blocks}
@@ -605,7 +634,7 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			filter_intra[pos] = true
 			// Intra is spatially available in both grids, with no reference.
 			avc_b_store_motion(mode, avc_p_partition(pos, sps.mb_width, 0, 0), [2]AvcMotion{},
-				0, mut motion)
+				[2]u8{}, mut motion)
 		} else {
 			partitions := models.b_partitions(mut a, mb_type, pos, sps.mb_width)!
 			// A change in direct inference would affect transform signalling.
@@ -614,7 +643,7 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			} else {
 				u8(0)
 			}
-			mvds := models.b_mvd(mut a, partitions, slice.active_l0, mut deltas)!
+			mvds := models.b_mvd(mut a, partitions, active, mut deltas)!
 
 			res := if mode == .skip {
 				AvcCabacInterResidual{}
@@ -629,7 +658,8 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 				collocated, mvds, mut motion)
 			for index in 0 .. partitions.count {
 				prediction := predictions[index]
-				anchors := [reference.frames[slice.l0_slots[prediction.l0_idx]], reference.frames[future]]!
+				anchors := [reference.frames[slice.l0_slots[prediction.ref_indices[0]]],
+					reference.frames[slice.l1_slots[prediction.ref_indices[1]]]]!
 				blend.predict(anchors, partitions.parts[index].geometry, prediction, sps.motion, mut
 					y, mut cb, mut cr)!
 			}
@@ -664,9 +694,10 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 		[]u8{}
 	}
 	return AvcDecodedPicture{
-		frame:    avc_cabac_frame(sample, width, height, y.pixels, cb.pixels, cr.pixels)
-		poc:      slice.poc
-		col_zero: col_zero
-		marking:  slice.marking
+		frame:     avc_cabac_frame(sample, width, height, y.pixels, cb.pixels, cr.pixels)
+		poc:       slice.poc
+		col_zero:  col_zero
+		marking:   slice.marking
+		earlier_b: slice.earlier_leaf
 	}
 }

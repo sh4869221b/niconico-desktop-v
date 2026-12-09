@@ -24,9 +24,9 @@ fn avc_colocated_zero_masks(l0 AvcMotionGrid, l1 AvcMotionGrid, mb_width int, mb
 }
 
 struct AvcBPrediction {
-	mode    AvcCabacBMode
-	vectors [2]AvcMotion
-	l0_idx  u8
+	mode        AvcCabacBMode
+	vectors     [2]AvcMotion
+	ref_indices [2]u8
 }
 
 // 8.4.1.2.2: use the smallest available reference index per list.
@@ -53,16 +53,20 @@ fn avc_b_spatial_prediction(part AvcPartition, motion [2]AvcMotionGrid) AvcBPred
 	} else {
 		AvcCabacBMode.l1
 	}
-	return AvcBPrediction{mode, vectors, u8(if indices[0] < 0 { 0 } else { indices[0] })}
+	return AvcBPrediction{mode, vectors, [
+		u8(if indices[0] < 0 { 0 } else { indices[0] }),
+		u8(if indices[1] < 0 { 0 } else { indices[1] }),
+	]!}
 }
 
 fn (prediction AvcBPrediction) region_vectors(colocated u8, region int) [2]AvcMotion {
 	mut vectors := prediction.vectors
 	if colocated & u8(1 << region) != 0 {
-		if prediction.l0_idx == 0 {
-			vectors[0] = AvcMotion{}
+		for list, index in prediction.ref_indices {
+			if index == 0 {
+				vectors[list] = AvcMotion{}
+			}
 		}
-		vectors[1] = AvcMotion{}
 	}
 	return vectors
 }
@@ -74,9 +78,9 @@ fn avc_b_direct_colocated(slice AvcBSliceHeader, sps Sps, reference AvcReference
 	if !sps.direct_8x8 {
 		return error('High AVC CABAC B direct requires 8x8 inference at macroblock ${pos}')
 	}
-	masks := reference.col_zero[slice.l1_slot]
+	masks := reference.col_zero[slice.l1_slots[0]]
 	if masks.len != sps.mb_width * sps.mb_height {
-		return error('High AVC CABAC B spatial direct needs validated co-located P metadata')
+		return error('High AVC CABAC B spatial direct needs validated co-located reference metadata')
 	}
 	return masks[pos]
 }

@@ -123,21 +123,22 @@ def packet_hashes(video):
     return [packet["data_hash"] for packet in json.loads(data)["packets"]]
 
 
-def write_b_gop(dest, test_pattern, name, count, pyramid, *, start_frame=48, preroll=7, refs=2):
+def write_b_gop(dest, test_pattern, name, count, pyramid, *, start_frame=48, preroll=7, refs=2,
+                bframes=2, qp=18):
     raw = ffmpeg("-f", "lavfi", "-i", test_pattern + f",trim=start_frame={start_frame},setpts=PTS-STARTPTS",
                  "-frames:v", str(count), "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1")
-    params = (f"threads=1:ref={refs}:bframes=2:b-adapt=0:b-pyramid={pyramid}:weightp=0:"
+    params = (f"threads=1:ref={refs}:bframes={bframes}:b-adapt=0:b-pyramid={pyramid}:weightp=0:"
               "weightb=1:keyint=90:scenecut=0:partitions=none:direct=spatial")
-    return write_native_gop(dest, name, raw, count, params, preroll)
+    return write_native_gop(dest, name, raw, count, params, preroll, qp=qp)
 
 
-def write_native_gop(dest, name, raw, count, params, preroll):
+def write_native_gop(dest, name, raw, count, params, preroll, *, qp=18):
     video = dest / (name + ".mp4")
     with TemporaryDirectory() as tmp:
         source = Path(tmp) / "source.mp4"
         ffmpeg("-f", "rawvideo", "-s", "640x360", "-pix_fmt", "yuv420p", "-r", "30",
                "-i", "pipe:0", "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast",
-               "-qp", "18", "-x264-params", params, "-force_key_frames", f"expr:eq(n,{preroll})",
+               "-qp", str(qp), "-x264-params", params, "-force_key_frames", f"expr:eq(n,{preroll})",
                "-forced-idr", "1", source, data=raw[:345600] * preroll + raw)
         seek_us = (preroll * 1_000_000 + 29) // 30
         ffmpeg("-ss", f"{seek_us / 1_000_000:.6f}", "-i", source, "-c", "copy",
@@ -367,6 +368,34 @@ def write_b_three_l0(dest, test_pattern):
         (dest / (name + suffix)).write_bytes(native)
 
 
+def write_b_earlier_l1(dest, test_pattern):
+    name = "b_earlier_l1"
+    video = write_b_gop(dest, test_pattern, name, 8, "normal",
+                        start_frame=45, preroll=6, bframes=3, qp=22)
+    units, slices = annex_b_units(video)
+    assert len(slices) == 8
+    index = slices[3]
+    raw = units[index]
+    # Start of CABAC is byte 6. Change only L1 list modification to select
+    # PicNum 2 twice, keeping L1[0] and the original CABAC payload intact.
+    assert raw[:6].hex() == "019e617449ff"
+    replacement = bytes.fromhex("019e6174f08124ff") + raw[6:]
+    (dest / (name + "_alternate.nal")).write_bytes(replacement)
+    alternate = b"".join(b"\x00\x00\x00\x01" + unit
+                         for unit in [*units[:index], replacement, *units[index + 1:]])
+
+    for suffix, size, opts in ((".yuv", 345600, ()),
+                               ("_coded.yuv", 353280, ("-apply_cropping", "0"))):
+        flags = ("-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
+        native = ffmpeg("-xerror", "-threads", "1", *opts, "-i", video, *flags)
+        changed = ffmpeg("-xerror", "-threads", "1", *opts, "-f", "h264", "-i", "pipe:0",
+                         *flags, data=alternate)
+        assert len(native) == len(changed) == 8 * size
+        assert native[:size] == changed[:size] and native[2 * size:] == changed[2 * size:]
+        assert sum(a != b for a, b in zip(native[size:2 * size], changed[size:2 * size])) == 6029
+        (dest / (name + suffix)).write_bytes(native)
+
+
 CORPUS_BOUNDED = ("threads=1:ref=2:bframes=2:b-adapt=0:b-pyramid=normal:"
                   "weightp=0:weightb=1:keyint=90:scenecut=0:partitions=none:direct=spatial")
 
@@ -379,22 +408,23 @@ def write_x264_corpus(dest):
         ("automaton", "cellauto=s=640x360:r=30:random_seed=7"),
     )
     for source_name, source in sources:
-        for name, settings in (
-            ("default", ()),
-            ("bounded", ("-preset", "veryfast", "-qp", "18", "-x264-params", CORPUS_BOUNDED)),
-        ):
-            video = dest / f"corpus_{source_name}_{name}.mp4"
-            # Encode directly into the test container. Do not pick stop-bit
-            # phase, retry with other settings, or edit the encoder's packets.
-            ffmpeg("-f", "lavfi", "-i", source, "-frames:v", "12", "-pix_fmt", "yuv420p",
-                   "-c:v", "libx264", "-profile:v", "high", *settings,
-                   "-movflags", "empty_moov+default_base_moof+frag_every_frame", video)
-            for suffix, size, opts in ((".yuv", 345600, ()),
-                                       ("_coded.yuv", 353280, ("-apply_cropping", "0"))):
-                pixels = ffmpeg("-xerror", "-threads", "1", *opts, "-i", video, "-pix_fmt",
-                                "yuv420p", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
-                assert len(pixels) == 12 * size
-                video.with_name(video.stem + suffix).write_bytes(pixels)
+        write_corpus_video(dest / f"corpus_{source_name}_default.mp4", source, ())
+        write_corpus_video(dest / f"corpus_{source_name}_bounded.mp4", source,
+                           ("-preset", "veryfast", "-qp", "18", "-x264-params", CORPUS_BOUNDED))
+    write_corpus_video(dest / "testsrc2_default_25fps.mp4", "testsrc2=s=640x360:r=25", ())
+
+
+def write_corpus_video(video, source, settings):
+    # Encode directly into the test container, preserving all native packets.
+    ffmpeg("-f", "lavfi", "-i", source, "-frames:v", "12", "-pix_fmt", "yuv420p",
+           "-c:v", "libx264", "-profile:v", "high", *settings,
+           "-movflags", "empty_moov+default_base_moof+frag_every_frame", video)
+    for suffix, size, opts in ((".yuv", 345600, ()),
+                               ("_coded.yuv", 353280, ("-apply_cropping", "0"))):
+        pixels = ffmpeg("-xerror", "-threads", "1", *opts, "-i", video, "-pix_fmt",
+                        "yuv420p", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
+        assert len(pixels) == 12 * size
+        video.with_name(video.stem + suffix).write_bytes(pixels)
 
 
 def write_dense_idr_control(video, expected_bytes, bins):
@@ -467,6 +497,7 @@ def generate(dest):
         write_p_mmco1(dest, test_pattern, pyramid)
     write_b_mmco1_pair(dest, test_pattern)
     write_b_three_l0(dest, test_pattern)
+    write_b_earlier_l1(dest, test_pattern)
     write_p_mmco1_pair(dest, test_pattern)
     write_x264_corpus(dest)
     write_dense_idr_limit_cases(dest)
