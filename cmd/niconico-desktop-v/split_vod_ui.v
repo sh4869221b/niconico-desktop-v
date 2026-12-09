@@ -216,6 +216,7 @@ fn (mut view SplitVodView) open_local(path string) {
 		view.x264_tail_compat))
 	$if local_vod_ui_probe ? {
 		if view.local_probe != unsafe { nil } {
+			view.playback.schedule_trace = view.local_probe.schedule_trace
 			view.local_probe.opened()
 		}
 	}
@@ -303,6 +304,9 @@ fn (mut view SplitVodView) init(window &ui.Window) {
 	if view.local_mode {
 		$if local_vod_ui_probe ? {
 			view.local_probe = new_local_vod_ui_probe()
+			if view.local_probe != unsafe { nil } && view.local_probe.schedule_trace {
+				view.local_probe.set_schedule(mut graphics)
+			}
 		}
 		return
 	}
@@ -361,6 +365,11 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 		playback.queue.set_running(false)
 	}
 	read := playback.queue.read_frames()
+	$if local_vod_ui_probe ? {
+		if view.local_probe != unsafe { nil } && view.local_probe.schedule_trace {
+			view.local_probe.draw_timing(read, playback.queue.is_starved())
+		}
+	}
 	// Written can change on the producer thread. Load it after the consumed
 	// cursor, which cannot include samples from any earlier written position.
 	written := i64(stdatomic.load_u64(&playback.queue.written))
@@ -374,6 +383,11 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 	if state.configured
 		&& (view.started || written >= split_vod_preroll || state.preroll_blocked || state.finished) {
 		if picture := playback.take(state.origin + read) {
+			$if local_vod_ui_probe ? {
+				if view.local_probe != unsafe { nil } && view.local_probe.schedule_trace {
+					view.local_probe.upload_started = local_probe_now()
+				}
+			}
 			fill_demo_rgba(picture.frame, mut view.rgba)
 			mut graphics := window.get_ui().gg
 			graphics.update_pixel_data(view.texture, view.rgba.data)
@@ -447,6 +461,9 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 		label.set_text(stage)
 		$if local_vod_ui_probe ? {
 			if view.local_probe != unsafe { nil } {
+				if view.local_probe.schedule_trace && stage == '再生完了' {
+					view.local_probe.schedule_result(mut playback)
+				}
 				view.local_probe.stage(stage, read, written)
 			}
 		}

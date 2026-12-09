@@ -1,0 +1,67 @@
+name: V 0.5.3 D3D11 schedule experiment
+
+on:
+  push:
+    branches: [feat/v053-d3d11-schedule-20261209]
+
+permissions:
+  contents: read
+
+jobs:
+  local:
+    if: github.repository == 'sh4869221b/niconico-desktop-v'
+    runs-on: windows-2022
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      FONT_SHA256: 68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5
+      FFMPEG_SHA256: 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare the pinned development toolchain
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          $mingw = 'C:\mingw64\bin'
+          $gcc = Join-Path $mingw 'gcc.exe'
+          if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
+          python -B tools/toolchain/development.py setup
+
+      - name: Build one D3D11 diagnostic player
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tool = 'tools/toolchain/development.py'
+          $root = Join-Path $env:RUNNER_TEMP 'local-d3d11'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "NICO_LOCAL_SCREEN_ROOT=$root"
+          $exe = Join-Path $root 'NiconicoDesktopV.exe'
+          $screenFlags = @('-no-prod-options', '-arch', 'amd64', '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm')
+          python -B $tool build --d3d11 --output $exe -- @screenFlags -d local_vod_ci -d local_vod_ui_probe -showcc
+
+      - name: Prepare independent reference tools and font
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:NICO_LOCAL_SCREEN_ROOT
+          $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
+          if ((Get-FileHash -LiteralPath $font -Algorithm SHA256).Hash -ine $env:FONT_SHA256) { throw 'Test font SHA-256 mismatch' }
+          $archive = Join-Path $root 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $env:FFMPEG_SHA256) { throw 'Test FFmpeg archive SHA-256 mismatch' }
+          7z x $archive "-o$root" -y
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $root 'ffmpeg-9.1-essentials_build/bin')
+          python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
+
+      - name: Pair D3D11 pacing variants and check the playback reference
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No interactive Windows desktop for the screen check' }
+          git rev-parse HEAD
+          python -B tests/standard_vod/windows_schedule.py $env:NICO_LOCAL_SCREEN_ROOT

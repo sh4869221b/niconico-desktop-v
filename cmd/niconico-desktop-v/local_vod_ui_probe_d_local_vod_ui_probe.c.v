@@ -1,6 +1,7 @@
 module main
 
 import gg
+import math
 import os
 import time
 import ui
@@ -14,6 +15,7 @@ fn new_local_vod_ui_probe() &LocalVodUiProbe {
 	mut probe := &LocalVodUiProbe{
 		file:           file
 		software_clock: os.getenv('NICO_LOCAL_VOD_UI_SOFTWARE_CLOCK') == '1'
+		schedule_trace: os.getenv('NICO_D3D11_SCHEDULE_TRACE') == '1'
 	}
 	probe.log('probe_init')
 	probe.file.flush()
@@ -39,6 +41,14 @@ fn (mut probe LocalVodUiProbe) log(line string) {
 fn (mut probe LocalVodUiProbe) opened() {
 	probe.id = 0
 	probe.committed = 0
+	probe.draw_at = 0
+	probe.previous_read = 0
+	probe.active_draws = 0
+	probe.multi_tick_draws = 0
+	probe.draw_over_33ms = 0
+	probe.max_draw_gap = 0
+	probe.starved_draws = 0
+	probe.max_upload = 0
 	probe.log('opened ${local_probe_now()}')
 	probe.file.flush()
 }
@@ -79,6 +89,9 @@ fn (mut probe LocalVodUiProbe) sample(window &ui.Window, read i64, written i64, 
 }
 
 fn (mut probe LocalVodUiProbe) picture(picture SplitVodPicture, origin i64, read i64) {
+	if probe.schedule_trace {
+		probe.max_upload = math.max(probe.max_upload, local_probe_now() - probe.upload_started)
+	}
 	probe.id = int((picture.at - origin) / (picture.end - picture.at)) + 1
 	probe.at = picture.at
 	probe.end = picture.end
@@ -115,6 +128,46 @@ fn (mut probe LocalVodUiProbe) before_draw() {
 		probe.log('commit ${probe.id} ${probe.at} ${probe.end} ${probe.origin + probe.read} ${probe.canvas_at}')
 		probe.painted = false
 	}
+}
+
+fn (mut probe LocalVodUiProbe) set_schedule(mut graphics gg.Context) {
+	$if windows && sokol_d3d11 ? {
+		if probe.software_clock && os.getenv('NICO_D3D11_PRESENT_PACE_ONLY') == '1' {
+			// Sokol already owns the initialized DXGI swap interval. This
+			// changes only gg's additional frame budget in the probe.
+			graphics.config = gg.Config{
+				...graphics.config
+				swap_interval: 0
+			}
+		}
+	}
+	probe.log('schedule_config ${graphics.config.swap_interval} ${graphics.window.swap_interval}')
+}
+
+fn (mut probe LocalVodUiProbe) draw_timing(read i64, starved bool) {
+	now := local_probe_now()
+	if probe.draw_at != 0 && read > probe.previous_read {
+		gap := now - probe.draw_at
+		probe.active_draws++
+		if read - probe.previous_read > stream_aac_frames {
+			probe.multi_tick_draws++
+		}
+		if gap >= 33_333_334 {
+			probe.draw_over_33ms++
+		}
+		probe.max_draw_gap = math.max(probe.max_draw_gap, gap)
+	}
+	if starved {
+		probe.starved_draws++
+	}
+	probe.draw_at = now
+	probe.previous_read = read
+}
+
+fn (mut probe LocalVodUiProbe) schedule_result(mut playback SplitVodPlayback) {
+	playback.lock.lock()
+	defer { playback.lock.unlock() }
+	probe.log('schedule ${playback.expired_ready} ${playback.expired_late} ${probe.active_draws} ${probe.multi_tick_draws} ${probe.draw_over_33ms} ${probe.max_draw_gap} ${probe.starved_draws} ${probe.max_upload}')
 }
 
 fn (mut probe LocalVodUiProbe) start_clock(queue &StreamAudioQueue, epoch &StreamEpoch, generation u64) {

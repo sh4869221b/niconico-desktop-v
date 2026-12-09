@@ -214,11 +214,14 @@ def summarize(trace, observed, fps, pause, resume):
     return output
 
 
-def play(desktop, app, font, master, folder, fps, software, *, capture_paused_palette=True):
+def play(desktop, app, font, master, folder, fps, software, *, capture_paused_palette=True, schedule=None):
     folder.mkdir()
     trace = Trace(folder / 'frames.tsv')
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_LOCAL_VOD_UI_TRACE=str(trace.path),
                NICO_LOCAL_VOD_UI_SOFTWARE_CLOCK='1' if software else '0')
+    if schedule is not None:
+        env.update(NICO_D3D11_SCHEDULE_TRACE='1',
+                   NICO_D3D11_PRESENT_PACE_ONLY=str(int(schedule == 'present-only')))
     screen = Screen(desktop)
     hwnd = None
     result = {'fps': fps, 'clock': 'software-null' if software else 'WASAPI'}
@@ -279,6 +282,16 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
             stage = trace.last('stage')
             if stage and stage[-1] == '再生完了':
                 assert pause and resume
+                if schedule is not None:
+                    config = tuple(map(int, trace.last('schedule_config')))
+                    assert config == (int(schedule == 'baseline'), 1), config
+                    stats = tuple(map(int, trace.last('schedule')))
+                    names = ('expired_queued_before_deadline', 'expired_queued_after_deadline',
+                             'advancing_draws', 'draws_spanning_multiple_ticks',
+                             'advancing_draw_gaps_over_33ms', 'max_advancing_draw_gap_ns',
+                             'pcm_starved_draws', 'max_convert_upload_ns')
+                    result.update(zip(names, stats, strict=True))
+                    result['gg_software_interval'], result['sokol_swap_interval'] = config
                 return dict(result, **summarize(trace, observed, fps, pause, resume),
                             desktop_marker_samples=screen.counts, marker_ids_sampled=len(observed),
                             first_bad_strip=screen.first_bad_strip, paused_client_palette=paused_palette)

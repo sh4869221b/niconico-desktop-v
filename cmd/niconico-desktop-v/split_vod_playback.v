@@ -9,9 +9,10 @@ const split_vod_preroll = 9600
 const split_vod_max_ticks = i64(u64(1) << 45)
 
 struct SplitVodPicture {
-	frame media.VideoFrame
-	at    i64 // Absolute source position in 48 kHz frames.
-	end   i64
+	frame     media.VideoFrame
+	at        i64 // Absolute source position in 48 kHz frames.
+	end       i64
+	queued_at i64 // Audio cursor at publication when schedule tracing is enabled.
 }
 
 @[heap]
@@ -36,6 +37,9 @@ mut:
 	failure         string
 	retry_id        u64
 	retry_pressed   bool
+	schedule_trace  bool
+	expired_ready   int
+	expired_late    int
 }
 
 struct SplitVodSnapshot {
@@ -67,6 +71,15 @@ fn (mut p SplitVodPlayback) take(position i64) ?SplitVodPicture {
 		if position < picture.end {
 			p.leased = true
 			return picture
+		}
+		$if local_vod_ui_probe ? {
+			if p.schedule_trace {
+				if picture.queued_at < picture.end {
+					p.expired_ready++
+				} else {
+					p.expired_late++
+				}
+			}
 		}
 		$if stream_trace ? {
 			println('split skip ${picture.at} ${position}')
@@ -299,7 +312,18 @@ fn (mut p SplitVodPlayback) accept_picture(mut mux SplitVodMux, event media.VodS
 		return error('分離VODの映像形式または時刻が不正です。')
 	}
 	p.lock.lock()
-	p.pictures << SplitVodPicture{frame, first, last}
+	mut queued_at := i64(0)
+	$if local_vod_ui_probe ? {
+		if p.schedule_trace {
+			queued_at = p.origin + p.queue.read_frames()
+		}
+	}
+	p.pictures << SplitVodPicture{
+		frame:     frame
+		at:        first
+		end:       last
+		queued_at: queued_at
+	}
 	p.lock.unlock()
 	mux.video_end = last
 }
