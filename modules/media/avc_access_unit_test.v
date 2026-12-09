@@ -1,5 +1,6 @@
 module media
 
+import crypto.sha256
 import encoding.binary
 import os
 
@@ -80,7 +81,7 @@ fn test_avc_au_rejects_bad_length_order_and_delimiter() {
 	}
 	avc_au_test_reject(avc_au_test_pack([sei], 4), 'AVC access unit is missing its slice NAL')
 	for tail in [idr, sei, aud] {
-		avc_au_test_reject(avc_au_test_pack([idr, tail], 4), 'AVC access unit must end with its single slice NAL')
+		avc_au_test_reject(avc_au_test_pack([idr, tail], 4), 'AVC access unit allows only filler after its single slice NAL')
 	}
 	for first in [aud, sei] {
 		avc_au_test_reject(avc_au_test_pack([first, aud, idr], 4), 'AVC access unit delimiter must be first')
@@ -128,6 +129,30 @@ fn test_avc_au_rejects_unknown_malformed_and_oversize_sei() {
 	mut nals := [][]u8{len: max_avc_access_unit_nals, init: small}
 	nals << vcl
 	avc_au_test_reject(avc_au_test_pack(nals, 4), 'AVC access unit exceeds the NAL count limit')
+}
+
+fn test_avc_au_accepts_only_bounded_filler_after_the_slice() ! {
+	idr := [u8(0x65), 0x80]
+	filler := [u8(12), 0xff, 0xff, 0x80]
+	empty_filler := [u8(12), 0x80]
+	for width in [1, 2, 4] {
+		sample := Sample{
+			data: avc_au_test_pack([idr, filler, empty_filler], width)
+		}
+		assert avc_sample_nal(sample, width)! == idr
+	}
+	avc_au_test_reject(avc_au_test_pack([filler, idr], 4), 'AVC filler must follow its slice NAL')
+	for invalid in [[u8(0x2c), 0x80], [u8(12), 0x81], [u8(12), 0xfe, 0x80]] {
+		avc_au_test_reject(avc_au_test_pack([idr, invalid], 4), 'invalid AVC filler NAL')
+	}
+	avc_au_test_reject(avc_au_test_pack([idr, filler, idr], 4), 'AVC access unit allows only filler after its single slice NAL')
+	mut bounded := [idr]
+	for _ in 1 .. max_avc_access_unit_nals {
+		bounded << filler
+	}
+	assert avc_sample_nal(Sample{ data: avc_au_test_pack(bounded, 4) }, 4)! == idr
+	bounded << empty_filler
+	avc_au_test_reject(avc_au_test_pack(bounded, 4), 'AVC access unit exceeds the NAL count limit')
 }
 
 fn avc_au_test_load(dir string, name string, count int) !(Track, []Sample) {
@@ -425,6 +450,149 @@ fn test_avc_au_720p_limits_and_failed_retry() ! {
 		'invalid or truncated AVC NAL length')
 	retry := decoder.decode(p)!
 	assert retry.pts == p.pts && retry.width == 1280 && retry.height == 720
+}
+
+fn test_avc_au_native_filler_preserves_the_strict_cabac_result() ! {
+	dir := os.getenv('NICO_AVC_STRICT_INTEROP_TESTDATA')
+	if dir == '' {
+		return
+	}
+	name := 'strict_filler'
+	count, reason := avc_au_test_corpus_prefix(dir, name, 9, AvcDecoderOptions{})!
+	assert count == 2 && reason == 'nonzero codec alignment padding'
+	for opts in [
+		AvcDecoderOptions{
+			allow_x264_cabac_padding_bit: true
+		},
+		AvcDecoderOptions{
+			allow_x264_cabac_final_alignment_bit: true
+		},
+	] {
+		n, stopped := avc_au_test_corpus_prefix(dir, name, 9, opts)!
+		assert n == 9, stopped
+	}
+}
+
+fn test_avc_au_first_idr_transport_and_stop_boundary_are_independent() ! {
+	dir := os.getenv('NICO_AVC_STRICT_INTEROP_TESTDATA')
+	if dir == '' {
+		return
+	}
+	for label, name in {
+		'360_scroll': 'corpus_scroll_default'
+		'720_low':    'low'
+		'720_medium': 'medium'
+	} {
+		hd := label.starts_with('720')
+		source := if hd {
+			os.getenv('NICO_AVC_CABAC_720P_TESTDATA')
+		} else {
+			os.getenv('NICO_AVC_ACCESS_UNIT_TESTDATA')
+		}
+		track, samples := avc_au_test_load(source, name, if hd { 24 } else { 12 })!
+		lines := os.read_lines(os.join_path(dir, label + '.txt'))!
+		assert lines.len == 7
+		sample := samples[0]
+		nal := avc_sample_nal(sample, 4)!
+		assert sha256.sum(sample.data).hex() == lines[0]
+		assert sha256.sum(nal).hex() == lines[1]
+		offset := lines[2].int()
+		assert nal == sample.data[offset..offset + lines[3].int()]
+		assert offset + nal.len == sample.data.len
+		rbsp := avc_cabac_vcl_reader(nal)!
+		assert rbsp.data.len == lines[4].int()
+		stop, width := lines[5].int(), lines[6].int()
+		assert stop + width + 1 == rbsp.data.len * 8
+		assert nal.last() & u8(1 << width) != 0 && nal.last() & u8((1 << width) - 1) == 1
+
+		pixels := os.read_bytes(os.join_path(source, name + '.yuv'))!
+		coded := if hd { pixels } else { os.read_bytes(os.join_path(source, name + '_coded.yuv'))! }
+		visible_samples := if hd { 1382400 } else { 345600 }
+		coded_samples := if hd { 1382400 } else { 353280 }
+		luma := visible_samples * 2 / 3
+		chroma_end := luma + luma / 4
+
+		mut aligned := nal.clone()
+		aligned[aligned.len - 1] &= 0xfe
+		mut extra_word := aligned.clone()
+		extra_word << [u8(0), 0, 3]
+		mut missing_stop := nal.clone()
+		missing_stop[missing_stop.len - 1] ^= u8(1 << width)
+		mut other_alignment := nal.clone()
+		other_alignment[other_alignment.len - 1] |= 2
+		mut garbage := aligned.clone()
+		garbage << u8(0x80)
+		mut misplaced_marker := nal.clone()
+		misplaced_marker << [u8(0), 0, 3]
+		mut overclaim := avc_au_test_pack([nal], 4)
+		binary.big_endian_put_u32(mut overclaim, u32(nal.len + 1))
+		for policy in 0 .. 3 {
+			mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
+				allow_cabac_720p:                     hd
+				allow_x264_cabac_padding_bit:         policy == 1
+				allow_x264_cabac_final_alignment_bit: policy == 2
+			})!
+			variants := if policy == 0 {
+				avc_au_test_decode_reject(mut decoder, sample, 'nonzero codec alignment padding')
+				[aligned, extra_word]
+			} else {
+				[nal, aligned, extra_word]
+			}
+			for accepted in variants {
+				frame := decoder.decode(Sample{
+					...sample
+					data: avc_au_test_pack([
+						accepted,
+					], 4)
+				})!
+				assert frame.pts == sample.pts && frame.timescale == sample.timescale
+				assert frame.width == if hd {
+					1280
+				} else {
+					640
+				}
+				assert frame.height == if hd {
+					720
+				} else {
+					360
+				}
+				assert frame.y == pixels[..luma] && frame.cb == pixels[luma..chroma_end]
+				assert frame.cr == pixels[chroma_end..visible_samples]
+				ref := decoder.reference or { return error('missing verified IDR reference') }
+				stored := ref.frames[0]
+				assert stored.y.len + stored.cb.len + stored.cr.len == coded_samples
+				if !hd {
+					avc_au_test_pixels(stored, coded[..coded_samples], 368)
+				} else {
+					assert stored == frame
+				}
+			}
+			for malformed in [
+				AvcInteropInvalid{missing_stop, if hd {
+					'invalid AVC CABAC terminating bit'
+				} else {
+					'High AVC CABAC slice end does not match picture geometry'
+				}},
+				AvcInteropInvalid{other_alignment, 'nonzero codec alignment padding'},
+				AvcInteropInvalid{garbage, 'invalid AVC CABAC trailing zero words'},
+				AvcInteropInvalid{misplaced_marker, 'nonzero codec alignment padding'},
+			] {
+				avc_au_test_decode_reject(mut decoder, Sample{
+					...sample
+					data: avc_au_test_pack([
+						malformed.nal,
+					], 4)
+				}, malformed.reason)
+			}
+			avc_au_test_decode_reject(mut decoder, Sample{ ...sample, data: overclaim },
+				'invalid or truncated AVC NAL length')
+		}
+	}
+}
+
+struct AvcInteropInvalid {
+	nal    []u8
+	reason string
 }
 
 fn test_avc_au_dense_idr_bin_budget_and_strict_zero_words() ! {
