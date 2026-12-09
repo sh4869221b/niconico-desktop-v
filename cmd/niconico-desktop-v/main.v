@@ -276,7 +276,7 @@ fn (desktop &Desktop) layout() &ui.Stack {
 									action('player', if desktop.fixture {
 											'プレイヤーを開く'
 										} else {
-											'公開動画の再生は未対応'
+											'配信未接続・形式未確認'
 										}, desktop.open_player),
 									action('description-links', '概要欄のリンク',
 										desktop.show_description_links),
