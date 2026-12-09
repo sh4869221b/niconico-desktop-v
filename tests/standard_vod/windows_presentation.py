@@ -255,7 +255,7 @@ def summarize(trace, observed, fps, pause, resume, *, picture_count=None,
 
 def play(desktop, app, font, master, folder, fps, software, *, capture_paused_palette=True,
          picture_count=None, exercise_pause=True, selected_ids=(), capture_screen=True,
-         frame_trace=False, report_ids=False, settle_seconds=0):
+         frame_trace=False, report_ids=False, settle_seconds=0, clock_compare=None):
     folder.mkdir()
     trace = Trace(folder / 'frames.tsv')
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_LOCAL_VOD_UI_TRACE=str(trace.path),
@@ -264,6 +264,10 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
         env['NICO_LOCAL_VOD_FRAME_TRACE'] = '1'
     else:
         env.pop('NICO_LOCAL_VOD_FRAME_TRACE', None)
+    if clock_compare is not None:
+        env['NICO_LOCAL_VOD_CLOCK_COMPARE'] = clock_compare
+    else:
+        env.pop('NICO_LOCAL_VOD_CLOCK_COMPARE', None)
     screen = Screen(desktop) if capture_screen else None
     video_capture = Screen(desktop, 840, 610) if capture_screen and selected_ids else None
     hwnd = None

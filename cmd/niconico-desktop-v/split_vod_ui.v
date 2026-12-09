@@ -364,6 +364,11 @@ fn (mut view SplitVodView) draw(window &ui.Window) {
 		playback.queue.set_running(false)
 	}
 	read := playback.queue.read_frames()
+	$if vod_dxgi_trace ? {
+		if view.local_probe != unsafe { nil } && view.local_probe.clock_trace != unsafe { nil } {
+			view.local_probe.clock_trace.draw(read)
+		}
+	}
 	// Written can change on the producer thread. Load it after the consumed
 	// cursor, which cannot include samples from any earlier written position.
 	written := i64(stdatomic.load_u64(&playback.queue.written))

@@ -22,6 +22,15 @@ fn new_local_vod_ui_probe() &LocalVodUiProbe {
 			}
 			local_vod_present_trace = probe.frame_trace
 		}
+		mode := os.getenv('NICO_LOCAL_VOD_CLOCK_COMPARE')
+		if probe.software_clock && mode in ['block', 'elapsed'] {
+			probe.clock_trace = &LocalVodClockTrace{
+				elapsed: mode == 'elapsed'
+				ticks: []LocalVodClockTick{cap: 65_536}
+				draws: []LocalVodClockDraw{cap: 16_384}
+			}
+			probe.log('clock_compare ${mode}')
+		}
 	}
 	probe.log('probe_init')
 	probe.file.flush()
@@ -47,11 +56,21 @@ fn (mut probe LocalVodUiProbe) log(line string) {
 fn (mut probe LocalVodUiProbe) opened() {
 	probe.id = 0
 	probe.committed = 0
+	$if vod_dxgi_trace ? {
+		if probe.clock_trace != unsafe { nil } {
+			probe.clock_trace.started = true
+		}
+	}
 	probe.log('opened ${local_probe_now()}')
 	probe.file.flush()
 }
 
 fn (mut probe LocalVodUiProbe) control(running bool, read i64) {
+	$if vod_dxgi_trace ? {
+		if probe.clock_trace != unsafe { nil } {
+			probe.log('clock_control ${int(running)} ${read} ${time.sys_mono_now()}')
+		}
+	}
 	probe.log('control ${int(running)} ${read} ${local_probe_now()}')
 	probe.file.flush()
 }
@@ -135,6 +154,12 @@ fn (mut probe LocalVodUiProbe) before_draw() {
 fn (mut probe LocalVodUiProbe) start_clock(queue &StreamAudioQueue, epoch &StreamEpoch, generation u64) {
 	probe.log('software_clock ${local_probe_now()}')
 	probe.file.flush()
+	$if vod_dxgi_trace ? {
+		if probe.clock_trace != unsafe { nil } {
+			probe.clock = spawn local_vod_compare_clock(queue, epoch, generation, mut probe.clock_trace)
+			return
+		}
+	}
 	probe.clock = spawn local_probe_software_clock(queue, epoch, generation)
 }
 
@@ -167,6 +192,9 @@ fn (mut probe LocalVodUiProbe) close() {
 		if probe.frame_trace != unsafe { nil } {
 			local_vod_present_trace = unsafe { nil }
 			probe.dump_frame_trace()
+		}
+		if probe.clock_trace != unsafe { nil } {
+			probe.dump_clock_trace()
 		}
 	}
 	probe.file.close()

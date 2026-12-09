@@ -1,0 +1,75 @@
+name: V 0.5.3 Windows B-frame null clock comparison
+
+on:
+  push:
+    branches: [feat/v053-b-clock-20261209]
+
+permissions:
+  contents: read
+
+jobs:
+  playback:
+    if: github.repository == 'sh4869221b/niconico-desktop-v'
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      FONT_SHA256: 68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare pinned compiler and the diagnostic Present callback
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected verify checkout' }
+          $mingw = 'C:\mingw64\bin'
+          if ((& (Join-Path $mingw 'gcc.exe') -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
+          $root = Join-Path $env:RUNNER_TEMP 'v053-b-pair'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "NICO_PAIR_ROOT=$root"
+          git rev-parse HEAD
+          python -B tools/toolchain/development.py --root (Join-Path $root 'toolchain') setup
+          python -B tests/standard_vod/prepare_dxgi_probe.py (Join-Path $root 'toolchain/distribution/v/thirdparty/sokol/sokol_app.h')
+
+      - name: Build the pinned public generator and independent reference decoder
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:NICO_PAIR_ROOT
+          $bash = 'C:\msys64\usr\bin\bash.exe'
+          $env:MSYSTEM = 'MSYS'
+          & $bash -c 'export PATH=/usr/bin:$PATH; if ! command -v make >/dev/null || ! command -v pkg-config >/dev/null; then pacman -S --needed --noconfirm make pkgconf; fi'
+          $archive = Join-Path $root 'nasm-2.16.03-win64.zip'
+          Invoke-WebRequest -Uri 'https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-win64.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine '3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6') { throw 'NASM archive SHA-256 mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $root
+          $env:PATH = (Join-Path $root 'nasm-2.16.03') + ';' + $env:PATH
+          $env:NICO_GENERATOR_ROOT = Join-Path $root 'generator'
+          & $bash -c 'export PATH=/usr/bin:$PATH; export CC=/c/mingw64/bin/gcc.exe; bash tests/standard_vod/build_b16_generator.sh "$(cygpath "$NICO_GENERATOR_ROOT")"'
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $env:NICO_GENERATOR_ROOT 'install/bin')
+          python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
+
+      - name: Build one D3D11 binary for baseline and frame tracing
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:NICO_PAIR_ROOT
+          $tool = 'tools/toolchain/development.py'
+          $flags = @('-no-prod-options', '-arch', 'amd64', '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm')
+          python -B $tool --root (Join-Path $root 'toolchain') build --d3d11 --output (Join-Path $root 'NiconicoDesktopV.exe') -- @flags -d local_vod_ci -d local_vod_ui_probe -d vod_dxgi_trace -enable-globals -showcc
+
+      - name: Compare block and elapsed clocks without desktop capture
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No interactive hosted Windows desktop' }
+          $root = $env:NICO_PAIR_ROOT
+          $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
+          if ((Get-FileHash -LiteralPath $font -Algorithm SHA256).Hash -ine $env:FONT_SHA256) { throw 'Test font SHA-256 mismatch' }
+          ffmpeg -version | Select-Object -First 1
+          python -B tests/standard_vod/windows_clock_compare.py $root
