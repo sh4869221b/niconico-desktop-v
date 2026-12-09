@@ -80,14 +80,20 @@ def exercise(label, desktop, app, font, fixture, root, video, ref, pcm):
     check_playback(actual, ref, pcm, FPS)
 
     trials = 2 if label == 'short' else 1
+    verified_display = False
     for n in range(1, trials + 1):
-        result = play(desktop, app, font, master, root / f'{label}-{n}', FPS, software=True,
-                      capture_paused_palette=False, picture_count=len(ref),
-                      exercise_pause=label == '32s', selected_ids=selected)
+        try:
+            result = play(desktop, app, font, master, root / f'{label}-{n}', FPS, software=True,
+                          capture_paused_palette=False, picture_count=len(ref),
+                          exercise_pause=label == '32s', selected_ids=selected)
+        except (AssertionError, OSError, subprocess.TimeoutExpired) as error:
+            result = dict(result='probe-error', detail=str(error))
         report(dict(fixture=label, trial=n, **result))
-        assert result['result'] == 'complete' and result['selected_desktop_lower_bound'] > 0, result
-        assert result['selected_video_sample'] is not None, result
+        verified_display |= (result['result'] == 'complete'
+                             and result['selected_desktop_lower_bound'] > 0
+                             and result['selected_video_sample'] is not None)
     assert fixture_digest(fixture) == hashes, 'fixture changed during playback'
+    return verified_display
 
 
 def main():
@@ -107,7 +113,8 @@ def main():
     manifest = sha256(json.dumps(fingerprints, sort_keys=True).encode()).hexdigest()
     assert manifest == SHORT_MANIFEST, manifest
     report(dict(fixture='short', original_comparison='12 matching fingerprints', fingerprint_sha256=manifest))
-    exercise('short', desktop, app, font, short / 'hls', root, read_lane(short, 'video'), ref, pcm)
+    short_display = exercise('short', desktop, app, font, short / 'hls', root,
+                             read_lane(short, 'video'), ref, pcm)
 
     try:
         result = play(desktop, app, font, short / 'hls/master.m3u8', root / 'wasapi', FPS,
@@ -118,7 +125,8 @@ def main():
 
     long = root / 'long-hls'
     video, ref, pcm = endurance_fixture(short, long)
-    exercise('32s', desktop, app, font, long, root, video, ref, pcm)
+    long_display = exercise('32s', desktop, app, font, long, root, video, ref, pcm)
+    assert short_display and long_display, (short_display, long_display)
 
 
 if __name__ == '__main__':

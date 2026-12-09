@@ -78,6 +78,7 @@ class Screen:
 
     def __init__(self, desktop, width=78, height=8):
         self.desktop = desktop
+        self.width, self.height = width, height
         self.dc = desktop.user.GetDC(None)
         self.mem = desktop.gdi.CreateCompatibleDC(self.dc) if self.dc else None
         self.bitmap = desktop.gdi.CreateCompatibleBitmap(self.dc, width, height) if self.mem else None
@@ -113,15 +114,28 @@ class Screen:
         self.counts['valid_marker'] += 1
         return sum(1 << bit for bit, value in enumerate(bits) if value)
 
-    def video_colors(self, hwnd):
+    def video_colors(self, hwnd, number):
         user, gdi = self.desktop.user, self.desktop.gdi
         rect = w.RECT()
         at = w.POINT(0, 0)
-        if (not self.dc or user.GetForegroundWindow() != hwnd
+        if (not self.original or user.GetForegroundWindow() != hwnd
                 or not user.GetClientRect(hwnd, c.byref(rect))
                 or not user.ClientToScreen(hwnd, c.byref(at))):
             return set()
-        colors = {gdi.GetPixel(self.dc, at.x + rect.right * x // 16, at.y + rect.bottom * y // 16)
+        width, height = rect.right, rect.bottom
+        if not (90 <= width <= self.width and 16 <= height <= self.height):
+            return set()
+        # Use one DWM snapshot for both the marker and the video. Repeated
+        # screen GetPixel calls can span most of the short playback.
+        if not gdi.BitBlt(self.mem, 0, 0, width, height, self.dc, at.x, at.y, 0x00CC0020):
+            return set()
+        marker = [gdi.GetPixel(self.mem, 15 + 6 * i, 8) for i in range(13)]
+        if marker[0] != 0xFF00FF or marker[-1] != 0xFF00FF:
+            return set()
+        expected = [0xFFFFFF if number & (1 << bit) else 0 for bit in range(11)]
+        if marker[1:-1] != expected:
+            return set()
+        colors = {gdi.GetPixel(self.mem, width * x // 16, height * y // 16)
                   for y in range(7, 11) for x in range(5, 12)}
         return colors - {0xFFFFFFFF}
 
@@ -244,6 +258,7 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_LOCAL_VOD_UI_TRACE=str(trace.path),
                NICO_LOCAL_VOD_UI_SOFTWARE_CLOCK='1' if software else '0')
     screen = Screen(desktop)
+    video_capture = Screen(desktop, 840, 610) if selected_ids else None
     hwnd = None
     result = {'fps': fps, 'clock': 'software-null' if software else 'WASAPI'}
     process = subprocess.Popen([app, '--local-split-vod'], env=env,
@@ -258,6 +273,11 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
         if float(ready[-1]) != 1:
             return dict(result, result='desktop-scale-unverified', scale=ready[-1])
         desktop.user.SetForegroundWindow(hwnd)
+        if video_capture is not None:
+            composed = wait(process, trace, lambda: screen.sample(hwnd) == 0, 5)
+            if composed is None:
+                return dict(result, result='composed-window-not-ready',
+                            desktop_marker_samples=screen.counts, first_bad_strip=screen.first_bad_strip)
         field_x, field_y, open_x, open_y, pause_x, pause_y = map(int, ready[:-1])
         desktop.click(hwnd, field_x, field_y)
         for ch in str(master):
@@ -275,9 +295,9 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
             number = screen.sample(hwnd)
             if number:
                 observed.setdefault(number, time.perf_counter_ns())
-                if selected_video_sample is None and number in selected_ids:
-                    colors = screen.video_colors(hwnd)
-                    if len(colors) >= 4 and screen.sample(hwnd) == number:
+                if video_capture is not None and selected_video_sample is None and number in selected_ids:
+                    colors = video_capture.video_colors(hwnd, number)
+                    if len(colors) >= 4:
                         selected_video_sample = {'picture_id': number, 'distinct_video_colors': len(colors)}
             trace.poll()
             now = time.monotonic()
@@ -329,6 +349,8 @@ def play(desktop, app, font, master, folder, fps, software, *, capture_paused_pa
             process.kill()
         process.wait(timeout=6)
         screen.close()
+        if video_capture is not None:
+            video_capture.close()
 
 
 def probe_window(desktop, app, font, folder):
