@@ -1,8 +1,10 @@
-name: Native player smoke
+name: V 0.5.3 development smoke
 
 on:
   push:
-    branches: [feat/v-reference-b-app]
+    branches: [dev/v0.5.3]
+  pull_request:
+    branches: [dev/v0.5.3]
 
 permissions:
   contents: read
@@ -16,148 +18,76 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            v_archive: v_linux.zip
-            v_sha256: 86caf9e70c3342d48ef19eb4f6c47b709f18c90ae86255520d5c29df6b482e23
-          - runner: windows-2022
-            v_archive: v_windows.zip
-            v_sha256: 5f1d619b6b04a2b54b4ad21826a25bdcba2acf75a941c8f72fc95672b6b064ca
+        runner: [ubuntu-24.04, windows-2022]
     defaults:
       run:
         shell: pwsh
-    env:
-      V_VERSION: '0.5.2'
-      V_REVISION: 7647ce1c6fad63b5578bc07883139906de74b2f8
-      UI_REVISION: 2f6fd14e67cf3da8cae1dff162493b762ffc8289
-      GIT_TERMINAL_PROMPT: '0'
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Verify the checked-out commit
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $revision = git rev-parse HEAD
-          if ($revision -cne $env:GITHUB_SHA) { throw 'Checkout does not match the workflow commit' }
-
-      - name: Test PCM trace comparison
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          python -B -m unittest discover -s tests/audio_gap
-
-      - name: Install Linux build headers
+      - name: Install Linux build headers and reference tools
         if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev libasound2-dev
+          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev libasound2-dev ffmpeg
 
-      - name: Set up Windows x64 GCC
+      - name: Select Windows x64 GCC
         if: runner.os == 'Windows'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $mingw = 'C:\mingw64\bin'
           $gcc = Join-Path $mingw 'gcc.exe'
-          if (-not (Test-Path -LiteralPath $gcc -PathType Leaf)) {
-            throw 'The hosted runner did not provide MinGW-w64 at C:\mingw64\bin'
-          }
-          $target = & $gcc -dumpmachine
-          if ($target -ne 'x86_64-w64-mingw32') {
-            throw "Expected the hosted runner's x64 MinGW GCC, got $target"
-          }
-          & $gcc --version
+          if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
 
-      - name: Verify V distribution and check out official UI
-        env:
-          V_ARCHIVE: ${{ matrix.v_archive }}
-          V_SHA256: ${{ matrix.v_sha256 }}
+      - name: Prepare the pinned development toolchain
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $archive = Join-Path $env:RUNNER_TEMP $env:V_ARCHIVE
-          $distribution = Join-Path $env:RUNNER_TEMP 'v-distribution'
-          $modules = Join-Path $env:RUNNER_TEMP 'v-modules'
-          $ui = Join-Path $modules 'ui'
-          $env:VMODULES = $modules
-          New-Item -ItemType Directory -Path $ui | Out-Null
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          python -B tools/toolchain/development.py setup
 
-          $url = "https://github.com/vlang/v/releases/download/$env:V_VERSION/$env:V_ARCHIVE"
-          Invoke-WebRequest -Uri $url -OutFile $archive
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $env:V_SHA256) {
-            throw 'V distribution SHA-256 mismatch'
-          }
-          if ($IsLinux) {
-            unzip -q $archive -d $distribution
-          } else {
-            Expand-Archive -LiteralPath $archive -DestinationPath $distribution
-          }
-          $compiler = Join-Path $distribution 'v'
-          $binary = Join-Path $compiler $(if ($IsWindows) { 'v.exe' } else { 'v' })
-          $version = & $binary version
-          if ($version -notmatch $env:V_REVISION.Substring(0, 7)) {
-            throw "Unexpected V revision in $version"
-          }
-          Write-Host $version
-
-          git init --quiet $ui
-          git -C $ui fetch --no-tags --depth=1 https://github.com/vlang/ui.git $env:UI_REVISION
-          git -C $ui checkout --quiet --detach FETCH_HEAD
-          $revision = git -C $ui rev-parse HEAD
-          if ($revision -cne $env:UI_REVISION) { throw 'Unexpected official UI revision' }
-
-          Add-Content -LiteralPath $env:GITHUB_PATH -Value $compiler
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "VMODULES=$modules"
-
-      - name: Run core unit tests
+      - name: Run module, player and PCM tests
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          v -cc gcc test modules/app modules/niconico modules/media modules/danmaku
-
-      - name: Run native player and library tests on the host
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
-          foreach ($test in @(
-            'modules/librarymodel/model_test.v',
-            'modules/librarymodel/store_test.v',
-            'cmd/niconico-desktop-v/library_view_test.v',
-            'cmd/niconico-desktop-v/player_test.v'
-          )) {
-            Write-Host "Running $test"
-            v -cc gcc -path "$modules|@vlib|@vmodules" $test
-          }
-          v -cc gcc -d demo_audio -d demo_reference_b -path "$modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
-          if ($IsLinux) {
-            foreach ($variant in @('demo_360p', 'demo_native_preview', 'demo_multiref', 'demo_fourref', 'demo_b_preview')) {
-              v -cc gcc -d demo_audio -d $variant -path "$modules|@vlib|@vmodules" cmd/niconico-desktop-v/player_test.v
-            }
+          $tool = 'tools/toolchain/development.py'
+          $reference = @()
+          if ($IsLinux) { $reference = @('-d', 'media_reference') }
+          if ($IsWindows) { $env:NICO_LOCAL_VOD_WINDOWS_TEST = $env:RUNNER_TEMP }
+          python -B $tool v -- -cc gcc @reference test modules
+          python -B $tool v -- -cc gcc -d demo_audio test cmd/niconico-desktop-v
+          python -B -m unittest discover -s tests/audio_gap
+          $variants = @('demo_reference_b', 'demo_earlier_b')
+          if ($IsLinux) { $variants += @('demo_360p', 'demo_native_preview', 'demo_multiref', 'demo_fourref', 'demo_b_preview') }
+          foreach ($variant in $variants) {
+            Write-Output "Player fixture: $variant"
+            python -B $tool v -- -cc gcc -d demo_audio -d $variant cmd/niconico-desktop-v/player_test.v
           }
 
-      - name: Build and inspect Windows x64 player
-        if: runner.os == 'Windows'
+      - name: Build the application with the default renderer
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $modules = Join-Path $env:GITHUB_WORKSPACE 'modules'
-          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
-          foreach ($variant in @('reference-b', 'stock')) {
-            $flags = @()
-            if ($variant -eq 'reference-b') { $flags = @('-d', 'demo_reference_b') }
-            v -arch amd64 -cc gcc -cflags '-static' -d demo_audio @flags -path "$modules|@vlib|@vmodules" -o $exe cmd/niconico-desktop-v
-
-            $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
-            try {
-              if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }
-              $reader.BaseStream.Position = 0x3c
-              $header = $reader.ReadUInt32()
-              $reader.BaseStream.Position = $header
-              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
-                throw 'Expected an x64 PE header'
+          $tool = 'tools/toolchain/development.py'
+          if ($IsWindows) {
+            foreach ($variant in @('stock', 'reference-b')) {
+              $exe = Join-Path $env:RUNNER_TEMP "NiconicoDesktopV-$variant.exe"
+              $flags = @()
+              if ($variant -eq 'reference-b') { $flags = @('--', '-d', 'demo_reference_b') }
+              python -B $tool build --output $exe @flags
+              $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+              try {
+                if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }
+                $reader.BaseStream.Position = 0x3c
+                $reader.BaseStream.Position = $reader.ReadUInt32()
+                if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Expected Windows x64' }
+                Write-Output "Windows x64 PE header verified ($variant)"
+              } finally {
+                $reader.Dispose()
               }
-              Write-Host "Windows x64 PE executable verified ($variant)"
-            } finally {
-              $reader.Dispose()
             }
+          } else {
+            python -B $tool build --output (Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV')
           }

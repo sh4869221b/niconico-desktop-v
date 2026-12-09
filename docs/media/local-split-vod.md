@@ -13,13 +13,11 @@ AVC のアクセスユニットでは、既存の単一スライスの直後に�
 
 ## 再現
 
-V 0.5.2 (`7647ce1`) と公式 `vlang/ui` の `2f6fd14e67cf3da8cae1dff162493b762ffc8289` を使用する。Linux のビルドは通常の UI/ALSA 開発ヘッダーと、`linux/openat2.h` を含む Linux UAPI ヘッダーが必要。GUI 照合は追加で FFmpeg、ffprobe、Python 3 と NumPy、Xvfb、xdotool、日本語フォントを使用する。
+[V 0.5.3 の隔離セットアップ](../development.md)を使用する。Linux のビルドは通常の UI/ALSA 開発ヘッダーと、`linux/openat2.h` を含む Linux UAPI ヘッダーが必要。GUI 照合は追加で FFmpeg、ffprobe、Python 3 と NumPy、Xvfb、xdotool、日本語フォントを使用する。
 
 ```sh
-v -cc gcc test modules/localvod modules/media/local_hls_test.v modules/media/avc_access_unit_test.v
-v -prod -cc gcc -cflags '-fno-lto' -d demo_audio -d stream_trace \
-  -d builtin_writeln_should_write_at_once -path "$PWD/modules|@vlib|@vmodules" \
-  -o /tmp/NiconicoDesktopV cmd/niconico-desktop-v
+python3 -B tools/toolchain/development.py v -- -cc gcc test modules/localvod modules/media/local_hls_test.v modules/media/avc_access_unit_test.v
+python3 -B tools/toolchain/development.py build --output /tmp/NiconicoDesktopV -- -d stream_trace -d builtin_writeln_should_write_at_once
 python3 -B tests/standard_vod/local_gui.py --player /tmp/NiconicoDesktopV \
   --font /path/to/NotoSansCJKjp-Regular.otf --output /tmp/nico-local-gui-check
 ```

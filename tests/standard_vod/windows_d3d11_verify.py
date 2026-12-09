@@ -77,12 +77,16 @@ def rgb_string(color):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
-    root = parser.parse_args().root.resolve()
+    parser.add_argument('--single', action='store_true', help='check only the patched V 0.5.3 build once per rate')
+    args = parser.parse_args()
+    root = args.root.resolve()
     font = root / 'NotoSansCJKjp-Regular.otf'
     desktop = Desktop()
 
+    variants = ('0.5.3-cache',) if args.single else VARIANTS
+    patterns = variants if args.single else (NEGATIVE, *VARIANTS[1:])
     failed = False
-    for variant in (NEGATIVE, *VARIANTS[1:]):
+    for variant in patterns:
         result = observe_pattern(desktop, root / variant / 'D3D11Pattern.exe', root,
                                  negative=variant == NEGATIVE)
         passed = (result['pattern_valid_samples'] == 0 if variant == NEGATIVE
@@ -91,7 +95,7 @@ def main():
         report(dict(variant=variant, pattern_passed=passed, **result))
         failed |= not passed
 
-    for variant in VARIANTS:
+    for variant in variants:
         binary = root / variant / 'NiconicoDesktopV.exe'
         result = probe_window(desktop, binary, font, root)
         report(dict(variant=variant, **result))
@@ -104,8 +108,9 @@ def main():
         digest = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
         report(dict(fps=fps, fixture_sha256=digest, fixture_files=len(hashes)))
         master = fixture / 'master.m3u8'
-        first = VARIANTS if fps == 25 else VARIANTS[::-1]
-        for trial, order in enumerate((first, first[::-1]), 1):
+        first = variants if fps == 25 else variants[::-1]
+        orders = (first,) if args.single else (first, first[::-1])
+        for trial, order in enumerate(orders, 1):
             for variant in order:
                 binary = root / variant / 'NiconicoDesktopV.exe'
                 folder = root / f'{variant}-{fps}-{trial}'
@@ -122,7 +127,7 @@ def main():
         assert fixture_digest(fixture) == hashes, 'comparison material changed during playback'
 
     master = root / 'fixture-25' / 'master.m3u8'
-    for variant in (VARIANTS[0], VARIANTS[1]):
+    for variant in (() if args.single else VARIANTS[:2]):
         binary = root / variant / 'NiconicoDesktopV.exe'
         try:
             result = play(desktop, binary, font, master, root / f'wasapi-{variant}',

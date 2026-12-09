@@ -1,0 +1,126 @@
+"""Set up and use the pinned Linux/Windows x64 development compiler."""
+
+from argparse import ArgumentParser, REMAINDER
+from hashlib import file_digest, sha256
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import tempfile
+from urllib.request import urlopen
+
+from prepare_v053_d3d11 import PATCHED_SHA, SHADER, prepare as prepare_windows
+
+
+PROJECT = Path(__file__).resolve().parents[2]
+VERSION = '0.5.3'
+V_REVISION = 'c53fad065b549fcb50406f59aeea1b1c320541af'
+UI_REVISION = '1042ba31b0d4b07eca0b221f58bcc5940a2307f8'
+UI_URL = 'https://github.com/vlang/ui.git'
+LINUX_ZIP_SHA = 'e4af4b5a14bba7c070e1a0fdf504b28e96ed9a040a7c6ffdbe7d4c9fed7501e7'
+MODULE_PATH = f'{PROJECT / "modules"}|@vlib|@vmodules'
+BUILD_FLAGS = ('-prod', '-cc', 'gcc', '-cflags', '-fno-lto', '-d', 'demo_audio')
+
+
+def compiler_env(root):
+    env = dict(os.environ)
+    for name in ('VFLAGS', 'VCACHE', 'VMODULES', 'V3CACHE', 'VTMP'):
+        env.pop(name, None)
+    env.update(VMODULES=str(root / 'modules'), VCACHE=str(root / 'vcache'),
+               V3CACHE=str(root / 'v3cache'), VTMP=str(root / 'tmp'))
+    return env
+
+
+def checked_compiler(root, env):
+    windows = os.name == 'nt'
+    binary = root / 'distribution' / 'v' / ('v.exe' if windows else 'v')
+    version = subprocess.check_output([binary, 'version'], env=env, text=True).strip()
+    if version.split() != ['V', VERSION, V_REVISION[:7]]:
+        raise ValueError(f'Unexpected compiler: {version}')
+    if windows:
+        if sha256((root / 'distribution' / SHADER).read_bytes()).hexdigest() != PATCHED_SHA:
+            raise ValueError('Unexpected installed Windows shader SHA-256')
+    return binary, version
+
+
+def setup(root, archive):
+    windows = os.name == 'nt'
+    if platform.system() not in ('Linux', 'Windows') or platform.machine().lower() not in ('amd64', 'x86_64'):
+        raise ValueError('The pinned setup supports Linux x64 and Windows x64')
+    if root.exists():
+        raise ValueError(f'Setup destination already exists: {root}')
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.setup-', dir=root.parent) as temp:
+        work = Path(temp)
+        stage = work / 'toolchain'
+        stage.mkdir()
+        if archive is None:
+            filename = 'v_windows.zip' if windows else 'v_linux.zip'
+            archive = work / filename
+            with urlopen(f'https://github.com/vlang/v/releases/download/{VERSION}/{filename}', timeout=60) as response:
+                with archive.open('wb') as output:
+                    shutil.copyfileobj(response, output)
+        distribution = stage / 'distribution'
+        if windows:
+            prepare_windows(archive, distribution)
+        else:
+            with archive.open('rb') as source:
+                if file_digest(source, 'sha256').hexdigest() != LINUX_ZIP_SHA:
+                    raise ValueError('Unexpected Linux V ZIP SHA-256')
+            subprocess.run(['unzip', '-q', archive, '-d', distribution], check=True)
+
+        ui = stage / 'modules' / 'ui'
+        ui.mkdir(parents=True)
+        git = ['git', '-C', str(ui)]
+        subprocess.run([*git, 'init', '--quiet'], check=True)
+        subprocess.run([*git, 'config', 'core.autocrlf', 'false'], check=True)
+        subprocess.run([*git, 'fetch', '--no-tags', '--depth=1', UI_URL, UI_REVISION], check=True)
+        subprocess.run([*git, 'checkout', '--quiet', '--detach', 'FETCH_HEAD'], check=True)
+        if subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip() != UI_REVISION:
+            raise ValueError('Unexpected official UI revision')
+        subprocess.run([*git, 'apply', PROJECT / 'tools/toolchain/ui-v053-compat.patch'], check=True)
+        for name in ('vcache', 'v3cache', 'tmp'):
+            (stage / name).mkdir()
+        _, version = checked_compiler(stage, compiler_env(stage))
+        stage.rename(root)
+    print(f'{version}, official UI {UI_REVISION} with compatibility patch')
+    print(f'Development toolchain ready at {root}')
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, default=PROJECT / '.toolchain' / f'v{VERSION}')
+    commands = parser.add_subparsers(dest='command', required=True)
+    provision = commands.add_parser('setup', help='prepare a new isolated compiler and official UI')
+    provision.add_argument('--archive', type=Path, help='use an already downloaded official ZIP')
+    run = commands.add_parser('v', help='run the pinned compiler with the project module path')
+    run.add_argument('flags', nargs=REMAINDER)
+    build = commands.add_parser('build', help='build the native app')
+    build.add_argument('--output', type=Path, required=True)
+    build.add_argument('--d3d11', action='store_true', help='explicitly select Windows D3D11')
+    build.add_argument('flags', nargs=REMAINDER)
+    args = parser.parse_args()
+    root = args.root.resolve()
+    if args.command == 'setup':
+        setup(root, args.archive)
+        return 0
+    if not root.is_dir():
+        parser.error(f'Run setup first for {root}')
+    env = compiler_env(root)
+    binary, version = checked_compiler(root, env)
+    flags = args.flags[1:] if args.flags[:1] == ['--'] else args.flags
+    if args.command == 'build':
+        if args.d3d11 and os.name != 'nt':
+            parser.error('--d3d11 is for Windows builds')
+        output = args.output.resolve()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        backend = ('-d', 'sokol_d3d11') if args.d3d11 else ()
+        flags = [*BUILD_FLAGS, *backend, *flags, '-o', output, PROJECT / 'cmd/niconico-desktop-v']
+        print(f'Building {output.name} with {version} ({"D3D11" if args.d3d11 else "default backend"})',
+              flush=True)
+    return subprocess.run([binary, '-path', MODULE_PATH, *flags], env=env, cwd=PROJECT).returncode
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

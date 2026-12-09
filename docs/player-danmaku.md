@@ -11,11 +11,11 @@
 
 ## 検証方法
 
-[ステレオ合成デモのビルド手順](player-controls-stereo.md)と同じ V `7647ce1` と公式 `vlang/ui` `2f6fd14` を使います。コメント JSON の実装には、この V から呼べる標準ライブラリの `x.json2` を使います。
+[現行の開発環境](development.md)の V 0.5.3 を使います。コメント JSON の実装には標準ライブラリの `x.json2` を使います。
 
 ```sh
-v -d media_reference test modules/app modules/niconico modules/media modules/danmaku
-v -path "$PWD/modules|@vlib|@vmodules" -cc gcc cmd/niconico-desktop-v/player_test.v
+python3 -B tools/toolchain/development.py v -- -cc gcc -d media_reference test modules/app modules/niconico modules/media modules/danmaku
+python3 -B tools/toolchain/development.py v -- -cc gcc cmd/niconico-desktop-v/player_test.v
 ```
 
 Linux の Xvfb 上で再生中の弾幕の移動と上下の固定表示を画像で確認しました。追従 OFF では再生・シーク前後の一覧の画素が一致しました。右ボタンの押下中にスクロールしても NG の対象は押下時の投稿者でした。停止と動画切替で旧弾幕が消え、切替後は同じ別窓に新しい弾幕が表示されました。

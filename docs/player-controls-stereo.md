@@ -17,20 +17,7 @@
 
 ## ビルドと試験
 
-[V 0.5.2 と公式 UI の固定手順](native-ui.md#固定したツールチェーン)に従い、実行ファイルの隣に日本語 OTF フォントを置く。
-
-```sh
-mkdir -p build
-v -d media_reference test modules/app modules/niconico modules/media
-v -path "$PWD/modules|@vlib|@vmodules" -cc gcc cmd/niconico-desktop-v/player_test.v
-v -path "$PWD/modules|@vlib|@vmodules" -d demo_audio -cc gcc \
-  -o build/niconico-desktop-v cmd/niconico-desktop-v
-./build/niconico-desktop-v --fixture
-
-v -path "$PWD/modules|@vlib|@vmodules" -os windows -d demo_audio \
-  -cc x86_64-w64-mingw32-gcc -cflags '-static' \
-  -o build/NiconicoDesktopV.exe cmd/niconico-desktop-v
-```
+[現行の V 0.5.3 セットアップとビルド](development.md)を使います。合成素材は、生成した実行ファイルを `--fixture` で起動して確認できます。
 
 両周波数ともオフライン照合でデブロッキング済みの全36フレームが FFmpeg と全画素一致し、左右それぞれの PCM の最大誤差は1 LSBだった。プレイヤーの V テストは音量ゼロと復帰、途中位置からの L/R PCM、再開時のフレーム位置、停止中の時計を検査する。Windows 実機での出力、可聴停止・開始の遅延および一般配信の再生は未検証。
 

@@ -1,7 +1,9 @@
 # niconico-desktop-v
 Unofficial native Niconico desktop client written in V.
 
-[初回統合のビルドと動作確認](docs/first-integration.md)
+開発ベースは `dev/v0.5.3` です。[V 0.5.3 の隔離セットアップとビルド](docs/development.md)
+
+[初回統合の動作記録](docs/first-integration.md)
 
 [合成 fMP4 HLS の動画・音声デモ](docs/synthetic-av-demo.md)
 
