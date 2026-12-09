@@ -141,11 +141,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	}
 	deblock := slice.deblock
 	max_pic_num := 1 << sps.frame_bits
-	marking := if slice.mmco1_difference != 0 {
-		reference.mmco1_removal(slice.mmco1_difference, max_pic_num, 'P')!
-	} else {
-		AvcReferenceMarking{}
-	}
+	marking := reference.mmco1_removals(slice.mmco1_differences, max_pic_num, 'P')!
 	// The current slice still predicts from the pre-marking DPB.
 	reference_slots := slice.modifications.slots(slice.active_refs, reference, max_pic_num)!
 	width := sps.mb_width * 16

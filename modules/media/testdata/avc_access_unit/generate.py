@@ -124,24 +124,11 @@ def packet_hashes(video):
 
 
 def write_b_gop(dest, test_pattern, name, count, pyramid, *, start_frame=48, preroll=7):
-    video = dest / (name + ".mp4")
     raw = ffmpeg("-f", "lavfi", "-i", test_pattern + f",trim=start_frame={start_frame},setpts=PTS-STARTPTS",
                  "-frames:v", str(count), "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1")
     params = (f"threads=1:ref=2:bframes=2:b-adapt=0:b-pyramid={pyramid}:weightp=0:"
               "weightb=1:keyint=90:scenecut=0:partitions=none:direct=spatial")
-    with TemporaryDirectory() as tmp:
-        source = Path(tmp) / "source.mp4"
-        ffmpeg("-f", "rawvideo", "-s", "640x360", "-pix_fmt", "yuv420p", "-r", "30",
-               "-i", "pipe:0", "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast",
-               "-qp", "18", "-x264-params", params, "-force_key_frames", f"expr:eq(n,{preroll})",
-               "-forced-idr", "1", source, data=raw[:345600] * preroll + raw)
-        seek_us = (preroll * 1_000_000 + 29) // 30
-        ffmpeg("-ss", f"{seek_us / 1_000_000:.6f}", "-i", source, "-c", "copy",
-               "-movflags", "empty_moov+default_base_moof+frag_every_frame", "-use_editlist", "0",
-               video)
-        packets = packet_hashes(video)
-        assert len(packets) == count and packets == packet_hashes(source)[-count:]
-    return video
+    return write_native_gop(dest, name, raw, count, params, preroll)
 
 
 def write_b_two_l0(dest, test_pattern):
@@ -199,7 +186,7 @@ def write_p_mmco1(dest, test_pattern, pyramid):
             "alternate": "1 010 011 1",      # Remove the IDR instead of the reference B.
             "unavailable": "1 010 00100 1",  # PicNum -1 is absent.
             "long_term": "1 011 1 1",        # MMCO 2 is outside the subset.
-            "chained": "1 010 1 010 011 1",  # Two otherwise valid removals.
+            "chained": "1 010 1 010 011 1",  # Remove two different short-term references.
             "empty": "1 1",                  # Adaptive flag, immediate terminator.
         }
         for variant, commands in variants.items():
@@ -277,6 +264,56 @@ def write_b_mmco1_pair(dest, test_pattern):
 
 
 
+def write_p_mmco1_pair(dest, test_pattern):
+    frame_bytes = 345600
+    picks = (0, 22, 45, 68, 69, 70)
+    source = ffmpeg("-f", "lavfi", "-i", test_pattern, "-frames:v", str(picks[-1] + 1),
+                    "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1")
+    raw = b"".join(source[i * frame_bytes:(i + 1) * frame_bytes] for i in picks)
+    params = ("threads=1:ref=2:bframes=2:b-adapt=1:b-bias=-30:b-pyramid=normal:weightp=0:"
+              "weightb=1:keyint=90:scenecut=0:partitions=none:direct=spatial")
+    video = write_native_gop(dest, "p_mmco1_pair", raw, len(picks), params, preroll=17)
+    units, slices = annex_b_units(video)
+    assert len(slices) == 6
+    index = slices[4]
+    rbsp = units[index].replace(b"\x00\x00\x03", b"\x00\x00")
+    assert rbsp[:6] == bytes.fromhex("419a851444ff")
+    header = "".join(f"{byte:08b}" for byte in rbsp[:6])
+    # NAL bits 27–42: adaptive flag, MMCO 1 with differences-minus-one
+    # 3 and 2, then termination. Bits 43–47 end the slice header.
+    variants = {
+        "alternate": "1 010 1 010 010 1",          # Remove both current L0 refs, PicNums 3 and 2.
+        "duplicate": "1 010 00100 010 00100 1",    # Remove PicNum 0 twice.
+        "missing": "1 010 00100 010 00101 1",      # PicNum -1 is absent.
+        "third": "1 010 00100 010 011 010 010 1",   # Third live target is outside the subset.
+        "other_op": "1 010 00100 011 1 1",         # Second command is MMCO 2.
+    }
+    for name, commands in variants.items():
+        bits = header[:27] + commands.replace(" ", "") + header[43:]
+        bits += "1" * (-len(bits) % 8)
+        nal = escape_nal(int(bits, 2).to_bytes(len(bits) // 8, "big") + rbsp[6:])
+        (dest / f"p_mmco1_pair_{name}.nal").write_bytes(nal)
+        if name == "alternate":
+            alternate = b"".join(b"\x00\x00\x00\x01" + unit
+                                 for unit in [*units[:index], nal, *units[index + 1:]])
+
+    for suffix, size, opts in ((".yuv", frame_bytes, ()),
+                               ("_coded.yuv", 353280, ("-apply_cropping", "0"))):
+        native = ffmpeg("-xerror", "-threads", "1", *opts, "-i", video, "-pix_fmt", "yuv420p",
+                        "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
+        changed = ffmpeg("-xerror", "-threads", "1", *opts, "-f", "h264", "-i", "pipe:0",
+                         "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-f",
+                         "rawvideo", "pipe:1", data=alternate)
+        # Only dependent B POC 8 (display index 4) uses a changed list.
+        assert len(native) == len(changed) == 6 * size
+        assert native[:4 * size] == changed[:4 * size] and native[5 * size:] == changed[5 * size:]
+        assert sum(a != b for a, b in zip(native[4 * size:5 * size],
+                                          changed[4 * size:5 * size])) == 43295
+        (dest / ("p_mmco1_pair" + suffix)).write_bytes(native)
+        (dest / ("p_mmco1_pair_alternate" + suffix)).write_bytes(changed[4 * size:5 * size])
+
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     test_pattern = "testsrc2=s=640x360:r=30"
@@ -308,6 +345,7 @@ def generate(dest):
     for pyramid in ("normal", "strict"):
         write_p_mmco1(dest, test_pattern, pyramid)
     write_b_mmco1_pair(dest, test_pattern)
+    write_p_mmco1_pair(dest, test_pattern)
 
 
 if __name__ == "__main__":
