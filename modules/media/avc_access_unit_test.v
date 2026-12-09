@@ -3480,7 +3480,7 @@ fn test_avc_au_native_two_slice_idr_and_strict_single_slice_control() ! {
 	mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
 		allow_cabac_360p_two_slice_idr: true
 	})!
-	avc_au_test_decode_reject(mut decoder, samples[0], 'AVC two-slice IDR requires short-term marking and disabled deblocking')
+	avc_au_test_decode_reject(mut decoder, samples[0], 'AVC two-slice IDR requires short-term marking and matching deblocking idc 1 or 2')
 	for sample in samples[1..] {
 		avc_au_test_decode_reject(mut decoder, sample, 'AVC access unit allows only filler after its single slice NAL')
 	}
@@ -3653,4 +3653,70 @@ fn test_avc_au_native_two_slice_idr_then_single_slice_p_uses_committed_reference
 	expected_y := visible[2 * visible_size..2 * visible_size + luma_size]
 	assert wrong.y[..split] != expected_y[..split]
 	assert wrong.y[split..] != expected_y[split..]
+}
+
+fn test_avc_au_native_two_slice_idr_deblock_uses_only_band_edges() ! {
+	dir := os.getenv('NICO_AVC_CABAC_MULTISLICE_TESTDATA')
+	if dir == '' {
+		return
+	}
+	band_name := 'two_idr_filter_band'
+	cross_name := 'two_idr_filter_cross'
+	track, samples := avc_au_test_load(dir, band_name, 8)!
+	cross_track, cross_samples := avc_au_test_load(dir, cross_name, 8)!
+	order := avc_au_multislice_times(dir, band_name, track, samples)!
+	assert avc_au_multislice_times(dir, cross_name, cross_track, cross_samples)! == order
+
+	visible := os.read_bytes(os.join_path(dir, band_name + '.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, band_name + '_coded.yuv'))!
+	unfiltered := os.read_bytes(os.join_path(dir, band_name + '_unfiltered_coded.yuv'))!
+	crossed := os.read_bytes(os.join_path(dir, cross_name + '_coded.yuv'))!
+	visible_size, coded_size := 345600, 353280
+	assert visible.len == samples.len * visible_size
+	assert coded.len == samples.len * coded_size && unfiltered.len == coded.len
+	assert crossed.len == coded.len
+
+	probe := AvcDecoderOptions{
+		allow_cabac_360p_two_slice_idr: true
+	}
+	mut decoder := new_avc_decoder_with_options(track, probe)!
+	mut cross_decoder := new_avc_decoder_with_options(cross_track, probe)!
+	mut default_decoder := new_avc_decoder(track)!
+	mut compatible := new_avc_decoder_with_options(track, AvcDecoderOptions{
+		...probe
+		allow_x264_cabac_final_alignment_bit: true
+	})!
+	avc_au_test_decode_reject(mut compatible, samples[0], 'nonzero codec alignment padding')
+
+	for i, sample in samples {
+		assert sample.sync && cross_samples[i].sync && sample.pts == order[i]
+		avc_au_test_decode_reject(mut default_decoder, sample, 'AVC access unit allows only filler after its single slice NAL')
+		avc_au_test_decode_reject(mut cross_decoder, cross_samples[i], 'AVC two-slice IDR requires short-term marking and matching deblocking idc 1 or 2')
+		if i !in [1, 3] {
+			avc_au_test_decode_reject(mut decoder, sample, 'nonzero codec alignment padding')
+			continue
+		}
+		start := i * coded_size
+		full := coded[start..start + coded_size]
+		raw := unfiltered[start..start + coded_size]
+		cross := crossed[start..start + coded_size]
+		avc_au_test_picture(mut decoder, sample, visible[i * visible_size..(i + 1) * visible_size],
+			full)!
+
+		// All three planes have filtering changes in both bands.
+		y := 640 * 368
+		c := y / 4
+		for offsets in [[0, 640 * 192, y]!, [y, y + 320 * 96, y + c]!,
+			[y + c, y + c + 320 * 96, coded_size]!] {
+			top, seam, end := offsets[0], offsets[1], offsets[2]
+			assert full[top..seam] != raw[top..seam]
+			assert full[seam..end] != raw[seam..end]
+		}
+
+		// The two native encodes have identical unfiltered coded pixels.
+		// At x=0 a cross-band filter would change both sides of the seam.
+		for edge in [640 * 191, 640 * 192] {
+			assert full[edge] == raw[edge] && cross[edge] != full[edge]
+		}
+	}
 }

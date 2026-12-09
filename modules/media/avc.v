@@ -314,13 +314,14 @@ fn avc_config(data []u8, allow_high bool) !(int, Sps, Pps) {
 }
 
 struct AvcSliceHeader {
-	first_mb  u32
-	idr_id    u32
-	no_output bool
-	qp        int
-	deblock   AvcDeblock
-	long_term bool
-	poc       AvcPoc0Syntax
+	first_mb    u32
+	idr_id      u32
+	no_output   bool
+	qp          int
+	deblock     AvcDeblock
+	deblock_idc u32
+	long_term   bool
+	poc         AvcPoc0Syntax
 }
 
 fn avc_slice_header(mut r Bits, sps Sps, pps Pps) !AvcSliceHeader {
@@ -341,14 +342,17 @@ fn avc_idr_slice_header(mut r Bits, sps Sps, pps Pps, following bool) !AvcSliceH
 	poc := avc_poc0_header(mut r, sps, pps)!
 	no_output := r.read(1)! != 0
 	long_term := r.read(1)! != 0
+	qp := avc_slice_qp(mut r, pps)!
+	deblock, deblock_idc := avc_deblock_slice_header(mut r, pps.deblocking_flag)!
 	return AvcSliceHeader{
-		first_mb:  first_mb
-		idr_id:    idr_id
-		no_output: no_output
-		qp:        avc_slice_qp(mut r, pps)!
-		deblock:   avc_deblock_header(mut r, pps.deblocking_flag)!
-		long_term: long_term
-		poc:       poc
+		first_mb:    first_mb
+		idr_id:      idr_id
+		no_output:   no_output
+		qp:          qp
+		deblock:     deblock
+		deblock_idc: deblock_idc
+		long_term:   long_term
+		poc:         poc
 	}
 }
 

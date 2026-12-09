@@ -22,14 +22,19 @@ struct AvcDeblock {
 
 // 7.4.3. In a single slice idc=2 filters the same edges as idc=0.
 fn avc_deblock_header(mut r Bits, present bool) !AvcDeblock {
+	filter, _ := avc_deblock_slice_header(mut r, present)!
+	return filter
+}
+
+fn avc_deblock_slice_header(mut r Bits, present bool) !(AvcDeblock, u32) {
 	if !present {
 		return AvcDeblock{
 			enabled: true
-		}
+		}, 0
 	}
 	idc := r.ue()!
 	if idc == 1 {
-		return AvcDeblock{}
+		return AvcDeblock{}, idc
 	}
 	if idc > 2 {
 		return error('invalid AVC disable_deblocking_filter_idc')
@@ -43,7 +48,7 @@ fn avc_deblock_header(mut r Bits, present bool) !AvcDeblock {
 		enabled:  true
 		offset_a: 2 * alpha_div2
 		offset_b: 2 * beta_div2
-	}
+	}, idc
 }
 
 fn avc_abs_diff(a int, b int) int {

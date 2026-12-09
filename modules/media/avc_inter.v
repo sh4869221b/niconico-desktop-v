@@ -45,8 +45,8 @@ pub:
 	// Probe level-4.0 High CABAC, coded 1920x1088 and cropped at the bottom to 1080.
 	// Requires the regular CABAC bin budget.
 	allow_cabac_1080p_probe bool
-	// Probe 640x360 High CABAC IDRs with two full-width slices, disabled
-	// deblocking, strict CABAC tails, and one shared picture bin budget.
+	// Probe 640x360 High CABAC IDRs with two full-width slices, matching
+	// deblocking idc 1 or 2, strict CABAC tails, and one shared picture bin budget.
 	allow_cabac_360p_two_slice_idr bool
 }
 

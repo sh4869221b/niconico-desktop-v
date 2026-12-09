@@ -36,4 +36,4 @@ NICO_AVC_CABAC_MULTISLICE_TESTDATA="$fixtures" \
 
 `reference_chain.mp4` のSHA-256は `b2427c0f40197550e76eae3e47784593c1db25eb5b45f8c1147e2af18ddc38a2`、PTS 1024のPのAVCCパケットは `485f33d42aedbde1a8e9344a7956d11da15471b53d04af178dc08861ad49df66` です。
 
-V 0.5.2 `7647ce1` のLinux既定・最適化・UBSanで各19試験ファイルが合格しました。Windows x64はアクセスユニット試験のクロスリンクまで確認しました。今回の参照照合はフィルター無効・1参照のこの系列を対象とし、複数スライスP/B、フィルター有効の2スライスIDR、Windows実機は未検証です。
+V 0.5.2 `7647ce1` のLinux既定・最適化・UBSanで各19試験ファイルが合格しました。Windows x64はアクセスユニット試験のクロスリンクまで確認しました。今回の参照照合はフィルター無効・1参照のこの系列を対象とし、複数スライスP/B、フィルター有効の2スライスIDRを参照するネイティブの後続P、Windows実機は未検証です。

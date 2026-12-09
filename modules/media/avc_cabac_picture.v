@@ -97,7 +97,8 @@ fn avc_cabac_idr_rows(mut a AvcCabac, sample Sample, width int, height int, pps 
 		filter_qps[pos] = u8(qp)
 		a.end_macroblock(pos + 1 == blocks)!
 	}
-	// Intra prediction uses unfiltered edges until the picture is complete.
+	// Intra prediction uses unfiltered edges until these rows are complete.
+	// Separate idc=2 bands filter only their own rows, so neither can cross the seam.
 	if slice.deblock.enabled {
 		picture := AvcDeblockPicture{
 			width:        width
@@ -125,8 +126,9 @@ fn avc_cabac_two_slice_idr(access AvcAccessUnit, sample Sample, sps Sps,
 		|| first.poc != second.poc {
 		return error('AVC two-slice IDR headers disagree on picture identity')
 	}
-	if first.long_term || second.long_term || first.deblock.enabled || second.deblock.enabled {
-		return error('AVC two-slice IDR requires short-term marking and disabled deblocking')
+	if first.long_term || second.long_term || first.deblock_idc == 0
+		|| first.deblock_idc != second.deblock_idc {
+		return error('AVC two-slice IDR requires short-term marking and matching deblocking idc 1 or 2')
 	}
 	width := sps.mb_width
 	blocks := width * sps.mb_height

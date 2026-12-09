@@ -82,6 +82,31 @@ def write_reference(video, starts_by_packet, types):
     video.with_name(video.stem + "_coded.yuv").write_bytes(coded)
 
 
+def write_filter_witness(video, threads):
+    # Make a flat, small luma step at x=0 across the shared boundary
+    # without removing the moving pattern elsewhere in the source.
+    source = (
+        "testsrc2=s=640x360:r=30,"
+        "geq=lum='if(lt(X,64)*between(Y,176,207),100+4*gte(Y,192),lum(X,Y))'"
+        ":cb='cb(X,Y)':cr='cr(X,Y)'"
+    )
+    params = (
+        f"threads={threads}:sliced-threads={int(threads == 2)}:slices=2:keyint=30:scenecut=0:"
+        "ref=1:bframes=0:b-adapt=0:weightp=0"
+    )
+    ffmpeg(
+        "-f", "lavfi", "-i", source, "-frames:v", "8", "-an", "-c:v", "libx264",
+        "-profile:v", "high", "-preset", "veryfast", "-qp", "31", "-pix_fmt", "yuv420p",
+        "-x264-params", params, "-force_key_frames", "expr:gte(t,0)", "-forced-idr", "1",
+        *MUX, "-use_editlist", "0", video,
+    )
+    write_reference(video, [[0, 480]] * 8, {"I"})
+    return ffmpeg(
+        "-xerror", "-threads", "1", "-skip_loop_filter", "all", "-apply_cropping", "0",
+        "-i", video, "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
+    )
+
+
 def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     for name, slices, idr_only, filtered, types in [
@@ -98,6 +123,12 @@ def generate(dest):
     # x264 changes the slice count only for the second input picture.
     encode(video, 1, 4, force="expr:lt(n,2)", zones="1,1,slices=2")
     write_reference(video, [[0], [0, 480], [0], [0]], {"I", "P"})
+
+    # Two sliced threads emit idc=2; the single-thread control emits idc=0.
+    band = dest / "two_idr_filter_band.mp4"
+    unfiltered = write_filter_witness(band, 2)
+    assert unfiltered == write_filter_witness(dest / "two_idr_filter_cross.mp4", 1)
+    band.with_name(band.stem + "_unfiltered_coded.yuv").write_bytes(unfiltered)
 
 
 if __name__ == "__main__":
