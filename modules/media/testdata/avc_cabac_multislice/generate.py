@@ -8,19 +8,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avc_cabac_720p"
 from generate import MUX, ffmpeg, ffprobe
 
 
-def encode(video, slices, idr_only, filtered=False):
+def encode(video, slices, count, *, force="", filtered=False, zones=""):
     params = (
         f"threads=1:sliced-threads=0:slices={slices}:keyint=30:scenecut=0:"
         f"ref=1:bframes={2 if filtered else 0}:b-adapt=0:weightp=0"
     )
     if not filtered:
         params += ":no-deblock=1"
-    force = ("-force_key_frames", "expr:gte(t,0)", "-forced-idr", "1") if idr_only else ()
+    if zones:
+        params += f":zones={zones}"
+    force_args = ("-force_key_frames", force, "-forced-idr", "1") if force else ()
     ffmpeg(
-        "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30", "-frames:v", "8", "-an",
+        "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30", "-frames:v", str(count), "-an",
         "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast",
         "-qp", "22", "-pix_fmt", "yuv420p", "-x264-params", params,
-        *force, *MUX, "-use_editlist", "0", video,
+        *force_args, *MUX, "-use_editlist", "0", video,
     )
 
 
@@ -41,7 +43,7 @@ def slices_in_packet(packet):
     return starts
 
 
-def write_reference(video, starts, types):
+def write_reference(video, starts_by_packet, types):
     display = ffprobe(video, "-show_frames", "-show_streams", "-show_entries",
                       "stream=width,height,time_base,profile:frame=best_effort_timestamp,pict_type")
     stream, = display["streams"]
@@ -50,13 +52,13 @@ def write_reference(video, starts, types):
     assert numerator == 1 and timescale % 30 == 0
     pictures = display["frames"]
     pts = [frame["best_effort_timestamp"] for frame in pictures]
-    assert len(pts) == 8 and {frame["pict_type"] for frame in pictures} == types
+    assert len(pts) == len(starts_by_packet) and {frame["pict_type"] for frame in pictures} == types
     assert all(b - a == timescale // 30 for a, b in zip(pts, pts[1:]))
     packets = ffprobe(video, "-show_packets", "-show_entries", "packet=dts,pts,pos,size")["packets"]
     assert len(packets) == len(pts) and sorted(packet["pts"] for packet in packets) == pts
     assert all(a["dts"] < b["dts"] for a, b in zip(packets, packets[1:]))
     data = video.read_bytes()
-    for packet in packets:
+    for packet, starts in zip(packets, starts_by_packet):
         pos, size = int(packet["pos"]), int(packet["size"])
         assert slices_in_packet(data[pos:pos + size]) == starts
     video.with_suffix(".packets").write_text(
@@ -89,8 +91,13 @@ def generate(dest):
         ("two_ipb", 2, False, True, {"I", "P", "B"}),
     ]:
         video = dest / (name + ".mp4")
-        encode(video, slices, idr_only, filtered)
-        write_reference(video, [0] if slices == 1 else [0, 480], types)
+        encode(video, slices, 8, force="expr:gte(t,0)" if idr_only else "", filtered=filtered)
+        write_reference(video, [[0] if slices == 1 else [0, 480]] * 8, types)
+
+    video = dest / "reference_chain.mp4"
+    # x264 changes the slice count only for the second input picture.
+    encode(video, 1, 4, force="expr:lt(n,2)", zones="1,1,slices=2")
+    write_reference(video, [[0], [0, 480], [0], [0]], {"I", "P"})
 
 
 if __name__ == "__main__":

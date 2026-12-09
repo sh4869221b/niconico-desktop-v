@@ -3603,3 +3603,54 @@ fn test_avc_au_two_slice_engines_share_one_picture_budget() ! {
 		assert err.msg() == 'AVC CABAC bin budget exhausted'
 	}
 }
+
+fn test_avc_au_native_two_slice_idr_then_single_slice_p_uses_committed_reference() ! {
+	dir := os.getenv('NICO_AVC_CABAC_MULTISLICE_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'reference_chain', 4)!
+	assert avc_au_multislice_times(dir, 'reference_chain', track, samples)! == samples.map(it.pts)
+	assert samples.map(it.sync) == [true, true, false, false]
+	visible := os.read_bytes(os.join_path(dir, 'reference_chain.yuv'))!
+	coded := os.read_bytes(os.join_path(dir, 'reference_chain_coded.yuv'))!
+	visible_size, coded_size := 345600, 353280
+	assert visible.len == samples.len * visible_size && coded.len == samples.len * coded_size
+	options := AvcDecoderOptions{
+		allow_cabac_360p_two_slice_idr: true
+	}
+	mut decoder := new_avc_decoder_with_options(track, options)!
+	slices := avc_sample_slices(samples[1], decoder.length_size, true)!
+	for i, sample in samples {
+		if i == 1 {
+			// Seeing just the first slice cannot install a partial reference.
+			avc_au_test_decode_reject(mut decoder, Sample{
+				...sample
+				data: avc_au_test_pack([slices.first], decoder.length_size)
+			}, 'High AVC CABAC slice end does not match picture geometry')
+		}
+		avc_au_test_picture(mut decoder, sample, visible[i * visible_size..(i + 1) * visible_size],
+			coded[i * coded_size..(i + 1) * coded_size])!
+		reference := decoder.reference or {
+			return error('missing reference in native I/I/P/P chain')
+		}
+
+		assert reference.count == 1
+		assert reference.frame_nums[0] == [u32(0), 0, 1, 2][i]
+		assert reference.next_frame == reference.frame_nums[0] + 1
+		assert reference.frames[0].pts == sample.pts
+	}
+
+	// Decode the exact same P with the old IDR still installed. Its reference
+	// number is legal, so different pixels show which coded picture it used.
+	mut stale := new_avc_decoder_with_options(track, options)!
+	stale.decode(samples[0])!
+	p := samples[2]
+	wrong := stale.decode(p)!
+	assert wrong.pts == p.pts
+	luma_size := 640 * 360
+	split := 640 * 192 // Row 12 of the 16-sample macroblock grid.
+	expected_y := visible[2 * visible_size..2 * visible_size + luma_size]
+	assert wrong.y[..split] != expected_y[..split]
+	assert wrong.y[split..] != expected_y[split..]
+}
