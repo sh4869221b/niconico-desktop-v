@@ -26,3 +26,42 @@ fn (mut s DisabledSession) clear() {}
 pub fn new_session_boundary() SessionBoundary {
 	return DisabledSession{}
 }
+
+// AccountEvent is an event from the shell or an authorization-aware provider.
+// Stream refresh and ordinary page navigation do not check the account.
+pub enum AccountEvent {
+	startup
+	manual_recheck
+	official_account_return
+	initial_playback
+	own_mylist
+	other
+}
+
+pub enum AccountFailure {
+	none
+	session_expired
+	forbidden
+	insufficient_entitlement
+	transport
+	server
+	stream_url_expired
+}
+
+pub enum AccountAction {
+	none
+	check_status
+	clear_and_offer_signin
+}
+
+// account_action requires a provider-confirmed session expiry. A plain HTTP
+// status cannot by itself establish that evidence.
+pub fn account_action(event AccountEvent, failure AccountFailure, prior SessionStatus) AccountAction {
+	if event in [.startup, .manual_recheck, .official_account_return] {
+		return .check_status
+	}
+	if prior == .signed_in && failure == .session_expired && event in [.initial_playback, .own_mylist] {
+		return .clear_and_offer_signin
+	}
+	return .none
+}

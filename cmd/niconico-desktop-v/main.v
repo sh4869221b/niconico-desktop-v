@@ -8,6 +8,10 @@ import os
 import playback
 import ui
 
+$if windows && amd64 && official_signin ? {
+	import officiallogin
+}
+
 const ink = gg.rgb(23, 38, 62)
 const muted = gg.rgb(76, 94, 121)
 const border = gg.rgb(206, 218, 234)
@@ -30,9 +34,30 @@ mut:
 	search_status     app.LookupStatus
 	watch_request     ?WatchRequest
 	next_watch_ticket u64
+	login_process &os.Process = unsafe { nil }
 }
 
 fn main() {
+	$if windows && amd64 && official_signin ? {
+		if os.args.len == 2 && os.args[1] == '--official-login' {
+			officiallogin.run(false) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			return
+		}
+		$if official_signin_probe ? {
+			if os.args.len == 2 && os.args[1] == '--official-login-check' {
+				officiallogin.run(true) or {
+					eprintln(err.msg())
+					exit(1)
+				}
+				println('WebView2 InPrivate controller, local page and profile removal passed')
+				return
+			}
+		}
+	}
+
 	$if local_vod_ci ? {
 		if os.args.len >= 2 && os.args[1] == '--local-split-vod-check' {
 			compat := os.args.len == 5 && os.args[4] == local_x264_tail_flag
@@ -144,6 +169,9 @@ fn main() {
 	ui.run(window)
 	desktop.poll_watch_start()
 	desktop.player.close()
+	if desktop.login_process != unsafe { nil } {
+		desktop.login_process.close()
+	}
 }
 
 fn (desktop &Desktop) layout() &ui.Stack {
@@ -164,10 +192,11 @@ fn (desktop &Desktop) layout() &ui.Stack {
 						justify:    ui.center_left
 					),
 					ui.label(
+						id:         'login-status'
 						text:       if desktop.fixture {
 							'合成フィクスチャ • ログイン未接続'
 						} else {
-							'スナップショット検索（日次）'
+							'匿名検索 • ログイン連携未接続'
 						}
 						text_size:  15
 						text_color: muted
@@ -341,6 +370,12 @@ fn (desktop &Desktop) search_bar() &ui.Stack {
 		controls << action('local-media', 'ローカル動画', desktop.open_local_video)
 		widths << ui.compact
 	}
+	$if windows && amd64 && official_signin ? {
+		if !desktop.fixture {
+			controls << action('official-login', '公式ログイン', desktop.open_official_login)
+			widths << ui.compact
+		}
+	}
 	if desktop.fixture {
 		controls << action('mylist-tab', '合成マイリスト', desktop.show_mylist)
 		widths << ui.compact
@@ -479,6 +514,7 @@ fn (mut desktop Desktop) run_search(window &ui.Window, mode app.SearchMode) {
 
 fn (mut desktop Desktop) poll_lookups(window &ui.Window) {
 	desktop.refresh_watch_start(window)
+	desktop.poll_official_login(window)
 	search_status := desktop.search_lookup.state.status
 	if result := desktop.search_lookup.poll(desktop.client) {
 		if result.status in [.ready, .empty] {
@@ -507,6 +543,7 @@ fn (desktop &Desktop) update_redraw(window &ui.Window) {
 	mut state := window.get_ui()
 	mut graphics := state.gg
 	needs_poll := desktop.search_lookup.state.status == .loading || desktop.watch_request != none
+		|| desktop.login_process != unsafe { nil }
 	graphics.ui_mode = !needs_poll
 }
 
@@ -756,4 +793,33 @@ fn (mut desktop Desktop) open_local_video(button &ui.Button) {
 		desktop.update_redraw(button.ui.window)
 	}
 	child.close()
+}
+
+fn (mut desktop Desktop) open_official_login(button &ui.Button) {
+	if desktop.login_process != unsafe { nil } { return }
+	mut label := button.ui.window.get_or_panic[ui.Label]('login-status')
+	mut child := os.new_process(os.executable())
+	child.set_args(['--official-login'])
+	child.run()
+	if child.pid > 0 {
+		desktop.login_process = child
+		label.set_text('公式ログイン画面 • アプリの認証未接続')
+	} else {
+		child.close()
+		label.set_text('公式ログイン画面を起動できません')
+	}
+	desktop.update_redraw(button.ui.window)
+}
+
+fn (mut desktop Desktop) poll_official_login(window &ui.Window) {
+	if desktop.login_process == unsafe { nil } || desktop.login_process.is_alive() { return }
+	desktop.login_process.wait()
+	mut label := window.get_or_panic[ui.Label]('login-status')
+	label.set_text(if desktop.login_process.code == 0 {
+		'公式ログイン画面を閉じました • 匿名検索'
+	} else {
+		'公式ログイン画面でエラー • WebView2を確認'
+	})
+	desktop.login_process.close()
+	desktop.login_process = unsafe { nil }
 }

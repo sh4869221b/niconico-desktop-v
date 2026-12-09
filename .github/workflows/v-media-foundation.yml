@@ -2,7 +2,7 @@ name: V Windows Media Foundation prototype
 
 on:
   push:
-    branches: [feat/v053-media-foundation-backend-20261209]
+    branches: [feat/v053-media-foundation-backend-20261209, feat/v053-official-login-20261209]
 
 permissions:
   contents: read
@@ -30,12 +30,21 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $tool = 'tools/toolchain/development.py'
-          python -B $tool v -- -cc gcc test modules/playback modules/localvod/windows_paths_test.v
+          python -B $tool v -- -cc gcc test modules/playback modules/niconico/session_test.v modules/localvod/windows_paths_test.v
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
           $flags = @('-no-prod-options', '-arch', 'amd64', '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm')
-          python -B $tool build --d3d11 --output $exe -- @flags -d mf_ui_probe
+          python -B tools/toolchain/webview2.py --output $env:RUNNER_TEMP
+          python -B $tool build --d3d11 --output $exe -- @flags -d mf_ui_probe -d official_signin -d official_signin_probe
+
+      - name: Exercise isolated WebView2 with an offline page
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+          python -c "import subprocess,sys; subprocess.run([sys.argv[1], '--official-login-check'], check=True, timeout=40)" $exe
 
       - name: Generate independent normal MP4 controls
+        if: always()
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $root = $env:RUNNER_TEMP
@@ -52,6 +61,7 @@ jobs:
           & $ffmpeg -nostdin -v error -f lavfi -i $video -c:v libx264 -pix_fmt yuv420p -an -movflags +faststart (Join-Path $root 'video-only.mp4')
 
       - name: Exercise video-only Windows GUI control
+        if: always()
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
