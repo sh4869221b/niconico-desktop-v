@@ -94,7 +94,7 @@ def main():
         audio, raw_audio = shifted_lane(edited, control, 'Tone', 'audio', 48000, 2160)
         assert (video[:2], raw_video[:2]) == ((-10, 1014), (0, 1024))
         assert (audio[:2], raw_audio[:2]) == ((2160, 2160), (0, 0))
-        print('Native HLS first DTS/PTS video: 0/1024 → -10/1014; audio: 0/0 → 2160/2160.')
+        print('Native HLS first DTS/PTS video: 0/1024 -> -10/1014; audio: 0/0 -> 2160/2160.')
         if not args.use_ffmpeg715_fixture:
             confirm_aac_priming(root)
         invoke(probe, edited, root / 'strict-report', tail=True,
