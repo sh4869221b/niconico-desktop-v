@@ -57,7 +57,7 @@ python -B tools/toolchain/development.py --root .toolchain/v0.5.3-gui build --gu
 
 ### 検索結果からの配信再生を試す
 
-同じ Windows x64 D3D11 ビルドを `NiconicoDesktopV-GUI.exe --gui-stream` で起動すると、公式 `vlang/gui` の検索・結果・動画詳細が開きます。キーワードまたは完全一致タグで検索し、並び順とページを選べます。サムネイルか「再生」をクリックするか、一覧にフォーカスを置いて矢印キーで選び Enter を押すと再生します。配信許可、WebView2 セッション、上流 HLS は検索画面側の既存経路が管理します。プレイヤーは別窓で Media Foundation の映像・音声とコメントを処理します。画質切替では同じ窓を使い、閉じると検索条件と選択が残ります。通常起動では従来の画面を使います。
+同じ Windows x64 D3D11 ビルドを `NiconicoDesktopV-GUI.exe --gui-stream` で起動すると、公式 `vlang/gui` の検索・結果・動画詳細が開きます。タイトルは詳細、サムネイルは再生を開きます。一覧を矢印キーで移動した場合は Enter で詳細、Space で再生します。詳細の「戻る」で選択とスクロール位置を復元します。配信許可、WebView2 セッション、上流 HLS は検索画面側の既存経路が管理します。プレイヤーは別窓で Media Foundation の映像・音声とコメントを処理します。画質切替では同じ窓を使います。通常起動では従来の画面を使います。[MyGo と比較した動作](mygo-parity.md)
 
 試験カタログの「設定」では公式ログイン操作と使用中の再生方式を確認でき、「保存検索」では同じローカルライブラリから条件を復元できます。[設定と保存検索の検証手順](gui-shell-migration.md)
 

@@ -394,7 +394,8 @@ fn gui_catalog_card(catalog &GuiCatalog, video app.Video, index int, selected bo
 fn gui_catalog_open_title(mut catalog GuiCatalog, id string, mut w gui.Window) {
 	gui_catalog_select(mut catalog, id)
 	catalog.search_scroll = w.scroll_vertical_pct(catalog_result_scroll)
-	target := niconico.Resource{ kind: .video, id: id }
+	target_id := if catalog.desktop.fixture { fixture_library_ids[id] or { return } } else { id }
+	target := niconico.Resource{ kind: .video, id: target_id }
 	gui_catalog_open_destination(mut catalog, target, mut w)
 	// Space may also deliver a character event after opening the detail.
 	w.set_id_focus(catalog_result_focus)
