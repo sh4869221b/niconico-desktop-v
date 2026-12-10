@@ -54,6 +54,11 @@ pub fn (timeline &Timeline) len() int {
 	return timeline.rows.len
 }
 
+// same_rows compares the normalized comments in display order.
+pub fn (timeline &Timeline) same_rows(other Timeline) bool {
+	return timeline.rows == other.rows
+}
+
 // CommentSource returns a normalized batch from an authorized source.
 pub interface CommentSource {
 	load(video_key string) !Timeline

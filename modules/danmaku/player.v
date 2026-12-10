@@ -179,6 +179,11 @@ pub fn (mut player Player) seek(position_ms i64) Frame {
 	return player.frame()
 }
 
+// timeline_snapshot shares the immutable batch without copying player state.
+pub fn (player &Player) timeline_snapshot() Timeline {
+	return player.timeline
+}
+
 pub fn (player &Player) list_count() int {
 	return player.visible.len
 }

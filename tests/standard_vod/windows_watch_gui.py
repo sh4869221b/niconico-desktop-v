@@ -282,9 +282,11 @@ def exercise(app, font, work, port, requests, pairs, audio_probe=None, pure_v=Fa
             return check.until(restored_clock)
 
         same_at = switch_quality(2, seek, True)
-        preserved = latest_list(check)
-        assert preserved[0] == 0 and preserved[2:4] == manual[2:4], (
-            'QUALITY_RESET_MANUAL_VIEWPORT', manual, preserved)
+        try:
+            preserved = check.until(lambda: row if (row := latest_list(check)) and row[0] == 0
+                                    and row[2:4] == manual[2:4] else None, 2)
+        except AssertionError as error:
+            raise AssertionError(('QUALITY_RESET_MANUAL_VIEWPORT', manual, latest_list(check))) from error
         assert pairs == [[['v-low', 'a'], ['v-high', 'a']], [['v-low', 'a']]], pairs
 
         changed_at = switch_quality(3, same_at, True)

@@ -18,6 +18,12 @@ struct ResumeStream {
 	paused bool
 }
 
+struct ManualCommentView {
+	timeline danmaku.Timeline
+	selection int
+	offset_y int
+}
+
 @[heap]
 struct WatchPlayback {
 mut:
@@ -25,6 +31,7 @@ mut:
 	panel &ui.SubWindow = unsafe { nil }
 	job ?chan ProviderWatchResult
 	comments_job ?chan danmaku.Timeline
+	saved_comment_view ?ManualCommentView
 	resume ?ResumeStream
 	video string
 	quality niconico.StreamQuality
@@ -82,6 +89,7 @@ fn (mut desktop Desktop) install_service_player(mut window ui.Window) {
 fn (mut player WatchPlayback) reset(window &ui.Window) {
 	player.job = none
 	player.comments_job = none
+	player.saved_comment_view = none
 	player.resume = none
 	if player.view.relay != unsafe { nil } {
 		player.view.relay.stop()
@@ -142,15 +150,52 @@ fn (player &WatchPlayback) position() ?ResumeStream {
 	return none
 }
 
+fn (player &WatchPlayback) manual_comment_view(window &ui.Window, video string) ?ManualCommentView {
+	model := player.view.comments.comments.model
+	if video != player.video || model.following() {
+		return none
+	}
+	// A second stream change can arrive while the refreshed comments are pending.
+	if model.list_count() == 0 {
+		return player.saved_comment_view
+	}
+	list := window.get_or_panic[ui.ListBox]('player-comments')
+	return ManualCommentView{
+		timeline: model.timeline_snapshot()
+		selection: list.selection
+		offset_y: list.scrollview.offset_y
+	}
+}
+
+fn (mut player WatchPlayback) apply_service_comments(window &ui.Window, timeline danmaku.Timeline) {
+	follow := player.view.comments.comments.model.following()
+	player.view.comments.set_comment_timeline(window, timeline, follow)
+	if saved := player.saved_comment_view {
+		if !follow && saved.timeline.same_rows(timeline) {
+			mut view := &player.view.comments
+			mut list := window.get_or_panic[ui.ListBox]('player-comments')
+			if comment := view.comments.model.list_comment(saved.selection) {
+				view.comments.model.select_list_row(saved.selection) or {}
+				list.selection = saved.selection
+				view.comments.target = comment.user_key
+			}
+			view.set_comment_scroll(mut list, saved.offset_y)
+		}
+	}
+	player.saved_comment_view = none
+}
+
 fn (mut desktop Desktop) start_service_stream(window &ui.Window, video string, resume ?ResumeStream,
 	refresh bool) {
 	mut player := desktop.watch_player
 	if player.panel == unsafe { nil } {
 		return
 	}
+	saved := player.manual_comment_view(window, video)
 	player.reset(window)
 	player.video = video
 	player.resume = resume
+	player.saved_comment_view = saved
 	player.refreshed = refresh
 	player.view.notice = if refresh { '配信許可を更新しています' } else { '視聴許可を確認しています' }
 	mut title := window.get_or_panic[ui.Label]('service-title')
@@ -165,6 +210,7 @@ fn (mut desktop Desktop) start_service_stream(window &ui.Window, video string, r
 			player.view.log('service-backend-unavailable')
 		}
 		player.video = ''
+		player.saved_comment_view = none
 		desktop.update_redraw(window)
 		return
 	}
@@ -204,6 +250,7 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 				if source := result.source {
 					desktop.open_service_source(window, source)
 				} else {
+					player.saved_comment_view = none
 					player.view.failure = result.message
 					if niconico.account_action(.initial_playback, result.failure, desktop.account.status)
 						== .clear_and_offer_signin {
@@ -218,8 +265,7 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 		select {
 			timeline := <-job {
 				player.comments_job = none
-				follow := player.view.comments.comments.model.following()
-				player.view.comments.set_comment_timeline(window, timeline, follow)
+				player.apply_service_comments(window, timeline)
 				if player.view.trace != none {
 					player.view.log('service-comments ${timeline.len()}')
 				}
@@ -251,6 +297,7 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 fn (mut desktop Desktop) open_service_source(window &ui.Window, source niconico.AuthorizedStream) {
 	mut player := desktop.watch_player
 	player.view.relay = desktop.watch_client.relay(source) or {
+		player.saved_comment_view = none
 		player.view.failure = '配信のローカル中継を開始できませんでした。'
 		return
 	}
@@ -262,6 +309,8 @@ fn (mut desktop Desktop) open_service_source(window &ui.Window, source niconico.
 		job := chan danmaku.Timeline{cap: 1}
 		player.comments_job = job
 		spawn request_service_comments(desktop.watch_client, source, job)
+	} else {
+		player.saved_comment_view = none
 	}
 }
 

@@ -156,3 +156,20 @@ fn test_players_share_only_immutable_timeline_between_threads() {
 	assert player.following()
 	assert player.frame().list_cursor? == 0
 }
+
+fn test_timeline_snapshot_compares_normalized_rows() {
+	source := decode_comments('[{"position_ms":100,"text":"first","user_key":"a"},{"position_ms":200,"text":"second","user_key":"b"}]')!
+	player := new_player(source)
+	snapshot := player.timeline_snapshot()
+	reordered := decode_comments('[{"position_ms":200,"text":"second","user_key":"b"},{"position_ms":100,"text":"first","user_key":"a"}]')!
+	assert snapshot.same_rows(reordered)
+	for changed in [
+		'{"position_ms":200,"text":"changed","user_key":"b"}',
+		'{"position_ms":200,"text":"second","user_key":"c"}',
+		'{"position_ms":250,"text":"second","user_key":"b"}',
+		'{"position_ms":200,"text":"second","user_key":"b","commands":["ue"]}',
+	] {
+		batch := decode_comments('[{"position_ms":100,"text":"first","user_key":"a"},' + changed + ']')!
+		assert !snapshot.same_rows(batch)
+	}
+}
