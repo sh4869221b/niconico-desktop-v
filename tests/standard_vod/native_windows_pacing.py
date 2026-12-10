@@ -14,10 +14,12 @@ from verify import oracle
 
 def verify_inputs(fixtures):
     manifest = Path(__file__).with_name('pacing-fixtures-ffmpeg715.sha256')
-    for row in manifest.read_text().splitlines():
+    rows = manifest.read_text().splitlines()
+    for row in rows:
         expected, relative = row.split('  ', 1)
         assert sha256((fixtures / relative).read_bytes()).hexdigest() == expected, relative
-    print(f'Original fixture manifest SHA-256 {sha256(manifest.read_bytes()).hexdigest()}', flush=True)
+    canonical = ('\n'.join(rows) + '\n').encode('ascii')
+    print(f'Original fixture manifest SHA-256 {sha256(canonical).hexdigest()}', flush=True)
 
 
 def pair(probe):

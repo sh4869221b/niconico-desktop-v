@@ -64,17 +64,25 @@ jobs:
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $env:FFMPEG_SHA256) { throw 'FFmpeg hash mismatch' }
           7z x $archive "-o$env:RUNNER_TEMP" -y
           $env:Path = "$(Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-essentials_build/bin');$env:Path"
+          $env:V3_CACHE_TRACE = '1'
           foreach ($variant in @('cached', 'nocache')) {
             $root = Join-Path $env:RUNNER_TEMP "v053-$variant"
             $probe = Join-Path $env:RUNNER_TEMP "probe-$variant.exe"
             python -B tools/toolchain/development.py --root $root setup
             $extra = @()
             if ($variant -eq 'nocache') { $extra += '-nocache' }
+            $buildLog = Join-Path $env:RUNNER_TEMP "build-$variant.log"
             $timer = [System.Diagnostics.Stopwatch]::StartNew()
-            python -B tools/toolchain/development.py --root $root v -- -prod -arch amd64 -cc gcc -showcc -cflags '-fno-lto' -d hd_index_probe @extra -o $probe tests/standard_vod/probe
+            python -B tools/toolchain/development.py --root $root v -- -prod -arch amd64 -cc gcc -showcc -cflags '-fno-lto' -d hd_index_probe @extra -o $probe tests/standard_vod/probe 2>&1 | Tee-Object -FilePath $buildLog
             $timer.Stop()
+            $command = Get-Content -LiteralPath $buildLog | Where-Object { $_ -match '^ *> gcc ' } | Select-Object -Last 1
+            if (!$command) { throw 'GCC link command unavailable' }
+            $mediaObject = $command -match 'media_[^\s"]+\.o'
+            if ($mediaObject -ne ($variant -eq 'cached')) { throw "Expected distinct media C translation units for $variant" }
+            Write-Output ("variant={0} split_media={1} binary_sha256={2}" -f $variant, $mediaObject, (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash)
             Write-Output ("variant={0} build_wall_s={1:F3} binary_bytes={2}" -f $variant, $timer.Elapsed.TotalSeconds, (Get-Item -LiteralPath $probe).Length)
           }
+          Remove-Item Env:V3_CACHE_TRACE
           $pacingArgs = @('probe-cached.exe', 'probe-nocache.exe', 'av-fixture', 'av-results') | ForEach-Object { Join-Path $env:RUNNER_TEMP $_ }
           python -u -B tests/standard_vod/native_windows_pacing.py @pacingArgs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
