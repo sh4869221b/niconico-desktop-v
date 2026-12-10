@@ -53,4 +53,12 @@ python -B tools/toolchain/development.py --root .toolchain/v0.5.3-gui build --gu
 & .\build\NiconicoDesktopV-GUI.exe --local-video 'C:\Videos\local.mp4'
 ```
 
-このビルドの移行対象は `--local-video` です。検索、一覧、配信再生の画面、公式 WebView2 ログインは既存経路を使用します。Linux では Pango、FreeType、Fontconfig、HarfBuzz、FriBidi、D-Bus の開発パッケージが必要です。Linux の画面検査は合成 RGBA、日本語の弾幕と入力操作に加え、通常起動でのキーワード検索と動画 ID 詳細を合成応答で確認します。Media Foundation による復号の検査には Windows の合成ローカル MP4 を使います。Windows の文字イベント試験は日本語文字を含みます。IME の変換候補と確定には Windows の日本語入力環境での検証が必要です。
+このビルドの `--local-video` は vlang/gui を使います。検索、一覧、公式 WebView2 ログインは既存画面です。Linux では Pango、FreeType、Fontconfig、HarfBuzz、FriBidi、D-Bus の開発パッケージが必要です。Linux の画面検査は合成 RGBA、日本語の弾幕と入力操作に加え、通常起動でのキーワード検索と動画 ID 詳細を合成応答で確認します。Windows の文字イベント試験は日本語文字を含みます。IME の変換候補と確定には Windows の日本語入力環境での検証が必要です。
+
+### 検索結果からの配信再生を試す
+
+同じ Windows x64 D3D11 ビルドを `NiconicoDesktopV-GUI.exe --gui-stream` で起動し、検索結果または動画詳細の「再生」を選びます。配信許可、WebView2 セッション、上流 HLS は検索画面側の既存経路が管理します。プレイヤーは別窓で Media Foundation の映像・音声とコメントを処理します。画質切替では同じ窓を使い、閉じると検索画面の選択へ戻ります。通常起動では従来の配信画面を使います。
+
+プレイヤーの匿名パイプへ渡るのは期限付きループバック中継、表示情報、正規化済みコメント、再生制御です。視聴許可・アカウント・上流の URL や Cookie を扱うのは検索画面側です。切替世代ごとに中継を止め、旧世代の取得結果を切り離します。追従 OFF の一覧位置は、動画とコメント一覧が同じときに復元します。
+
+Windows CI ではループバック上の合成 HLS と視聴許可の拒否を使います。実ログイン、実配信、物理音声はこの試験の範囲外です。

@@ -42,7 +42,7 @@ def media(ffmpeg, root):
 
 
 @contextmanager
-def upstream(files):
+def upstream(files, denied=False):
     requests = []
     pairs = []
 
@@ -79,6 +79,8 @@ def upstream(files):
                 return self.send(200, json.dumps(data).encode(), 'application/json')
             if path == f'/fixture/www.nicovideo.jp/api/watch/v3_guest/{VIDEO_ID}':
                 requests.append('guest')
+                if denied:
+                    return self.api({}, 403)
                 return self.api({
                     'video': {'id': VIDEO_ID, 'title': TITLE},
                     'client': {'watchTrackId': 'fixture'},

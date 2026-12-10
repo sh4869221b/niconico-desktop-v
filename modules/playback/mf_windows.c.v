@@ -43,6 +43,7 @@ fn C.nico_mf_state(&C.NicoMf, &C.NicoMfState)
 fn C.nico_mf_play(&C.NicoMf) int
 fn C.nico_mf_pause(&C.NicoMf) int
 fn C.nico_mf_seek(&C.NicoMf, f64) int
+fn C.nico_mf_volume(&C.NicoMf, f64) int
 fn C.nico_mf_frame(&C.NicoMf, &u8, int, int, &i64) int
 
 @[heap]
@@ -74,9 +75,20 @@ fn open_foundation_relay(relay &niconico.StreamRelay) !Session {
 		|| relay.url.all_after('://').all_before('/').contains('@') || !source.path.ends_with('/0.m3u8') || source.raw_query != '' {
 		return error('ローカル配信中継を確認できませんでした。')
 	}
+	return open_foundation_url(relay.url)
+}
+
+// The experimental child receives this capability only from its inherited pipe.
+// The catalog process retains the authorized relay and all upstream credentials.
+pub fn open_player_relay(url string) !Session {
+	validate_player_relay(url)!
+	return open_foundation_url(url)
+}
+
+fn open_foundation_url(url string) !Session {
 	mut session := &FoundationSession{}
 	mut step := 0
-	hr := C.nico_mf_open(unsafe { nil }, 0, relay.url.to_wide(), &session.native, &step)
+	hr := C.nico_mf_open(unsafe { nil }, 0, url.to_wide(), &session.native, &step)
 	check_hresult('で配信を開けません [${step}]', hr)!
 	return session
 }
@@ -121,6 +133,13 @@ fn (mut session FoundationSession) seek(seconds f64) ! {
 		return error('シーク位置が範囲外です。')
 	}
 	check_hresult('でシークできません', C.nico_mf_seek(session.native, seconds))!
+}
+
+fn (mut session FoundationSession) set_volume(level f64) ! {
+	if session.native == unsafe { nil } || !math.is_finite(level) || level < 0 || level > 1 {
+		return error('音量が範囲外です。')
+	}
+	check_hresult('で音量を変更できません', C.nico_mf_volume(session.native, level))!
 }
 
 fn (mut session FoundationSession) frame(mut rgba []u8) !VideoTick {

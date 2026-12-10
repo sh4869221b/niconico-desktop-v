@@ -22,6 +22,7 @@ struct Desktop {
 	client  niconico.Client
 	watch_client niconico.WatchClient
 	service_probe bool
+	gui_stream bool
 	backend playback.Backend
 	backend_factory playback.Factory
 	portable bool
@@ -98,16 +99,29 @@ fn main() {
 			return
 		}
 	}
+	$if windows && amd64 && gui_player && sokol_d3d11 ? {
+		if os.args.len == 2 && os.args[1] == '--gui-watch-child' {
+			run_gui_watch(font_path)
+			return
+		}
+	}
 	if os.args.len >= 2 && os.args[1] == '--local-video' {
 		run_local_backend(font_path, os.args[2..])
 		return
 	}
 	mut backend_flag := ''
 	mut service_probe := false
+	gui_stream := '--gui-stream' in os.args
+	if gui_stream {
+		$if !(windows && amd64 && gui_player && sokol_d3d11) ? {
+			eprintln('--gui-stream は Windows x64 D3D11 の試験ビルドで使用できます。')
+			exit(1)
+		}
+	}
 	$if watch_ui_probe ? {
 		service_probe = os.args.len in [3, 4] && os.args[1] == '--watch-ui-fixture'
 	}
-	if !service_probe && os.args[1..].any(it !in ['--fixture', '--portable'] && !it.starts_with('--backend=')) {
+	if !service_probe && os.args[1..].any(it !in ['--fixture', '--portable', '--gui-stream'] && !it.starts_with('--backend=')) {
 		eprintln('対応していない起動オプションです。')
 		exit(1)
 	}
@@ -148,6 +162,7 @@ fn main() {
 		client:  client
 		watch_client: watch_client
 		service_probe: service_probe
+		gui_stream: gui_stream
 		backend: backend
 		backend_factory: playback.NativeFactory{backend: backend}
 		portable: portable

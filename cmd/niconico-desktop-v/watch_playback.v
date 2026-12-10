@@ -38,6 +38,7 @@ mut:
 	refreshed bool
 	main_controls_logged bool
 	last_list_probe string
+	gui &GuiWatchHost = unsafe { nil }
 }
 
 fn (mut desktop Desktop) install_service_player(mut window ui.Window) {
@@ -47,6 +48,7 @@ fn (mut desktop Desktop) install_service_player(mut window ui.Window) {
 		}
 		mut player := desktop.watch_player
 		player.view = &FoundationView{remote: true, factory: desktop.backend_factory}
+		if desktop.gui_stream { player.gui = &GuiWatchHost{} }
 		layout := ui.column(
 			width: 790
 			height: 530
@@ -98,6 +100,7 @@ fn (mut player WatchPlayback) reset(window &ui.Window) {
 	player.view.clear()
 	player.view.stopped = false
 	player.view.failure = ''
+	if player.gui != unsafe { nil } { return }
 	follow := player.video == '' || player.view.comments.model.following()
 	player.view.comments.set_comment_timeline(window, danmaku.Timeline{}, follow)
 }
@@ -109,9 +112,10 @@ fn (mut desktop Desktop) close_service_player(button &ui.Button) {
 
 fn (mut desktop Desktop) drop_service_player(window &ui.Window) {
 	mut player := desktop.watch_player
-	if player.panel == unsafe { nil } || !player.panel.is_visible() {
+	if !player.active() {
 		return
 	}
+	if player.gui != unsafe { nil } { player.gui.stop() }
 	player.view.comments.blocked = map[string]bool{}
 	player.video = ''
 	player.reset(window)
@@ -122,6 +126,10 @@ fn (mut desktop Desktop) drop_service_player(window &ui.Window) {
 }
 
 fn (mut desktop Desktop) next_service_quality(button &ui.Button) {
+	desktop.change_service_quality(button.ui.window, desktop.watch_player.position())
+}
+
+fn (mut desktop Desktop) change_service_quality(window &ui.Window, resume ?ResumeStream) {
 	mut player := desktop.watch_player
 	if player.video == '' || player.job != none {
 		return
@@ -131,16 +139,17 @@ fn (mut desktop Desktop) next_service_quality(button &ui.Button) {
 		.economy { .high }
 		.high { .auto }
 	}
-	mut label := button.ui.window.get_or_panic[ui.Button]('service-quality')
+	mut label := window.get_or_panic[ui.Button]('service-quality')
 	label.set_text(match player.quality {
 		.auto { '配信画質 自動' }
 		.economy { '配信画質 軽量' }
 		.high { '配信画質 高画質' }
 	})
-	desktop.start_service_stream(button.ui.window, player.video, player.position(), false)
+	desktop.start_service_stream(window, player.video, resume, false)
 }
 
 fn (player &WatchPlayback) position() ?ResumeStream {
+	if player.gui != unsafe { nil } { return player.gui.resume }
 	if session := player.view.session {
 		state := session.status()
 		if state.ready && !state.ended {
@@ -191,21 +200,32 @@ fn (mut desktop Desktop) start_service_stream(window &ui.Window, video string, r
 	if player.panel == unsafe { nil } {
 		return
 	}
-	saved := player.manual_comment_view(window, video)
+	saved := if player.gui == unsafe { nil } { player.manual_comment_view(window, video) } else { none }
 	player.reset(window)
 	player.video = video
 	player.resume = resume
 	player.saved_comment_view = saved
 	player.refreshed = refresh
 	player.view.notice = if refresh { '配信許可を更新しています' } else { '視聴許可を確認しています' }
-	mut title := window.get_or_panic[ui.Label]('service-title')
-	title.set_text(display_line((desktop.session.selected_video() or { app.Video{} }).title, 40))
-	if player.view.texture == 0 {
-		player.view.init(window)
+	selected_title := display_line((desktop.session.selected_video() or { app.Video{} }).title, 40)
+	if player.gui != unsafe { nil } {
+		was_open := player.gui.process != unsafe { nil }
+		if !player.gui.launch() {
+			desktop.player_error = true
+			desktop.refresh_details(window)
+			return
+		}
+		if !was_open { player.view.log('gui-child ${player.gui.process.pid}') }
+		player.gui.begin(video, selected_title, '${player.quality}', player.view.notice)
+	} else {
+		mut title := window.get_or_panic[ui.Label]('service-title')
+		title.set_text(selected_title)
+		if player.view.texture == 0 { player.view.init(window) }
+		player.panel.set_visible(true)
 	}
-	player.panel.set_visible(true)
 	player.view.factory.accepts(.authorized_relay) or {
 		player.view.failure = err.msg()
+		if player.gui != unsafe { nil } { player.gui.send(GuiWatchCommand{kind: 'failure', message: err.msg()}) }
 		$if watch_ui_probe ? {
 			player.view.log('service-backend-unavailable')
 		}
@@ -240,8 +260,22 @@ fn request_service_comments(client niconico.WatchClient, source niconico.Authori
 
 fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 	mut player := desktop.watch_player
-	if player.panel == unsafe { nil } || !player.panel.is_visible() {
+	if !player.active() {
 		return
+	}
+	if player.gui != unsafe { nil } {
+		reports := player.gui.pump()
+		if player.gui.process == unsafe { nil } {
+			player.video = ''
+			player.reset(window)
+			player.view.log('gui-child-closed ${player.gui.generation}')
+			return
+		}
+		for report in reports {
+			if report.generation == player.gui.generation {
+				desktop.change_service_quality(window, report.resume)
+			}
+		}
 	}
 	if job := player.job {
 		select {
@@ -252,6 +286,9 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 				} else {
 					player.saved_comment_view = none
 					player.view.failure = result.message
+					if player.gui != unsafe { nil } {
+						player.gui.send(GuiWatchCommand{kind: 'failure', message: result.message})
+					}
 					if niconico.account_action(.initial_playback, result.failure, desktop.account.status)
 						== .clear_and_offer_signin {
 						desktop.expire_account(window)
@@ -265,7 +302,11 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 		select {
 			timeline := <-job {
 				player.comments_job = none
-				player.apply_service_comments(window, timeline)
+				if player.gui != unsafe { nil } {
+					player.gui.send(GuiWatchCommand{kind: 'comments', comments: timeline.copy_rows()})
+				} else {
+					player.apply_service_comments(window, timeline)
+				}
 				if player.view.trace != none {
 					player.view.log('service-comments ${timeline.len()}')
 				}
@@ -277,6 +318,7 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 		&& player.view.relay.failure() == .stream_url_expired && !player.refreshed {
 		desktop.start_service_stream(window, player.video, player.position(), true)
 	}
+	if player.gui != unsafe { nil } { return }
 	if resume := player.resume {
 		if mut session := player.view.session {
 			state := session.status()
@@ -299,6 +341,23 @@ fn (mut desktop Desktop) open_service_source(window &ui.Window, source niconico.
 	player.view.relay = desktop.watch_client.relay(source) or {
 		player.saved_comment_view = none
 		player.view.failure = '配信のローカル中継を開始できませんでした。'
+		if player.gui != unsafe { nil } {
+			player.gui.send(GuiWatchCommand{kind: 'failure', message: player.view.failure})
+		}
+		return
+	}
+	if player.gui != unsafe { nil } {
+		player.gui.send(GuiWatchCommand{
+			kind: 'open'
+			title: display_line(source.title, 40)
+			relay: player.view.relay.url
+			resume: player.resume
+		})
+		player.resume = none
+		player.view.log('service-open ${player.quality}')
+		job := chan danmaku.Timeline{cap: 1}
+		player.comments_job = job
+		spawn request_service_comments(desktop.watch_client, source, job)
 		return
 	}
 	mut title := window.get_or_panic[ui.Label]('service-title')
@@ -323,11 +382,13 @@ fn service_player_supported() bool {
 }
 
 fn (player &WatchPlayback) active() bool {
+	if player.gui != unsafe { nil } { return player.gui.process != unsafe { nil } }
 	return player.panel != unsafe { nil } && player.panel.is_visible()
 }
 
 fn (mut desktop Desktop) close_service_resources(_ &ui.Window) {
 	mut player := desktop.watch_player
+	if player.gui != unsafe { nil } { player.gui.stop() }
 	if player.view.relay != unsafe { nil } {
 		player.view.relay.stop()
 		player.view.relay = unsafe { nil }
@@ -355,6 +416,7 @@ fn (mut desktop Desktop) log_watch_probe_controls(window &ui.Window) {
 				player.main_controls_logged = true
 			}
 		}
+		if player.gui != unsafe { nil } { return }
 		if player.active() && !player.view.controls_logged {
 			play := window.get_or_panic[ui.Button]('mf-play')
 			quality := window.get_or_panic[ui.Button]('service-quality')

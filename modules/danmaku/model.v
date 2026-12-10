@@ -59,6 +59,26 @@ pub fn (timeline &Timeline) same_rows(other Timeline) bool {
 	return timeline.rows == other.rows
 }
 
+pub fn (timeline &Timeline) copy_rows() []Comment {
+	return timeline.rows.clone()
+}
+
+// A local player process receives normalized comments, including their styles.
+pub fn timeline_from_player_rows(rows []Comment) !Timeline {
+	if rows.len > max_comments { return ModelError{kind: .limit_exceeded} }
+	mut previous := i64(0)
+	for row in rows {
+		if row.position_ms < previous || row.position_ms > max_position_ms
+			|| row.text.len == 0 || row.text.len > max_text_bytes || row.user_key.len > max_user_key_bytes
+			|| row.style.placement !in [.scrolling, .top, .bottom]
+			|| row.style.size !in [.medium, .small, .big] || row.style.rgb > 0xffffff {
+			return ModelError{kind: .invalid_input}
+		}
+		previous = row.position_ms
+	}
+	return Timeline{rows: rows.clone()}
+}
+
 // CommentSource returns a normalized batch from an authorized source.
 pub interface CommentSource {
 	load(video_key string) !Timeline

@@ -2,7 +2,7 @@ name: V Windows Media Foundation prototype
 
 on:
   push:
-    branches: [feat/v053-media-foundation-backend-20261209, feat/v053-official-login-20261209, feat/v053-comment-follow-20261210, feat/v-gui-media-foundation-20261210]
+    branches: [feat/v053-media-foundation-backend-20261209, feat/v053-official-login-20261209, feat/v053-comment-follow-20261210, feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210]
 
 permissions:
   contents: read

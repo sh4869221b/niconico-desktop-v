@@ -127,6 +127,11 @@ fn (mut desktop Desktop) expire_account(window &ui.Window) {
 	desktop.account_cookie = ''
 	mut player := desktop.watch_player
 	if player.active() {
+		if player.gui != unsafe { nil } {
+			desktop.drop_service_player(window)
+			desktop.show_account_state(window, false)
+			return
+		}
 		message := player.view.failure
 		player.video = ''
 		player.reset(window)

@@ -2,7 +2,7 @@ name: V 0.5.3 vlang/gui playback migration
 
 on:
   push:
-    branches: [feat/v-gui-media-foundation-20261210]
+    branches: [feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210]
 
 permissions:
   contents: read
@@ -42,7 +42,7 @@ jobs:
           $tool = 'tools/toolchain/development.py'
           python -B $tool --root $toolchain setup --gui-player
           python -B $tool --root $toolchain v -- -prod -arch amd64 -cc gcc tests/toolchain/windows_abi_test.v
-          python -B $tool --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe
+          python -B $tool --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe
       - name: Generate a local Media Foundation fixture
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -73,6 +73,14 @@ jobs:
           $fixture = Join-Path $root 'local-playback.mp4'
           if (!(Test-Path $exe) -or !(Test-Path $font) -or !(Test-Path $fixture)) { return }
           python -X utf8 -B tests/standard_vod/windows_mf_gui.py --audio --gui-player --gui-keyboard $exe $font $fixture
+
+      - name: Open synthetic HLS from the catalog in the opt-in GUI player
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          python -X utf8 -B tests/standard_vod/windows_watch_stream_gui.py `
+            (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') `
+            (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'gui-stream-watch')
 
       - name: Collect the offline startup backtrace on a screen failure
         if: failure()
