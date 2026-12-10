@@ -69,7 +69,7 @@ fn (mut view FoundationView) layout() &ui.Stack {
 				]),
 			ui.label(id: 'mf-status', text: 'Media Foundation • ローカル MP4 を選択'),
 			ui.row(widths: [f64(ui.stretch), 250.0], heights: ui.stretch, spacing: 8,
-				children: [ui.canvas(id: 'mf-video'), view.comments.comment_panel()]),
+				children: [ui.canvas(id: 'mf-video'), view.comments.comment_panel(view.trace != none)]),
 			ui.row(widths: [150.0, 90.0, f64(ui.stretch)], heights: ui.stretch, spacing: 8,
 				children: [
 					ui.button(id: 'mf-play', text: '再生 / 一時停止', on_click: view.toggle),
@@ -192,6 +192,7 @@ fn (mut view FoundationView) ruler(slider &ui.Slider) {
 }
 
 fn (mut view FoundationView) draw(window &ui.Window) {
+	view.comments.show_comment_controls(window)
 	if view.trace != none && !view.controls_logged && !view.remote {
 		play := window.get_or_panic[ui.Button]('mf-play')
 		stop := window.get_or_panic[ui.Button]('mf-stop')

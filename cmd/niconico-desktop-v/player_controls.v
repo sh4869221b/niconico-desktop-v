@@ -17,7 +17,7 @@ fn (view &PlayerView) layout() &ui.Stack {
 				spacing:  12
 				widths:   [ui.stretch, 280.0]
 				heights:  ui.stretch
-				children: [ui.canvas(id: 'player-video'), view.comment_panel()]
+				children: [ui.canvas(id: 'player-video'), view.comment_panel(true)]
 			),
 			ui.row(
 				spacing:  10

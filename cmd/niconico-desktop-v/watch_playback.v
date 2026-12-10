@@ -57,7 +57,7 @@ fn (mut desktop Desktop) install_service_player(mut window ui.Window) {
 				]),
 				ui.label(id: 'mf-status', text: '配信準備中'),
 				ui.row(widths: [f64(ui.stretch), 225.0], heights: ui.stretch, spacing: 8,
-					children: [ui.canvas(id: 'mf-video'), player.view.comments.comment_panel()]),
+					children: [ui.canvas(id: 'mf-video'), player.view.comments.comment_panel(false)]),
 				ui.row(widths: [150.0, 90.0, f64(ui.stretch)], heights: ui.stretch, spacing: 8,
 					children: [
 					ui.button(id: 'mf-play', text: '再生 / 一時停止', on_click: player.view.toggle),
@@ -327,7 +327,9 @@ fn (mut desktop Desktop) log_watch_probe_controls(window &ui.Window) {
 			list := window.get_or_panic[ui.ListBox]('player-comments')
 			scroll := list.scrollview
 			row := comments.frame.list_cursor or { -1 }
-			state := '${int(comments.model.following())} ${row} ${list.selection} ${scroll.offset_y} ${scroll.height} ${list.item_height} ${int(scroll.active_y)}'
+			follow := window.get_or_panic[ui.Button]('comments-follow')
+			viewport := scroll.height - if scroll.active_x { ui.scrollbar_size } else { 0 }
+			state := '${int(comments.model.following())} ${row} ${list.selection} ${scroll.offset_y} ${viewport} ${list.item_height} ${int(scroll.active_y)} ${int(follow.text == "追従 ON")}'
 			if state != player.last_list_probe {
 				player.view.log('service-list ${state}')
 				player.last_list_probe = state

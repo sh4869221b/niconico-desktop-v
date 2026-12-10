@@ -16,13 +16,14 @@ mut:
 	right_release bool
 }
 
-fn (view &PlayerView) comment_panel() &ui.Stack {
+fn (view &PlayerView) comment_panel(synthetic bool) &ui.Stack {
 	return ui.column(
 		spacing:  6
 		widths:   ui.stretch
 		heights:  [28.0, 32.0, ui.stretch, 22.0, 32.0]
 		children: [
-			ui.label(id: 'comments-heading', text: '合成コメント', text_size: 18, justify: ui.center_left),
+			ui.label(id: 'comments-heading', text: if synthetic { '合成コメント' } else { 'コメント' },
+				text_size: 18, justify: ui.center_left),
 			ui.button(id: 'comments-follow', text: '追従 ON', on_click: view.toggle_comment_follow),
 			ui.listbox(
 				id:          'player-comments'
@@ -93,9 +94,11 @@ fn (mut view PlayerView) refresh_comments(window &ui.Window, reset_scroll bool) 
 		// For a scrollable ListBox, zero lets the viewport clip the full text.
 		list.append_item(i.str(), '${f64(comment.position_ms) / 1000:4.2f}  ${label}', 0)
 	}
-	// Let the layout measure the completed list once instead of after each row.
+	// Update the scrollbar once after the batch. The window's root layout
+	// does not visit the standalone service player subwindow.
 	list.adj_height = list.items.len * list.item_height
 	window.update_layout()
+	ui.scrollview_update(list)
 	list.scrollview.set(offset, .btn_y)
 	if !view.comments.model.following() {
 		list.selection = view.comments.model.frame().list_cursor or { -1 }
@@ -177,11 +180,12 @@ fn (mut view PlayerView) tick_comments(window &ui.Window, now_ns i64) danmaku.Fr
 			if row >= 0 {
 				top := row * list.item_height
 				bottom := top + list.item_height
-				offset := list.scrollview.offset_y
-				if top < offset {
+				scroll := list.scrollview
+				viewport := scroll.height - if scroll.active_x { ui.scrollbar_size } else { 0 }
+				if top < scroll.offset_y {
 					list.scrollview.set(top, .btn_y)
-				} else if bottom > offset + list.height {
-					list.scrollview.set(bottom - list.height, .btn_y)
+				} else if bottom > scroll.offset_y + viewport {
+					list.scrollview.set(bottom - viewport, .btn_y)
 				}
 			}
 		}
@@ -204,7 +208,7 @@ fn (view &PlayerView) show_comment_controls(window &ui.Window) {
 	} else if view.comments.model.list_count() > 0 {
 		'行を選択または右クリック'
 	} else {
-		'この動画に合成コメントはありません'
+		'表示できるコメントはありません'
 	}
 	if target.text != text {
 		target.set_text(text)

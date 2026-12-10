@@ -135,7 +135,7 @@ def latest_list(check):
 def visible_cursor(state):
     if state is None:
         return False
-    follow, row, selected, offset, viewport, row_height, _ = state
+    follow, row, selected, offset, viewport, row_height, _ = state[:7]
     return (follow == 1 and row == selected and row >= 0
             and offset <= row * row_height and (row + 1) * row_height <= offset + viewport)
 
@@ -145,11 +145,12 @@ def exercise_comment_follow(check, desktop, hwnd, px, py, rx, ry, rw):
         int, check.until(lambda: next(iter(check.rows('service-comment-controls')), None)))
     after_seek = check.until(lambda: row if (row := latest_list(check)) and row[1] == 35 else None)
     assert visible_cursor(after_seek), f'FOLLOW_ON_SEEK_OUTSIDE_VIEW {after_seek}'
-    assert after_seek[3] > 0
+    assert after_seek[3] > 0 and after_seek[7] == 1
     assert check.rows('service-comment-title') == [['コメント']], 'Wrong provider comment heading'
 
     desktop.click(hwnd, follow_x, follow_y)
     check.until(lambda: row if (row := latest_list(check)) and row[0] == 0 else None)
+    assert latest_list(check)[7] == 0
     desktop.click(hwnd, list_x, list_y)
     manual = check.until(lambda: row if (row := latest_list(check)) and row[0] == 0
                          and row[2] >= 0 and row[2] != after_seek[2] else None)
@@ -164,7 +165,7 @@ def exercise_comment_follow(check, desktop, hwnd, px, py, rx, ry, rw):
     desktop.click(hwnd, follow_x, follow_y)
     resumed = check.until(lambda: row if (row := latest_list(check)) and row[0] == 1
                           and row[1] == 23 and visible_cursor(row) else None)
-    assert resumed[3] != manual[3]
+    assert resumed[3] != manual[3] and resumed[7] == 1
     desktop.click(hwnd, px, py)
     check.until(lambda: check.clock(lambda at, paused, seeking, ended: 3.95 < at < 4.5 and not paused))
     advanced = check.until(lambda: row if (row := latest_list(check)) and row[0] == 1
