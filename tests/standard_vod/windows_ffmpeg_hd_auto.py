@@ -64,10 +64,15 @@ def owned_catalog(command, cwd, env):
         attached = True
         if kernel.ResumeThread(int(thread)) != 1:
             raise c.WinError(c.get_last_error())
+        _winapi.CloseHandle(thread)
+        thread = None
 
         def verify_exit():
+            nonlocal process
             if _winapi.GetExitCodeProcess(process):
                 raise ValueError('The catalog exited with an error.')
+            _winapi.CloseHandle(process)
+            process = None
             stats = Accounting()
             deadline = time.monotonic() + 2
             while True:
