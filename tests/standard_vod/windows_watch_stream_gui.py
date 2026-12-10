@@ -16,6 +16,12 @@ def has_rows(probe, label, count):
     return True if len(probe.rows(label)) >= count else None
 
 
+def key(desktop, hwnd, virtual, scan):
+    value = (scan << 16) | 1
+    desktop.post(hwnd, 0x0100, virtual, value)
+    desktop.post(hwnd, 0x0101, virtual, 0xc0000000 | value)
+
+
 def list_state(probe):
     rows = probe.rows('service-gui-list')
     if rows:
@@ -47,20 +53,29 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
             desk.post(catalog_hwnd, 0x0102, ord(ch), 1)
         desk.click(catalog_hwnd, sx, sy)
         catalog.until(lambda: ['ready', '0', '32'] in catalog.rows('catalog-response') or None)
-        desk.click(catalog_hwnd, lx, ly)
-        detail = catalog.until(lambda: next((row for row in catalog.rows('catalog-detail')
-                                             if row[0] == VIDEO_ID), None))
-        tx, ty, bx, by = map(int, detail[1:5])
-        assert detail[5:] == ['2025-01-02', '2']
-        catalog.until(lambda: ['1'] in catalog.rows('catalog-thumbnail') or None)
+        card = catalog.until(lambda: next((row for row in catalog.rows('catalog-card')
+                                           if row[0] == VIDEO_ID), None))
+        tx, ty, dx, dy = map(int, card[1:5])
+        initial_view = catalog.rows('catalog-view')[-1]
         if signed:
-            desk.post(catalog_hwnd, 0x0100, 13, 0x001c0001)
-            desk.post(catalog_hwnd, 0x0101, 13, 0xc01c0001)
+            desk.click(catalog_hwnd, dx, dy + 24)
+            key(desk, catalog_hwnd, 32, 0x39)
             via = 'keyboard'
         elif denied:
+            desk.click(catalog_hwnd, dx, dy)
+            detail = catalog.until(lambda: next(iter(catalog.rows('catalog-detail')), None))
+            assert detail[0] == VIDEO_ID and detail[5:] == ['2025-01-02', '2']
+            assert not catalog.rows('gui-child')
+            bx, by = map(int, detail[3:5])
             desk.click(catalog_hwnd, bx, by)
             via = 'button'
         else:
+            # Leaving the picture while the button is down must not queue a launch.
+            start = (ty << 16) | tx
+            moved = (ty << 16) | (tx + 35)
+            desk.post(catalog_hwnd, 0x0201, 1, start)
+            desk.post(catalog_hwnd, 0x0200, 1, moved)
+            desk.post(catalog_hwnd, 0x0202, 0, moved)
             desk.click(catalog_hwnd, tx, ty)
             via = 'thumbnail'
         first_child = catalog.until(lambda: next(iter(catalog.rows('gui-child')), None))
@@ -92,12 +107,35 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
             assert 'signed-watch' in requests and 'guest' not in requests and len(pairs) == 1
             # This Japanese batch needs multiple packets in addition to prepare and open.
             catalog.until(lambda: has_rows(catalog, 'gui-packet-accepted', 4))
+            desk.click(hwnd, px, py)
+            player.until(lambda: player.clock(lambda at, paused, seeking, ended: paused and not ended))
+            desk.click(hwnd, lx, ly)
+            chosen = player.until(lambda: row if (row := list_state(player)) and
+                                  row[0] == 0 and row[1] >= 0 else None)
+            key(desk, hwnd, 13, 0x1c)
+            comment_at = CUE_TIMES[chosen[1]] / 1000
+            player.until(lambda: player.clock(lambda at, paused, seeking, ended:
+                                               abs(at - comment_at) < .32 and paused and not seeking))
             desk.post(hwnd, 0x0010)
             catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
             print('Synthetic signed-in watch displayed HLS and a multi-packet Japanese comment batch', flush=True)
             return
+        desk.click(hwnd, ix, iy)
+        player.until(lambda: player.clock(lambda at, paused, seeking, ended: paused and not ended))
+        key(desk, hwnd, 32, 0x39)
+        player.until(lambda: player.clock(lambda at, paused, seeking, ended: not paused and not ended))
         desk.click(hwnd, px, py)
         player.until(lambda: player.clock(lambda at, paused, seeking, ended: paused and not ended))
+        desk.click(hwnd, rx + int(.10 * rw), ry)
+        player.until(lambda: player.clock(lambda at, paused, seeking, ended: .55 < at < 1.1 and paused and not seeking))
+        key(desk, hwnd, 39, 0x14d)
+        player.until(lambda: player.clock(lambda at, paused, seeking, ended: 5.5 < at < 6.2 and paused and not seeking))
+        key(desk, hwnd, 34, 0x151)
+        player.until(lambda: player.clock(lambda at, paused, seeking, ended: at < .25 and paused and not seeking))
+        key(desk, hwnd, 39, 0x14d)
+        player.until(lambda: player.clock(lambda at, paused, seeking, ended: 4.8 < at < 5.25 and paused and not seeking))
+        key(desk, hwnd, 36, 0x147)
+        player.until(lambda: player.clock(lambda at, paused, seeking, ended: at < .25 and paused and not seeking))
         desk.click(hwnd, rx + int(.50 * rw), ry)
         seek = player.until(lambda: player.clock(lambda at, paused, seeking, ended:
                                                  3.6 <= at <= 4.5 and paused and not seeking))
@@ -108,6 +146,10 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
         player.until(lambda: has_rows(player, 'mf-volume', 2))
         volume = float(player.rows('mf-volume')[-1][0])
         assert .45 <= volume <= .85, volume
+        key(desk, hwnd, ord('M'), 0x32)
+        player.until(lambda: ['1', '0.00'] in player.rows('mf-mute') or None)
+        key(desk, hwnd, ord('M'), 0x32)
+        player.until(lambda: ['0', f'{volume:.2f}'] in player.rows('mf-mute') or None)
 
         desk.click(hwnd, fx, fy)
         disabled = player.until(lambda: state if (state := list_state(player)) and state[0] == 0 else None)
@@ -139,14 +181,14 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
         desk.click(hwnd, cx, cy)
         catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
         assert desk.window(process) == catalog_hwnd and desk.window(child) is None
-        assert catalog.rows('catalog-detail')[-1][0] == VIDEO_ID
+        assert catalog.rows('catalog-view')[-1] == initial_view
         assert requests.count('search') == 1
         desk.user.SetForegroundWindow(catalog_hwnd)
-        desk.click(catalog_hwnd, bx, by)
+        desk.click(catalog_hwnd, tx, ty)
         catalog.until(lambda: has_rows(catalog, 'gui-child', 2))
         next_child = SimpleNamespace(pid=int(catalog.rows('gui-child')[-1][0]))
         assert next_child.pid != child.pid
-        assert catalog.rows('catalog-play')[-1] == ['button', VIDEO_ID]
+        assert catalog.rows('catalog-play')[-1] == ['thumbnail', VIDEO_ID]
         next_hwnd = catalog.until(lambda: desk.window(next_child))
         player.until(lambda: player.clock(lambda at, paused, seeking, ended: at >= .5 and not paused))
         desk.post(next_hwnd, 0x0010)

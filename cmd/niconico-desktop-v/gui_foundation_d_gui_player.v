@@ -3,30 +3,49 @@ module main
 import danmaku
 import gg
 import gui
+import math
 import os
 import playback
 import sokol.sapp
 
 const gui_comment_scroll = u32(210)
+const gui_seek_focus = u32(205)
+const gui_comment_focus = u32(207)
+
+struct GuiVideoBox {
+	x      f32
+	y      f32
+	width  f32
+	height f32
+}
+
+fn (box GuiVideoBox) contains(x f32, y f32) bool {
+	return box.width > 0 && box.height > 0 && x >= box.x && x < box.x + box.width
+		&& y >= box.y && y < box.y + box.height
+}
 
 @[heap]
 struct GuiFoundation {
 	font string
 mut:
-	player          &FoundationView
-	path            string
-	status          playback.Status
-	preview         bool
-	seek_drag       bool
-	observed_update bool
-	observed_layout bool
-	watch           &GuiWatchChild = unsafe { nil }
-	volume          f64 = 0.75
-	comment_scroll  f32
+	player                 &FoundationView
+	path                   string
+	status                 playback.Status
+	preview                bool
+	seek_drag              bool
+	observed_update        bool
+	observed_layout        bool
+	watch                  &GuiWatchChild = unsafe { nil }
+	volume                 f64            = 0.75
+	muted                  bool
+	video_click            ?GuiVideoBox
+	video_press_x          f32
+	video_press_y          f32
+	comment_scroll         f32
 	comment_scroll_pending bool
-	comment_scroll_target ?f32
-	comment_probe string
-	comment_rows []gui.ListBoxOption
+	comment_scroll_target  ?f32
+	comment_probe          string
+	comment_rows           []gui.ListBoxOption
 }
 
 fn run_gui_foundation(font string, path string, factory playback.Factory, preview bool) {
@@ -48,7 +67,11 @@ fn run_gui_foundation_window(mut view GuiFoundation, trace_env string) {
 		}
 	}
 	mut window := gui.window(
-		title:        if view.watch != unsafe { nil } { 'Niconico Desktop V • 配信プレイヤー' } else { 'Niconico Desktop V • Media Foundation' }
+		title:        if view.watch != unsafe { nil } {
+			'Niconico Desktop V • 配信プレイヤー'
+		} else {
+			'Niconico Desktop V • Media Foundation'
+		}
 		width:        980
 		height:       630
 		state:        view
@@ -57,7 +80,7 @@ fn run_gui_foundation_window(mut view GuiFoundation, trace_env string) {
 		on_init:      gui_foundation_init
 		on_event:     gui_foundation_event
 	)
-	window.set_theme(gui.theme_light_bordered)
+	window.set_theme(gui_desktop_theme())
 	window.run()
 	player.clear()
 	if mut trace := player.trace {
@@ -118,6 +141,19 @@ fn gui_japanese(text string, size f32, color gui.Color) gui.View {
 	)
 }
 
+fn gui_desktop_theme() gui.Theme {
+	return gui.theme_light_bordered.with_colors(
+		color_background:   gui.Color{245, 248, 252, 255}
+		color_panel:        gui.Color{235, 241, 249, 255}
+		color_interior:     gui.Color{255, 255, 255, 255}
+		color_hover:        gui.Color{225, 237, 251, 255}
+		color_focus:        gui.Color{208, 225, 246, 255}
+		color_active:       gui.Color{218, 232, 249, 255}
+		color_border:       gui.Color{160, 180, 208, 255}
+		color_border_focus: gui.Color{46, 88, 148, 255}
+	)
+}
+
 fn gui_mf_button(id string, focus u32, text string, handler fn (&gui.Layout, mut gui.Event, mut gui.Window)) gui.View {
 	return gui.button(
 		id:       id
@@ -135,53 +171,75 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 		view.observed_layout = true
 		view.player.log('mf-gui-first-layout')
 	}
-	video_width := if w > 600 { w - 292 } else { 308 }
-	video_height := if h > 230 { h - 162 } else { 100 }
+	compact := w < 760
+	comment_width := if compact {
+		math.max(f32(120), w - 24)
+	} else {
+		math.min(f32(320), math.max(f32(246), w * f32(.29)))
+	}
+	comment_height := if compact {
+		math.max(f32(125), h * f32(.26))
+	} else {
+		math.max(f32(130), h - 144)
+	}
+	video_width := if compact { comment_width } else { math.max(f32(120), w - comment_width - 32) }
+	video_height := if compact {
+		math.max(f32(100), h - comment_height - 152)
+	} else {
+		comment_height
+	}
 	toolbar := if view.watch != unsafe { nil } {
 		gui_watch_heading(view)
 	} else {
 		gui_foundation_path(view)
 	}
 	mut list_window := unsafe { &gui.Window(window) }
+	panes := [gui_video_view(view, video_width, video_height),
+		gui_foundation_comments(mut view, comment_width, comment_height, mut list_window)]
+	body := if compact {
+		gui.column(sizing: gui.fill_fit, spacing: 8, padding: gui.padding_none, content: panes)
+	} else {
+		gui.row(sizing: gui.fill_fit, spacing: 8, padding: gui.padding_none, content: panes)
+	}
+	at := view.player.seek_to or { view.status.position }
 	return gui.column(
 		width:   w
 		height:  h
 		sizing:  gui.fixed_fixed
 		spacing: 8
-		padding: gui.Padding{16, 16, 16, 16}
+		padding: gui.Padding{12, 12, 12, 12}
 		content: [
 			toolbar,
 			gui_japanese(view.player.label, 16, gui.theme().text_style.color),
-			gui.row(
-				sizing:  gui.fill_fit
-				spacing: 8
-				padding: gui.padding_none
-				content: [
-					gui_video_view(view, video_width, video_height),
-					gui_foundation_comments(mut view, video_height, mut list_window),
-				]
-			),
+			body,
 			gui.row(
 				sizing:  gui.fill_fixed
 				height:  38
 				spacing: 8
 				padding: gui.padding_none
 				content: [
-					gui_mf_button('mf-play', 203, '再生 / 一時停止', gui_foundation_toggle),
+					gui_mf_button('mf-play', 203, if view.status.ready && !view.status.paused
+						&& !view.status.ended && !view.player.stopped {
+						'一時停止'
+					} else {
+						'再生'
+					},
+						gui_foundation_toggle),
 					gui_mf_button('mf-stop', 204, '停止', gui_foundation_stop),
 					gui.range_slider(
 						id:        'mf-seek'
-						id_focus:  205
+						id_focus:  gui_seek_focus
 						sizing:    gui.fill_fit
 						height:    38
 						min:       0
 						max:       1000
 						value:     if view.status.duration > 0 {
-							f32(view.status.position / view.status.duration * 1000)
+							f32(at / view.status.duration * 1000)
 						} else {
 							0
 						}
-						on_change: fn (value f32, mut _ gui.Event, mut win gui.Window) {
+						on_change: fn (value f32, mut e gui.Event, mut win gui.Window) {
+							if e.typ == .key_down { return }
 							mut state := win.state[GuiFoundation]()
 							if state.status.ready && state.status.duration > 0 {
 								state.player.seek_to = state.status.duration * f64(value) / 1000
@@ -189,6 +247,8 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 							}
 						}
 					),
+					gui_japanese('${gui_playback_clock(at)} / ${gui_playback_clock(view.status.duration)}',
+						14, gui.theme().text_style.color),
 					gui_volume_control(view),
 				]
 			),
@@ -198,26 +258,30 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 
 fn gui_foundation_path(view &GuiFoundation) gui.View {
 	return gui.row(
-		sizing: gui.fill_fixed
-		height: 40
+		sizing:  gui.fill_fixed
+		height:  40
 		spacing: 8
 		padding: gui.padding_none
 		content: [
 			gui.input(
-				id: 'mf-path'
-				id_focus: 201
-				sizing: gui.fill_fixed
-				height: 40
-				text: view.path
-				placeholder: 'ローカル .mp4 の絶対パス'
-				text_style: gui.TextStyle{family: 'Noto Sans CJK JP', size: 16}
-				read_text: fn (win &gui.Window) string { return win.state[GuiFoundation]().path }
+				id:              'mf-path'
+				id_focus:        201
+				sizing:          gui.fill_fixed
+				height:          40
+				text:            view.path
+				placeholder:     'ローカル .mp4 の絶対パス'
+				text_style:      gui.TextStyle{ family: 'Noto Sans CJK JP', size: 16 }
+				read_text:       fn (win &gui.Window) string {
+					return win.state[GuiFoundation]().path
+				}
 				on_text_changed: fn (_ &gui.Layout, text string, mut win gui.Window) {
 					mut state := win.state[GuiFoundation]()
 					state.path = text
-					$if mf_ui_probe ? { state.player.log('mf-path-edit ${text.runes().len}') }
+					$if mf_ui_probe ? {
+						state.player.log('mf-path-edit ${text.runes().len}')
+					}
 				}
-				on_enter: gui_foundation_open
+				on_enter:        gui_foundation_open
 			),
 			gui_mf_button('mf-open', 202, '開く', gui_foundation_open),
 		]
@@ -231,13 +295,17 @@ fn gui_watch_heading(view &GuiFoundation) gui.View {
 		else { '配信画質 自動' }
 	}
 	return gui.row(
-		sizing: gui.fill_fixed
-		height: 40
+		sizing:  gui.fill_fixed
+		height:  40
 		spacing: 8
 		padding: gui.padding_none
 		content: [
-			gui.column(sizing: gui.fill_fit, clip: true, padding: gui.padding_none,
-				content: [gui_japanese(view.watch.title, 18, gui.theme().text_style.color)]),
+			gui.column(
+				sizing:  gui.fill_fit
+				clip:    true
+				padding: gui.padding_none
+				content: [gui_japanese(view.watch.title, 18, gui.theme().text_style.color)]
+			),
 			gui_mf_button('service-quality', 201, quality, gui_request_watch_quality),
 			gui_mf_button('service-close', 202, '閉じる', gui_close_watch),
 		]
@@ -250,20 +318,20 @@ fn gui_volume_control(view &GuiFoundation) gui.View {
 		spacing: 5
 		v_align: .middle
 		content: [
-			gui_japanese('音量', 14, gui.theme().text_style.color),
+			gui_japanese('音量 ${int(view.volume * 100 + .5)}%', 14, gui.theme().text_style.color),
 			gui.range_slider(
-				id: 'mf-volume'
-				id_focus: 209
-				width: 105
-				height: 34
-				min: 0
-				max: 100
-				value: f32(view.volume * 100)
+				id:        'mf-volume'
+				id_focus:  209
+				width:     105
+				height:    34
+				min:       0
+				max:       100
+				value:     f32(view.volume * 100)
 				on_change: fn (value f32, mut _ gui.Event, mut win gui.Window) {
 					mut state := win.state[GuiFoundation]()
 					state.volume = f64(value) / 100
 					if mut session := state.player.session {
-						session.set_volume(state.volume) or {
+						session.set_volume(gui_effective_volume(state)) or {
 							state.player.failure = err.msg()
 							return
 						}
@@ -271,18 +339,47 @@ fn gui_volume_control(view &GuiFoundation) gui.View {
 					state.player.log('mf-volume ${state.volume:.2f}')
 				}
 			),
+			gui_mf_button('mf-mute', 212, if view.muted {
+				'ミュート解除'
+			} else {
+				'ミュート'
+			},
+				fn (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
+					mut state := w.state[GuiFoundation]()
+					gui_toggle_mute(mut state)
+				}),
 		]
 	)
 }
 
+fn gui_playback_clock(seconds f64) string {
+	n := int(math.max(0.0, seconds))
+	if n >= 3600 { return '${n / 3600}:${(n / 60) % 60:02}:${n % 60:02}' }
+	return '${n / 60}:${n % 60:02}'
+}
+
+fn gui_effective_volume(view &GuiFoundation) f64 {
+	return if view.muted { 0.0 } else { view.volume }
+}
+
+fn gui_toggle_mute(mut view GuiFoundation) {
+	if mut session := view.player.session {
+		view.muted = !view.muted
+		session.set_volume(gui_effective_volume(view)) or { view.player.failure = err.msg() }
+		view.player.log('mf-mute ${int(view.muted)} ${gui_effective_volume(view):.2f}')
+	}
+}
+
 fn gui_video_view(view &GuiFoundation, width f32, height f32) gui.View {
 	mut layers := []gui.View{}
+	mut picture := GuiVideoBox{}
 	if view.player.image && view.status.width > 0 && view.status.height > 0 {
 		ratio := f32(view.status.width) / view.status.height
 		w := if width < height * ratio { width } else { height * ratio }
 		h := w / ratio
 		left := (width - w) / 2
 		top := (height - h) / 2
+		picture = GuiVideoBox{ x: left, y: top, width: w, height: h }
 		layers << gui.column(
 			float:          true
 			float_offset_x: left
@@ -324,18 +421,32 @@ fn gui_video_view(view &GuiFoundation, width f32, height f32) gui.View {
 		}
 	}
 	return gui.column(
-		id:      'mf-video'
-		width:   width
-		height:  height
-		sizing:  gui.fixed_fixed
-		color:   gui.Color{12, 17, 26, 255}
-		clip:    true
-		padding: gui.padding_none
-		content: layers
+		id:         'mf-video'
+		id_focus:   211
+		a11y_label: '映像の再生・一時停止'
+		on_click:   fn [picture] (layout &gui.Layout, mut e gui.Event, mut w gui.Window) {
+			if e.mouse_button != .left || !picture.contains(e.mouse_x, e.mouse_y) { return }
+			mut state := w.state[GuiFoundation]()
+			state.video_click = GuiVideoBox{
+				x:      layout.shape.x + picture.x
+				y:      layout.shape.y + picture.y
+				width:  picture.width
+				height: picture.height
+			}
+			state.video_press_x = layout.shape.x + e.mouse_x
+			state.video_press_y = layout.shape.y + e.mouse_y
+		}
+		width:      width
+		height:     height
+		sizing:     gui.fixed_fixed
+		color:      gui.Color{12, 17, 26, 255}
+		clip:       true
+		padding:    gui.padding_none
+		content:    layers
 	)
 }
 
-fn gui_foundation_comments(mut view GuiFoundation, height f32, mut window gui.Window) gui.View {
+fn gui_foundation_comments(mut view GuiFoundation, width f32, height f32, mut window gui.Window) gui.View {
 	comments := view.player.comments
 	if view.comment_rows.len != comments.model.list_count() {
 		mut rows := []gui.ListBoxOption{cap: comments.model.list_count()}
@@ -347,19 +458,20 @@ fn gui_foundation_comments(mut view GuiFoundation, height f32, mut window gui.Wi
 	}
 	row := comments.frame.list_cursor or { -1 }
 	return gui.column(
-		id:      'mf-comment-panel'
-		width:   248
-		height:  height
-		sizing:  gui.fixed_fixed
-		padding: gui.padding_none
-		content: [
+		id:       'mf-comment-panel'
+		id_focus: gui_comment_focus
+		width:    width
+		height:   height
+		sizing:   gui.fixed_fixed
+		padding:  gui.padding_none
+		content:  [
 			gui_japanese(if view.watch == unsafe { nil } && (view.player.trace != none || view.preview) {
 				'合成コメント'
 			} else {
-				'コメント'
+				'コメント一覧'
 			}, 18, gui.theme().text_style.color),
 			gui_mf_button('comments-follow', 206, if comments.model.following() {
-				'追従 ON'
+				'追従を停止'
 			} else {
 				'再生位置に追従'
 			},
@@ -373,7 +485,6 @@ fn gui_foundation_comments(mut view GuiFoundation, height f32, mut window gui.Wi
 			window.list_box(
 				id:           'player-comments'
 				data:         view.comment_rows
-				id_focus:     207
 				id_scroll:    gui_comment_scroll
 				height:       height - 115
 				sizing:       gui.fill_fill
@@ -382,25 +493,51 @@ fn gui_foundation_comments(mut view GuiFoundation, height f32, mut window gui.Wi
 				on_select:    fn (ids []string, mut _ gui.Event, mut win gui.Window) {
 					if ids.len == 0 { return }
 					mut state := win.state[GuiFoundation]()
-					mut comments := &state.player.comments
-					comments.model.set_follow(false)
-					comments.model.select_list_row(ids[0].int()) or { return }
-					comment := comments.model.list_comment(ids[0].int()) or { return }
-					comments.target = comment.user_key
-					comments.frame = comments.model.frame()
+					win.set_id_focus(gui_comment_focus)
+					gui_choose_comment(mut state, ids[0].int())
 				}
 			),
-			gui_mf_button('comments-block', 208, 'このユーザーをNG', fn (_ &gui.Layout, mut _ gui.Event, mut win gui.Window) {
-				mut state := win.state[GuiFoundation]()
-				mut comments := &state.player.comments
-				if comments.target == '' { return }
-				comments.model.set_user_blocked(comments.target, true) or { return }
-				comments.blocked[comments.target] = true
-				comments.target = ''
-				gui_comment_tick(mut state.player.comments, i64(state.status.position * 1000))
-			}),
+			gui.row(
+				sizing:  gui.fill_fit
+				spacing: 4
+				padding: gui.padding_none
+				content: [
+					gui_mf_button('comments-seek', 213, '選択時刻へ移動',
+						fn (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
+							mut state := w.state[GuiFoundation]()
+							gui_seek_comment(mut state)
+						}),
+					gui_mf_button('comments-block', 208, 'このユーザーをNG', fn (_ &gui.Layout, mut _ gui.Event, mut win gui.Window) {
+						mut state := win.state[GuiFoundation]()
+						mut comments := &state.player.comments
+						if comments.target == '' { return }
+						comments.model.set_user_blocked(comments.target, true) or { return }
+						comments.blocked[comments.target] = true
+						comments.target = ''
+						gui_comment_tick(mut state.player.comments, i64(state.status.position * 1000))
+					}),
+				]
+			),
 		]
 	)
+}
+
+fn gui_choose_comment(mut view GuiFoundation, row int) {
+	mut comments := &view.player.comments
+	comments.model.set_follow(false)
+	comments.model.select_list_row(row) or { return }
+	comment := comments.model.list_comment(row) or { return }
+	comments.target = comment.user_key
+	comments.frame = comments.model.frame()
+}
+
+fn gui_seek_comment(mut view GuiFoundation) {
+	if !view.status.ready || view.status.duration <= 0 || view.player.comments.model.following() {
+		return
+	}
+	row := view.player.comments.frame.list_cursor or { return }
+	comment := view.player.comments.model.list_comment(row) or { return }
+	view.player.seek_to = math.clamp(f64(comment.position_ms) / 1000, 0.0, view.status.duration)
 }
 
 fn gui_comment_tick(mut comments PlayerComments, position i64) {
@@ -418,8 +555,14 @@ fn gui_foundation_open(_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {
 	view.status = playback.Status{}
 }
 
-fn gui_foundation_toggle(_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {
+fn gui_foundation_toggle(_ &gui.Layout, mut e gui.Event, mut window gui.Window) {
+	// A Win32 Space key can also generate a character event.
+	if e.typ == .char { return }
 	mut view := window.state[GuiFoundation]()
+	gui_toggle_playback(mut view)
+}
+
+fn gui_toggle_playback(mut view GuiFoundation) {
 	if view.player.stopped {
 		gui_reopen_foundation(mut view)
 		return
@@ -444,7 +587,7 @@ fn gui_reopen_foundation(mut view GuiFoundation) {
 	}
 	view.player.reopen()
 	if mut session := view.player.session {
-		session.set_volume(view.volume) or { view.player.failure = err.msg() }
+		session.set_volume(gui_effective_volume(view)) or { view.player.failure = err.msg() }
 	}
 }
 
@@ -468,8 +611,83 @@ fn gui_foundation_event(e &gui.Event, mut window gui.Window) {
 			}
 		}
 	}
+	if e.typ == .unfocused {
+		view.video_click = none
+	}
+	if box := view.video_click {
+		dx, dy := e.mouse_x - view.video_press_x, e.mouse_y - view.video_press_y
+		moved := dx * dx + dy * dy > 36
+		if e.typ == .mouse_up {
+			if e.mouse_button == .left && !moved && box.contains(e.mouse_x, e.mouse_y) {
+				gui_toggle_playback(mut view)
+			}
+			view.video_click = none
+		} else if e.typ == .mouse_move && moved {
+			view.video_click = none
+		}
+	}
 	if e.typ == .mouse_up {
 		view.seek_drag = false
+	}
+	if e.typ != .key_down || e.modifiers != .none { return }
+	focus := window.id_focus()
+	if focus == gui_seek_focus {
+		gui_player_seek_key(mut view, e.key_code)
+	} else if focus == gui_comment_focus {
+		gui_comment_key(mut view, e.key_code, mut window)
+	}
+	if e.key_repeat { return }
+	if (e.key_code == .space && focus in [u32(0), 203, 211])
+		|| (e.key_code in [.enter, .kp_enter] && focus == 203) {
+		gui_toggle_playback(mut view)
+	} else if e.key_code == .m && focus !in [u32(201), gui_comment_focus] {
+		gui_toggle_mute(mut view)
+	}
+}
+
+fn gui_player_seek_key(mut view GuiFoundation, key gui.KeyCode) {
+	if !view.status.ready || view.status.duration <= 0 { return }
+	position := view.player.seek_to or { view.status.position }
+	mut target := position
+	if key == .left || key == .right {
+		target += if key == .left { -5.0 } else { 5.0 }
+	} else if key == .page_down || key == .page_up {
+		target += if key == .page_down { -30.0 } else { 30.0 }
+	} else if key == .home {
+		target = 0.0
+	} else if key == .end {
+		target = view.status.duration
+	} else {
+		return
+	}
+	view.player.seek_to = math.clamp(target, 0.0, view.status.duration)
+	view.seek_drag = false
+}
+
+fn gui_comment_key(mut view GuiFoundation, key gui.KeyCode, mut w gui.Window) {
+	last := view.player.comments.model.list_count() - 1
+	if last < 0 { return }
+	if key in [.enter, .kp_enter] {
+		gui_seek_comment(mut view)
+		return
+	}
+	row := view.player.comments.frame.list_cursor or { -1 }
+	mut next := row
+	if key == .up || key == .down {
+		next += if key == .up { -1 } else { 1 }
+	} else if key == .page_up || key == .page_down {
+		next += if key == .page_up { -8 } else { 8 }
+	} else if key == .home {
+		next = 0
+	} else if key == .end {
+		next = last
+	} else {
+		return
+	}
+	next = math.min(last, math.max(0, next))
+	gui_choose_comment(mut view, next)
+	if last > 0 {
+		w.scroll_vertical_to_pct(gui_comment_scroll, f32(next) / f32(last))
 	}
 }
 
@@ -635,7 +853,8 @@ fn gui_track_comment_scroll(mut view GuiFoundation, mut window gui.Window) {
 
 fn gui_watch_controls(mut player FoundationView, window &gui.Window) {
 	mut coordinates := []int{cap: 18}
-	for id in ['mf-play', 'service-quality', 'mf-seek', 'mf-video', 'comments-follow', 'service-close', 'mf-volume', 'mf-comment-panel'] {
+	for id in ['mf-play', 'service-quality', 'mf-seek', 'mf-video', 'comments-follow', 'service-close',
+		'mf-volume', 'mf-comment-panel'] {
 		layout := window.find_layout_by_id(id) or { return }
 		s := layout.shape
 		if s.width <= 0 { return }

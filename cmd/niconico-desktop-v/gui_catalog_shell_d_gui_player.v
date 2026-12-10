@@ -24,6 +24,7 @@ struct CatalogSearchView {
 	input       string
 	request     LookupRequest
 	status      app.LookupStatus
+	scroll      f32
 	offset      int
 	next_offset ?int
 	total       i64
@@ -43,8 +44,9 @@ fn gui_catalog_panel_button(catalog &GuiCatalog, panel CatalogPanel, focus u32, 
 			} else {
 				state.panel = panel
 				if panel == .search {
+					had_results := state.previous_search != none
 					gui_catalog_restore_search(mut state)
-					w.set_id_focus(101)
+					w.set_id_focus(if had_results { catalog_result_focus } else { u32(101) })
 				} else if gui_catalog_has_account(state) {
 					w.set_id_focus(120)
 				} else {
@@ -82,15 +84,26 @@ fn gui_catalog_restore_search(mut catalog GuiCatalog) {
 		catalog.next_offset = search.next_offset
 		catalog.offset = search.offset
 		catalog.status = search.status
+		catalog.restore_scroll = search.scroll
 		gui_catalog_update_art(mut catalog)
 	}
 }
 
 fn gui_catalog_shell_key(e &gui.Event, mut w gui.Window) {
 	mut state := w.state[GuiCatalog]()
-	if state.panel != .search && e.typ == .key_down && e.key_code == .escape {
+	gui_catalog_tile_input(mut state, e, mut w)
+	if e.typ != .key_down { return }
+	gui_catalog_card_key(mut state, e, mut w)
+	if e.key_code == .l && e.modifiers == .ctrl {
 		state.panel = .search
 		w.set_id_focus(101)
+	} else if e.key_code == .escape && state.panel != .search {
+		state.panel = .search
+		w.set_id_focus(101)
+	} else if e.key_code == .left && e.modifiers == .alt && state.previous_search != none {
+		state.panel = .search
+		gui_catalog_restore_search(mut state)
+		w.set_id_focus(catalog_result_focus)
 	}
 }
 
@@ -306,11 +319,11 @@ fn gui_catalog_activate_library(index int, mut w gui.Window) {
 		gui_catalog_open_saved(mut state, index)
 	} else if state.panel == .links {
 		if index >= state.description_links.len { return }
-		gui_catalog_open_destination(mut state, state.description_links[index])
+		gui_catalog_open_destination(mut state, state.description_links[index], mut w)
 	} else if state.panel == .bookmarks {
 		bookmarks := state.desktop.library.snapshot.bookmarks
 		if index >= bookmarks.len { return }
-		gui_catalog_open_destination(mut state, bookmarks[index].target)
+		gui_catalog_open_destination(mut state, bookmarks[index].target, mut w)
 	}
 	if state.panel == .search {
 		// The Win32 character event for Enter follows the key event.
@@ -318,7 +331,7 @@ fn gui_catalog_activate_library(index int, mut w gui.Window) {
 	}
 }
 
-fn gui_catalog_open_destination(mut catalog GuiCatalog, target niconico.Resource) {
+fn gui_catalog_open_destination(mut catalog GuiCatalog, target niconico.Resource, mut w gui.Window) {
 	mut desktop := catalog.desktop
 	if target.kind != .video && !desktop.fixture {
 		desktop.library.message = 'この登録先の公開一覧には未対応です'
@@ -330,6 +343,7 @@ fn gui_catalog_open_destination(mut catalog GuiCatalog, target niconico.Resource
 			input:       catalog.input
 			request:     catalog.request
 			status:      catalog.status
+			scroll:      catalog.search_scroll
 			offset:      catalog.offset
 			next_offset: catalog.next_offset
 			total:       desktop.total

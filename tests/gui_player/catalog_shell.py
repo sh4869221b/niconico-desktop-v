@@ -108,10 +108,15 @@ def settings_then_save(probe, gui, backend, query):
                     in probe.rows('catalog-shell') or None)
 
     state('search', 'signed_out', 0)
+    settings = next(row for row in probe.rows('catalog-shell-control') if row[0] == 'catalog-settings')
     gui.button('saved')
     state('saved', 'signed_out', 0)
+    probe.until(lambda: any(row[0] == 'catalog-saved-panel'
+                            for row in probe.rows('catalog-shell-control')) or None)
     gui.key('Escape')
     state('search', 'signed_out', 0)
+    probe.until(lambda: next(row for row in reversed(probe.rows('catalog-shell-control'))
+                             if row[0] == 'catalog-settings') == settings or None)
     gui.button('settings')
     state('settings', 'signed_out', 0)
     gui.button('signin')

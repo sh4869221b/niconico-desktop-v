@@ -52,17 +52,21 @@ def exercise(app, font, work, screen, port, requests, pairs):
         gui.edit_query('synthetic')
         controls = probe.rows('catalog-controls')[0]
         gui.click(*controls[2:4])
+        card = probe.until(lambda: next((r for r in probe.rows('catalog-card') if r[0] == VIDEO_ID), None))
+        gui.click(*card[3:5])
+        probe.until(lambda: any(r[0] == VIDEO_ID for r in probe.rows('catalog-detail')) or None)
         assert catalog_video(probe, VIDEO_ID)[1] == '前回視聴'
         gui.button('links')
         control(probe, 'links-panel')
         gui.key('Return')
         assert catalog_video(probe, 'sm987650033')[1:] == ['視聴履歴なし']
+        probe.until(lambda: any(r[0] == 'sm987650033' for r in probe.rows('catalog-detail')) or None)
         gui.button('back')
         probe.until(lambda: probe.rows('catalog-library-video')[-1][0] == VIDEO_ID or None)
-        assert requests.count('search') == 2 and not pairs, requests
+        assert requests.count('search') == 3 and not pairs, requests
         gui.click(*controls[-2:])
         probe.until(lambda: ['ready', '32', '1'] in probe.rows('catalog-response') or None)
-        assert requests.count('search') == 3 and not pairs, requests
+        assert requests.count('search') == 4 and not pairs, requests
     assert json.loads(path.read_text(encoding='utf-8')) == saved
     print('Opt-in library: old bookmark and visit shown, bookmark persisted, validated video link opened, '
           'original search and pagination restored', flush=True)

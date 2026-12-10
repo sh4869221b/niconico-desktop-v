@@ -208,10 +208,10 @@ fn gui_open_watch_session(mut view GuiFoundation) {
 			player.failure = err.msg()
 			return
 		}
-		session.set_volume(view.volume) or { player.failure = err.msg() }
+		session.set_volume(gui_effective_volume(view)) or { player.failure = err.msg() }
 		player.session = session
 		player.log('service-open ${view.watch.quality}')
-		player.log('service-volume ${view.volume:.2f}')
+		player.log('service-volume ${gui_effective_volume(view):.2f}')
 	}
 }
 

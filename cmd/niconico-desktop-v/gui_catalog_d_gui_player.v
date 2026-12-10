@@ -6,10 +6,20 @@ import gui
 import math
 import niconico
 import sokol.sapp
+import time
 
 const catalog_page_size = 32
 const catalog_result_focus = u32(110)
 const catalog_result_scroll = u32(111)
+const catalog_card_height = f32(92)
+const catalog_card_focus_base = u32(300)
+
+struct CatalogTilePress {
+	id     string
+	x      f32
+	y      f32
+	scroll f32
+}
 
 @[heap]
 struct GuiCatalog {
@@ -21,6 +31,14 @@ mut:
 	next_offset       ?int
 	offset            int
 	art               CatalogArt
+	tiles             CatalogTiles
+	restore_scroll    ?f32
+	search_scroll     f32
+	tile_press        ?CatalogTilePress
+	last_tile         ?CatalogTilePress
+	last_tile_at      u64
+	view_probe        string
+	card_probe        string
 	status            app.LookupStatus
 	account_error     bool
 	ready             bool
@@ -53,7 +71,7 @@ fn run_gui_catalog(font string, mut desktop Desktop) {
 		on_init:      gui_catalog_init
 		on_event:     gui_catalog_shell_key
 	)
-	window.set_theme(gui.theme_light_bordered)
+	window.set_theme(gui_desktop_theme())
 	window.run()
 	desktop.watch_player.close_stream_resources()
 }
@@ -70,6 +88,13 @@ fn gui_catalog_init(mut window gui.Window) {
 		min_filter: .linear
 		mag_filter: .linear
 	)
+	for _ in 0 .. catalog_page_size {
+		catalog.tiles.textures << context.new_streaming_image(catalog_tile_width,
+			catalog_tile_height, 4,
+			min_filter: .linear
+			mag_filter: .linear
+		)
+	}
 	context.config = gg.Config{ ...context.config, update_fn: gui_catalog_update }
 	context.ui_mode = false
 	window.update_view(gui_catalog_layout)
@@ -92,7 +117,9 @@ fn gui_catalog_layout(win &gui.Window) gui.View {
 	mut catalog := win.state[GuiCatalog]()
 	w, h := win.window_size()
 	catalog.ready = true
-	mut contents := [gui_catalog_header(catalog)]
+	mut contents := []gui.View{}
+	if catalog.panel == .search { contents << gui_catalog_query(catalog) }
+	contents << gui_catalog_header(catalog)
 	if catalog.panel == .settings {
 		contents << gui_catalog_settings(catalog)
 	} else if catalog.panel != .search {
@@ -112,30 +139,36 @@ fn gui_catalog_layout(win &gui.Window) gui.View {
 }
 
 fn gui_catalog_search_content(catalog &GuiCatalog, width f32) []gui.View {
-	return [
-		gui_catalog_query(catalog),
+	mut content := [
 		gui_catalog_filters(catalog),
 		gui_japanese(gui_catalog_status(catalog) + '　' + catalog.desktop.library.message,
 			15, gui.Color{70, 88, 114, 255}),
-		gui.row(
-			sizing:  gui.fill_fill
-			spacing: 14
-			padding: gui.padding_none
-			content: [gui_catalog_list(catalog, width * f32(.43)), gui_catalog_detail(catalog)]
-		),
 	]
+	if catalog.request.kind == .resource {
+		content << gui.column(
+			sizing:  gui.fill_fill
+			padding: gui.padding_none
+			clip:    true
+			content: [gui_catalog_detail(catalog)]
+		)
+	} else {
+		content << gui_catalog_list(catalog, width - 36)
+	}
+	return content
 }
 
 fn gui_catalog_header(catalog &GuiCatalog) gui.View {
 	mut controls := [
 		gui_japanese('Niconico Desktop V', 27, gui.theme().text_style.color),
-		gui_catalog_panel_button(catalog, .search, 115, '検索', 'catalog-back'),
 		gui_catalog_panel_button(catalog, .saved, 116, '保存検索', 'catalog-saved'),
 		gui_catalog_panel_button(catalog, .bookmarks, 125, '登録一覧', 'catalog-bookmarks'),
 		gui_catalog_panel_button(catalog, .settings, 117, '設定', 'catalog-settings'),
 		gui.row(sizing: gui.fill_fit, padding: gui.padding_none),
 		gui_japanese(gui_catalog_account_text(catalog), 14, gui.Color{70, 88, 114, 255}),
 	]
+	if catalog.panel != .search {
+		controls << gui_catalog_panel_button(catalog, .search, 115, '検索へ', 'catalog-back')
+	}
 	if catalog.panel != .settings && gui_catalog_has_account(catalog) {
 		controls << gui_catalog_account_button(catalog, 'catalog-header-signin', 120, '公式ログイン',
 			.preflight_sign_in)
@@ -155,6 +188,7 @@ fn gui_catalog_query(catalog &GuiCatalog) gui.View {
 		spacing: 8
 		padding: gui.padding_none
 		content: [
+			gui_catalog_panel_button(catalog, .search, 115, '戻る', 'catalog-back'),
 			gui.input(
 				id:              'catalog-query'
 				id_focus:        101
@@ -242,31 +276,8 @@ fn gui_catalog_filters(catalog &GuiCatalog) gui.View {
 fn gui_catalog_list(catalog &GuiCatalog, width f32) gui.View {
 	selected := catalog.desktop.session.selected_video() or { app.Video{} }
 	mut rows := []gui.View{cap: catalog_page_size}
-	for video in catalog.desktop.session.visible_videos() {
-		id := video.id
-		is_selected := id == selected.id
-		rows << gui.row(
-			id:         'catalog-row-' + id
-			a11y_role:  .list_item
-			a11y_label: display_line(video.title, 96)
-			a11y_state: if is_selected { .selected } else { .none }
-			sizing:     gui.fill_fixed
-			height:     33
-			padding:    gui.Padding{5, 9, 5, 9}
-			v_align:    .middle
-			color:      if is_selected {
-				gui.Color{213, 229, 251, 255}
-			} else {
-				gui.theme().color_panel
-			}
-			content:    [gui_japanese(display_line(video.title, 52), 16, gui.theme().text_style.color)]
-			on_click:   fn [id] (_ &gui.Layout, mut e gui.Event, mut w gui.Window) {
-				if e.mouse_button != .left { return }
-				w.set_id_focus(catalog_result_focus)
-				mut state := w.state[GuiCatalog]()
-				gui_catalog_select(mut state, id)
-			}
-		)
+	for i, video in catalog.desktop.session.visible_videos() {
+		rows << gui_catalog_card(catalog, video, i, selected.id == video.id)
 	}
 	return gui.column(
 		id:         'catalog-results'
@@ -276,11 +287,150 @@ fn gui_catalog_list(catalog &GuiCatalog, width f32) gui.View {
 		a11y_label: '検索結果'
 		width:      width
 		sizing:     gui.fixed_fill
-		spacing:    2
+		spacing:    5
 		padding:    gui.padding_none
 		content:    rows
 		on_keydown: gui_catalog_result_key
 	)
+}
+
+fn gui_catalog_card(catalog &GuiCatalog, video app.Video, index int, selected bool) gui.View {
+	id := video.id
+	tone := gui.Color{70, 88, 114, 255}
+	last_viewed := catalog.desktop.last_viewed_text(video)
+	note := if last_viewed.starts_with('前回視聴 ') {
+		last_viewed
+	} else {
+		display_line(video.description, 68)
+	}
+	artwork := if texture := catalog.tiles.texture(video.thumbnail_url) {
+		gui.image(width: catalog_tile_width, height: catalog_tile_height, image_cache_id: texture)
+	} else {
+		gui_japanese('▶', 20, tone)
+	}
+	return gui.row(
+		id:         'catalog-row-' + id
+		a11y_role:  .list_item
+		a11y_state: if selected { .selected } else { .none }
+		sizing:     gui.fill_fixed
+		height:     catalog_card_height
+		padding:    gui.Padding{8, 10, 8, 10}
+		spacing:    12
+		v_align:    .middle
+		color:      if selected { gui.Color{220, 234, 249, 255} } else { gui.theme().color_panel }
+		content:    [
+			gui.column(
+				id:           'catalog-tile-' + id
+				id_focus:     catalog_card_focus_base + u32(index * 2)
+				color_border: gui.Color{133, 161, 199, 255}
+				size_border:  1
+				amend_layout: fn (mut layout gui.Layout, mut w gui.Window) {
+					if w.is_focus(layout.shape.id_focus) {
+						layout.shape.color_border = gui.Color{43, 93, 161, 255}
+						layout.shape.size_border = 2
+					}
+				}
+				a11y_role:    .button
+				a11y_label:   display_line(video.title, 96) + 'を再生'
+				sizing:       gui.fixed_fixed
+				width:        catalog_tile_width
+				height:       catalog_tile_height
+				h_align:      .center
+				v_align:      .middle
+				padding:      gui.padding_none
+				color:        gui.Color{233, 240, 250, 255}
+				content:      [artwork]
+				on_click:     fn [id] (layout &gui.Layout, mut e gui.Event, mut w gui.Window) {
+					if e.mouse_button != .left { return }
+					mut state := w.state[GuiCatalog]()
+					w.set_id_focus(catalog_result_focus)
+					state.tile_press = CatalogTilePress{
+						id:     id
+						x:      layout.shape.x + e.mouse_x
+						y:      layout.shape.y + e.mouse_y
+						scroll: w.scroll_vertical_pct(catalog_result_scroll)
+					}
+					e.is_handled = true
+				}
+			),
+			gui.column(
+				sizing:  gui.fill_fit
+				padding: gui.padding_none
+				spacing: 3
+				content: [
+					gui.button(
+						id:         'catalog-title-' + id
+						id_focus:   catalog_card_focus_base + u32(index * 2 + 1)
+						a11y_label: display_line(video.title, 96) + 'の詳細'
+						sizing:     gui.fill_fit
+						padding:    gui.Padding{3, 6, 3, 6}
+						h_align:    .left
+						content:    [gui_japanese(display_line(video.title, 54), 16,
+							gui.theme().text_style.color)]
+						on_click:   fn [id] (_ &gui.Layout, mut e gui.Event, mut w gui.Window) {
+							if e.mouse_button != .left { return }
+							mut state := w.state[GuiCatalog]()
+							gui_catalog_open_title(mut state, id, mut w)
+						}
+					),
+					gui_japanese(if video.posted_at == '' {
+						'投稿日時不明'
+					} else {
+						'投稿日 ' + video.posted_at.all_before('T')
+					} + '　' + display_line(video.tags.join(' / '), 38), 13, tone),
+					gui_japanese(note, 13, tone),
+				]
+			),
+		]
+		on_click:   fn [id] (_ &gui.Layout, mut e gui.Event, mut w gui.Window) {
+			if e.mouse_button != .left { return }
+			mut state := w.state[GuiCatalog]()
+			w.set_id_focus(catalog_result_focus)
+			gui_catalog_select(mut state, id)
+		}
+	)
+}
+
+fn gui_catalog_open_title(mut catalog GuiCatalog, id string, mut w gui.Window) {
+	gui_catalog_select(mut catalog, id)
+	catalog.search_scroll = w.scroll_vertical_pct(catalog_result_scroll)
+	target := niconico.Resource{ kind: .video, id: id }
+	gui_catalog_open_destination(mut catalog, target, mut w)
+	// Space may also deliver a character event after opening the detail.
+	w.set_id_focus(catalog_result_focus)
+}
+
+fn gui_catalog_tile_input(mut catalog GuiCatalog, e &gui.Event, mut w gui.Window) {
+	press := catalog.tile_press or { return }
+	displacement := fn [press] (x f32, y f32) f32 {
+		dx, dy := press.x - x, press.y - y
+		return dx * dx + dy * dy
+	}
+	if e.typ in [.mouse_scroll, .unfocused] || (e.typ == .mouse_move && displacement(e.mouse_x, e.mouse_y) > 36) {
+		catalog.tile_press = none
+		return
+	}
+	if e.typ != .mouse_up || e.mouse_button != .left { return }
+	catalog.tile_press = none
+	layout := w.find_layout_by_id('catalog-tile-' + press.id) or { return }
+	if displacement(e.mouse_x, e.mouse_y) > 36 || w.scroll_vertical_pct(catalog_result_scroll) != press.scroll || !layout.shape.point_in_shape(e.mouse_x, e.mouse_y) {
+		return
+	}
+	now := time.sys_mono_now()
+	if last := catalog.last_tile {
+		if last.id == press.id && now - catalog.last_tile_at <= u64(500 * time.millisecond)
+			&& displacement(last.x, last.y) <= 25 {
+			return
+		}
+	}
+	catalog.last_tile = press
+	catalog.last_tile_at = now
+	for video in catalog.desktop.session.visible_videos() {
+		if video.id == press.id {
+			gui_catalog_play_video(mut catalog, video, 'thumbnail')
+			break
+		}
+	}
 }
 
 fn gui_catalog_result_key(_ &gui.Layout, mut e gui.Event, mut w gui.Window) {
@@ -305,19 +455,52 @@ fn gui_catalog_result_key(_ &gui.Layout, mut e gui.Event, mut w gui.Window) {
 		next = 0
 	} else if key == .end {
 		next = videos.len - 1
-	} else if key in [.enter, .kp_enter, .space] {
-		if !e.key_repeat {
-			gui_catalog_play(mut state, 'keyboard')
-		}
+	} else if key in [.enter, .kp_enter] {
+		if !e.key_repeat { gui_catalog_open_title(mut state, selected.id, mut w) }
+	} else if key == .space {
+		if !e.key_repeat { gui_catalog_play(mut state, 'keyboard') }
 	} else {
 		return
 	}
 	if next != index {
 		id := videos[next].id
 		gui_catalog_select(mut state, id)
-		w.scroll_vertical_to(catalog_result_scroll, -f32(next * 35))
+		gui_catalog_reveal_result(id, mut w)
 	}
 	e.is_handled = true
+}
+
+fn gui_catalog_reveal_result(id string, mut w gui.Window) {
+	viewport := w.find_layout_by_id('catalog-results') or { return }
+	row := w.find_layout_by_id('catalog-row-' + id) or { return }
+	top := viewport.shape.y
+	bottom := top + viewport.shape.height
+	if row.shape.y < top {
+		w.scroll_vertical_by(catalog_result_scroll, top - row.shape.y)
+	} else if row.shape.y + row.shape.height > bottom {
+		w.scroll_vertical_by(catalog_result_scroll, bottom - row.shape.y - row.shape.height)
+	}
+}
+
+fn gui_catalog_card_key(mut catalog GuiCatalog, e &gui.Event, mut w gui.Window) {
+	if catalog.panel != .search || catalog.request.kind == .resource { return }
+	focus := w.id_focus()
+	if focus < catalog_card_focus_base { return }
+	action := int(focus - catalog_card_focus_base)
+	videos := catalog.desktop.session.visible_videos()
+	index := action / 2
+	if index >= videos.len { return }
+	video := videos[index]
+	if e.key_code == .tab {
+		gui_catalog_select(mut catalog, video.id)
+		gui_catalog_reveal_result(video.id, mut w)
+	} else if e.key_code in [.enter, .kp_enter, .space] && !e.key_repeat {
+		if action % 2 == 0 {
+			gui_catalog_play_video(mut catalog, video, 'thumbnail-keyboard')
+		} else {
+			gui_catalog_open_title(mut catalog, video.id, mut w)
+		}
+	}
 }
 
 fn gui_catalog_select(mut catalog GuiCatalog, id string) {
@@ -485,6 +668,8 @@ fn gui_catalog_page(mut catalog GuiCatalog, offset int) {
 fn gui_catalog_submit(mut catalog GuiCatalog, req LookupRequest) {
 	mut desktop := catalog.desktop
 	desktop.player_error = false
+	catalog.restore_scroll = none
+	catalog.tile_press = none
 	catalog.request = req
 	catalog.offset = req.query.offset
 	catalog.next_offset = none
@@ -499,6 +684,7 @@ fn gui_catalog_submit(mut catalog GuiCatalog, req LookupRequest) {
 			desktop.session.set_search_results(req.query.text, mode, ordered)
 		}
 		desktop.total = desktop.session.visible_videos().len
+		if req.kind == .search { catalog.tiles.set_page(desktop.session.visible_videos()) }
 		catalog.status = if desktop.total > 0 { .ready } else { .empty }
 	} else {
 		desktop.session.set_search_results(req.query.text, mode, [])
@@ -514,12 +700,17 @@ fn gui_catalog_submit(mut catalog GuiCatalog, req LookupRequest) {
 
 fn gui_catalog_update_art(mut catalog GuiCatalog) {
 	selected := catalog.desktop.session.selected_video() or { app.Video{} }
-	catalog.art.update_selection(selected.thumbnail_url, catalog.desktop.client)
+	url := if catalog.request.kind == .resource { selected.thumbnail_url } else { '' }
+	catalog.art.update_selection(url, catalog.desktop.client)
 }
 
 fn gui_catalog_play(mut catalog GuiCatalog, source string) {
-	if !service_player_supported() || catalog.desktop.fixture { return }
 	video := catalog.desktop.session.selected_video() or { return }
+	gui_catalog_play_video(mut catalog, video, source)
+}
+
+fn gui_catalog_play_video(mut catalog GuiCatalog, video app.Video, source string) {
+	if !service_player_supported() || catalog.desktop.fixture { return }
 	catalog.desktop.watch_player.view.log('catalog-play ${source} ${video.id}')
 	catalog.desktop.player_error = !catalog.desktop.start_catalog_stream(video.id, video.title, none, false)
 }
@@ -577,6 +768,7 @@ fn gui_catalog_update(_ f32, ptr voidptr) {
 						.keyword
 					}
 					desktop.session.set_search_results(result.request.query.text, mode, result.videos)
+					catalog.tiles.set_page(result.videos)
 				}
 				gui_catalog_update_art(mut catalog)
 				window.scroll_vertical_to(catalog_result_scroll, 0)
@@ -594,35 +786,49 @@ fn gui_catalog_update(_ f32, ptr voidptr) {
 		desktop.watch_player.view.log('catalog-thumbnail ${int(catalog.art.loaded)}')
 		refresh = true
 	}
+	if scroll := catalog.restore_scroll {
+		if _ := window.find_layout_by_id('catalog-results') {
+			window.scroll_vertical_to_pct(catalog_result_scroll, scroll)
+			catalog.restore_scroll = none
+			refresh = true
+		}
+	}
+	if catalog.request.kind == .search && catalog.panel == .search && catalog.restore_scroll == none {
+		catalog.search_scroll = window.scroll_vertical_pct(catalog_result_scroll)
+	}
+	if catalog.tiles.update(desktop.session.visible_videos(), desktop.client, mut window) {
+		refresh = true
+	}
 	gui_catalog_shell_probe(mut catalog, window)
+	gui_catalog_card_probe(mut catalog, window)
 	gui_catalog_probe(mut catalog, window)
 	if refresh { window.update_window() }
 	mut context := window.context()
 	context.ui_mode = !(desktop.watch_player.active() || desktop.account_job != none
-		|| desktop.search_lookup.state.status == .loading || catalog.art.inflight)
+		|| desktop.search_lookup.state.status == .loading || catalog.art.inflight || catalog.tiles.pending != '')
 }
 
 fn gui_catalog_probe(mut catalog GuiCatalog, win &gui.Window) {
 	$if watch_ui_probe ? {
 		mut player := catalog.desktop.watch_player
 		if player.view.trace == none { return }
-		mut coords := []int{}
-		for id in ['catalog-query', 'catalog-keyword', 'catalog-results', 'catalog-tag', 'catalog-sort',
-			'catalog-direction', 'catalog-previous', 'catalog-next'] {
-			layout := win.find_layout_by_id(id) or { return }
-			shape := layout.shape
-			coords << int(if id == 'catalog-results' {
-				shape.x + 80
-			} else {
-				shape.x + shape.width / 2
-			})
-			coords << int(if id == 'catalog-results' {
-				shape.y + 17
-			} else {
-				shape.y + shape.height / 2
-			})
-		}
 		if !catalog.logged_controls {
+			mut coords := []int{}
+			for id in ['catalog-query', 'catalog-keyword', 'catalog-results', 'catalog-tag',
+				'catalog-sort', 'catalog-direction', 'catalog-previous', 'catalog-next'] {
+				layout := win.find_layout_by_id(id) or { return }
+				shape := layout.shape
+				coords << int(if id == 'catalog-results' {
+					shape.x + 80
+				} else {
+					shape.x + shape.width / 2
+				})
+				coords << int(if id == 'catalog-results' {
+					shape.y + 17
+				} else {
+					shape.y + shape.height / 2
+				})
+			}
 			catalog.logged_controls = true
 			player.view.log('catalog-controls ${coords.map(it.str()).join(' ')}')
 		}
@@ -635,6 +841,41 @@ fn gui_catalog_probe(mut catalog GuiCatalog, win &gui.Window) {
 				player.last_list_probe = state
 				player.view.log('catalog-detail ${state}')
 			}
+		}
+	}
+}
+
+fn gui_catalog_card_probe(mut catalog GuiCatalog, w &gui.Window) {
+	$if watch_ui_probe ? {
+		mut player := catalog.desktop.watch_player
+		if player.view.trace == none || catalog.panel != .search { return }
+		video := catalog.desktop.session.selected_video() or { app.Video{} }
+		if viewport := w.find_layout_by_id('catalog-results') {
+			view := 'results ${video.id} ${w.scroll_vertical_pct(catalog_result_scroll):.5f}'
+			if view != catalog.view_probe {
+				catalog.view_probe = view
+				player.view.log('catalog-view ${view}')
+			}
+			mut cards := []string{}
+			for item in catalog.desktop.session.visible_videos() {
+				tile := w.find_layout_by_id('catalog-tile-' + item.id) or { continue }
+				title := w.find_layout_by_id('catalog-title-' + item.id) or { continue }
+				s := tile.shape
+				t := title.shape
+				if s.y >= viewport.shape.y && s.y + s.height <= viewport.shape.y + viewport.shape.height {
+					cards << '${item.id} ${int(s.x + s.width / 2)} ${int(s.y + s.height / 2)} ${int(t.x + t.width / 2)} ${int(t.y + t.height / 2)}'
+				}
+			}
+			fingerprint := cards.join('\n')
+			if fingerprint != catalog.card_probe {
+				catalog.card_probe = fingerprint
+				player.view.log('catalog-cards ${cards.len}')
+				for card in cards { player.view.log('catalog-card ${card}') }
+			}
+		} else if catalog.request.kind == .resource && catalog.view_probe != 'detail ${video.id}' {
+			catalog.view_probe = 'detail ${video.id}'
+			player.view.log('catalog-view ${catalog.view_probe}')
+			catalog.card_probe = ''
 		}
 	}
 }

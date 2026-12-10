@@ -48,7 +48,7 @@ def catalog_snapshot(query):
     if term == 'synthetic' and targets == 'title,description,tags':
         total = 33
     elif (term in ('"synthetic"', '"合成タグ"') and targets == 'tagsExact'
-          or term == '' and exact in (VIDEO_ID, 'sm987650033')):
+          or term == '' and exact in {f'sm{987650001 + row}' for row in range(33)}):
         total = 1
     else:
         return 400, 0, []

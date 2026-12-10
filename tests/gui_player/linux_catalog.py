@@ -59,13 +59,9 @@ def test_desktop(app, font, work):
             type_query('synthetic')
             expect(lambda: click(keyword), 'ready', 0, 32)
             assert ['loading', '0'] in probe.rows('catalog-request')
-            click(results)
-            detail = probe.until(lambda: next((row for row in probe.rows('catalog-detail')
-                                               if row[0] == VIDEO_ID), None))
-            assert detail[5:] == ['2025-01-02', '2']
-            probe.until(lambda: ['1'] in probe.rows('catalog-thumbnail') or None)
-
-            thumb_x, thumb_y = map(int, detail[1:3])
+            card = probe.until(lambda: next((row for row in probe.rows('catalog-card')
+                                             if row[0] == VIDEO_ID), None))
+            thumb_x, thumb_y = map(int, card[1:3])
             shot = work / 'catalog.png'
 
             def drawn_artwork():
@@ -75,6 +71,8 @@ def test_desktop(app, font, work):
                     return image.convert('RGB').getpixel((0, 0)) == ART_RGB or None
 
             probe.until(drawn_artwork)
+            # Focus the card's metadata, leaving title and thumbnail actions distinct.
+            click((card[3], str(int(card[4]) + 24)))
             operation('key', 'Down')
             probe.until(lambda: ['sm987650002'] in probe.rows('catalog-selection') or None)
             operation('key', 'Home')
@@ -82,9 +80,24 @@ def test_desktop(app, font, work):
             expect(lambda: click(sort), 'ready', 0, 32)
             expect(lambda: click(direction), 'ready', 0, 32)
             expect(lambda: click(next_page), 'ready', 32, 1)
-            click(results)
-            probe.until(lambda: any(row[0] == 'sm987650033' for row in probe.rows('catalog-detail')) or None)
+            probe.until(lambda: any(row[0] == 'sm987650033' for row in probe.rows('catalog-card')) or None)
             expect(lambda: click(previous), 'ready', 0, 32)
+            # Title opens details; Back preserves the clicked card and a scrolled page.
+            first_count = requests.count('search')
+            click((card[3], str(int(card[4]) + 24)))
+            operation('key', 'End')
+            def scrolled_last():
+                row = probe.rows('catalog-view')[-1]
+                return row if row[:2] == ['results', 'sm987650032'] and float(row[2]) > .6 else None
+            before = probe.until(scrolled_last)
+            operation('key', 'Return')
+            probe.until(lambda: any(row[0] == 'sm987650032' for row in probe.rows('catalog-detail')) or None)
+            assert not probe.rows('catalog-play')
+            back = probe.until(lambda: next((row for row in reversed(probe.rows('catalog-shell-control'))
+                                             if row[0] == 'catalog-back'), None))
+            click(back[1:])
+            probe.until(lambda: probe.rows('catalog-view')[-1] == before or None)
+            assert requests.count('search') == first_count + 1
             expect(lambda: click(tag), 'ready', 0, 1)
             type_query('empty')
             expect(lambda: operation('key', 'Return'), 'empty', 0, 0)
@@ -94,7 +107,7 @@ def test_desktop(app, font, work):
             expect(lambda: click(keyword), 'ready', 0, 1)
             type_query(f'https://www.nicovideo.jp/watch/{VIDEO_ID}')
             expect(lambda: operation('key', 'Return'), 'ready', 0, 1)
-            assert [r for r in requests if r.startswith('catalog:')][:6] == [
+            assert [r for r in requests if r.startswith('catalog:') and not r.endswith(':')][:6] == [
                 'catalog:-startTime:0:title,description,tags',
                 'catalog:-viewCounter:0:title,description,tags',
                 'catalog:+viewCounter:0:title,description,tags',
@@ -102,7 +115,7 @@ def test_desktop(app, font, work):
                 'catalog:+viewCounter:0:title,description,tags',
                 'catalog:+viewCounter:0:tagsExact',
             ], requests
-            assert requests.count('search') == 10 and 'thumbnail' in requests and not pairs, requests
+            assert requests.count('search') == 11 and 'thumbnail' in requests and not pairs, requests
             close_window(screen, wid)
             assert process.wait(timeout=8) == 0
         except (AssertionError, OSError, subprocess.SubprocessError):
