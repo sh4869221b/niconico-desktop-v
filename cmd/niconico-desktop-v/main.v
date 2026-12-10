@@ -211,7 +211,7 @@ fn main() {
 		backend: backend
 		backend_factory: playback.NativeFactory{backend: backend}
 		portable: portable
-		library: load_desktop_library(fixture, portable)
+		library: load_desktop_library(fixture || service_probe, portable)
 		session: if fixture { app.new_demo_session() } else { app.Session{} }
 	}
 	mut window := ui.window(
