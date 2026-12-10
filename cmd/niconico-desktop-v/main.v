@@ -112,11 +112,9 @@ fn main() {
 	mut backend_flag := ''
 	mut service_probe := false
 	gui_stream := '--gui-stream' in os.args
-	if gui_stream {
-		$if !(windows && amd64 && gui_player && sokol_d3d11) ? {
-			eprintln('--gui-stream は Windows x64 D3D11 の試験ビルドで使用できます。')
-			exit(1)
-		}
+	if gui_stream && !gui_stream_supported() {
+		eprintln('--gui-stream は Windows x64 D3D11 の試験ビルドで使用できます。')
+		exit(1)
 	}
 	$if watch_ui_probe ? {
 		service_probe = os.args.len in [3, 4] && os.args[1] == '--watch-ui-fixture'
@@ -191,6 +189,14 @@ fn main() {
 	)
 	desktop.install_service_player(mut window)
 	ui.run(window)
+}
+
+fn gui_stream_supported() bool {
+	$if windows && amd64 && gui_player && sokol_d3d11 ? {
+		return true
+	} $else {
+		return false
+	}
 }
 
 fn (desktop &Desktop) layout() &ui.Stack {

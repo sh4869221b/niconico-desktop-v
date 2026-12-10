@@ -31,8 +31,10 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
     if signed:
         env['NICO_WATCH_SYNTHETIC_SESSION'] = '1'
     desk = Desktop()
-    process = subprocess.Popen([app, '--watch-ui-fixture', str(port), '--gui-stream'], env=env,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    catalog_log = work / 'catalog.log'
+    with catalog_log.open('wb') as output:
+        process = subprocess.Popen([app, '--watch-ui-fixture', str(port), '--gui-stream'], env=env,
+                                   stdout=output, stderr=subprocess.STDOUT)
     catalog, player = Probe(catalog_trace, process), Probe(player_trace, process)
     catalog_hwnd = None
     try:
@@ -130,7 +132,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
                               manual=manual, preserved=preserved, changed=changed, frames=len(frames),
                               reopened=True, audio_track=True)), flush=True)
     except (AssertionError, OSError, TypeError):
-        for trace in (catalog_trace, player_trace):
+        for trace in (catalog_log, catalog_trace, player_trace):
             if trace.exists():
                 tail = trace.read_text(encoding='utf-8', errors='replace')[-4500:]
                 print(tail.encode('ascii', 'backslashreplace').decode('ascii'), flush=True)
