@@ -135,6 +135,7 @@ jobs:
         if: steps.gui_zip.outcome == 'success'
         run: |
           "Download: ${{ steps.gui_zip.outputs.artifact-url }}" >> $env:GITHUB_STEP_SUMMARY
+          "Source commit: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
           "ZIP SHA-256: ${{ steps.bundle.outputs.sha256 }}" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Collect the offline startup backtrace on a screen failure

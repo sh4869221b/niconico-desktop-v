@@ -43,7 +43,11 @@ fn run_gui_watch(font string, input_arg string, output_arg string) ! {
 		player: &FoundationView{remote: true, notice: '視聴許可を確認しています'}
 		watch: &GuiWatchChild{read_pipe: read_pipe, write_pipe: write_pipe}
 	}
-	run_gui_foundation_window(mut view, 'NICO_GUI_WATCH_TRACE')
+	$if mf_ui_probe ? {
+		run_gui_foundation_window(mut view, 'NICO_GUI_WATCH_TRACE')
+	} $else {
+		run_gui_foundation_window(mut view, '')
+	}
 }
 
 fn (mut child GuiWatchChild) read_command() !GuiWatchCommand {

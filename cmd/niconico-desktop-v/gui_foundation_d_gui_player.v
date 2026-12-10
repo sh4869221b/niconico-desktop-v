@@ -32,7 +32,11 @@ mut:
 fn run_gui_foundation(font string, path string, factory playback.Factory, preview bool) {
 	mut player := &FoundationView{ start_path: path, factory: factory }
 	mut view := &GuiFoundation{ font: font, player: player, path: path, preview: preview }
-	run_gui_foundation_window(mut view, 'NICO_MF_TEST_TRACE')
+	$if mf_ui_probe ? {
+		run_gui_foundation_window(mut view, 'NICO_MF_TEST_TRACE')
+	} $else {
+		run_gui_foundation_window(mut view, '')
+	}
 }
 
 fn run_gui_foundation_window(mut view GuiFoundation, trace_env string) {

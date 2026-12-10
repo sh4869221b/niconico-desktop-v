@@ -22,7 +22,7 @@ def launch(folder, work):
     binary = folder / 'NiconicoDesktopV-GUI.exe'
     data = binary.read_bytes()
     for marker in (b'--watch-ui-fixture', b'--official-login-check', b'--synthetic-profile-write',
-                   b'NICO_WATCH_UI_TRACE', b'NICO_MF_TEST_TRACE'):
+                   b'NICO_WATCH_UI_TRACE', b'NICO_MF_TEST_TRACE', b'NICO_GUI_WATCH_TRACE'):
         assert marker not in data, marker
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith(('NICO_', 'NICONICO_', 'WEBVIEW2_'))}
