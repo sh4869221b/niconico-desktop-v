@@ -2,13 +2,14 @@ name: V 0.5.3 AVC 480p experiment
 
 on:
   push:
-    branches: [feat/v053-avc480-long-dpb5-20261210]
+    branches: [feat/v053-avc480-long-dpb5-20261210, feat/v053-split-vod-aac-tail-20261210]
 
 permissions:
   contents: read
 
 jobs:
   long-fixtures:
+    if: github.ref_name == 'feat/v053-avc480-long-dpb5-20261210'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -100,3 +101,38 @@ jobs:
           python -B tools/toolchain/development.py setup
           python -B tools/toolchain/development.py v -- -stats -cc gcc test -run-only '*native_480p_*' modules/media/avc_access_unit_test.v
           python -B tools/toolchain/development.py v -- -stats -cc gcc test -run-only '*cabac_x264_final_alignment_bit*' modules/media/avc_cabac_test.v
+
+  native-aac-tail:
+    if: github.ref_name == 'feat/v053-split-vod-aac-tail-20261210'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      FFMPEG_SHA256: 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the existing Windows x64 toolchain and FFmpeg oracle
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $mingw = 'C:\mingw64\bin'
+          $gcc = Join-Path $mingw 'gcc.exe'
+          if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $env:FFMPEG_SHA256) { throw 'Test FFmpeg archive SHA-256 mismatch' }
+          7z x $archive "-o$env:RUNNER_TEMP" -y
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-essentials_build/bin')
+          python -B tools/toolchain/development.py setup
+      - name: Compare the AAC tail through the native split VOD probe
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $probe = Join-Path $env:RUNNER_TEMP 'standard_vod_probe.exe'
+          ffmpeg -version
+          python -B tools/toolchain/development.py v -- -prod -arch amd64 -cc gcc -cflags '-fno-lto' -o $probe tests/standard_vod/probe
+          python -B tests/standard_vod/native_aac_tail.py $probe
+          python -B tests/standard_vod/verify.py --stream $probe
+          python -B tests/standard_vod/verify_seek.py $probe
