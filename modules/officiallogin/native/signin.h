@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <wchar.h>
+#include <time.h>
 #include "WebView2.h"
 
 /* The app runs one account operation at a time on its own COM STA. */
@@ -20,8 +21,17 @@ static ULONGLONG login_started;
 static HRESULT login_result;
 static int login_stage;
 static BOOL login_offline;
+static BOOL login_portable;
 static BOOL login_pending;
 static BOOL login_closing;
+static BOOL login_profile_probe(void) {
+#ifdef NICO_LOGIN_PROFILE_PROBE
+    return login_mode == 4 || login_mode == 5;
+#else
+    return FALSE;
+#endif
+}
+
 static const wchar_t login_title[] = L"Niconico Desktop V - \u30cb\u30b3\u30cb\u30b3\u516c\u5f0f\u30ed\u30b0\u30a4\u30f3";
 static const wchar_t login_url[] = L"https://account.nicovideo.jp/login";
 static const wchar_t login_settings[] = L"https://account.nicovideo.jp/my/account";
@@ -190,6 +200,23 @@ static HRESULT STDMETHODCALLTYPE login_cookies_invoke(ICoreWebView2GetCookiesCom
     if (SUCCEEDED(hr) && !list) hr = E_POINTER;
     if (SUCCEEDED(hr)) hr = ICoreWebView2CookieList_get_Count(list, &count);
     if (SUCCEEDED(hr) && count > 256) hr = E_INVALIDARG;
+#ifdef NICO_LOGIN_PROFILE_PROBE
+    if (SUCCEEDED(hr) && login_profile_probe()) {
+        ICoreWebView2Cookie *cookie = NULL;
+        LPWSTR name = NULL, value = NULL;
+        if (count != 1) hr = E_FAIL;
+        if (SUCCEEDED(hr)) hr = ICoreWebView2CookieList_GetValueAtIndex(list, 0, &cookie);
+        if (SUCCEEDED(hr) && !cookie) hr = E_POINTER;
+        if (SUCCEEDED(hr)) hr = ICoreWebView2Cookie_get_Name(cookie, &name);
+        if (SUCCEEDED(hr)) hr = ICoreWebView2Cookie_get_Value(cookie, &value);
+        if (SUCCEEDED(hr) && (!name || !value || wcscmp(name, L"v_profile_probe") ||
+                             wcscmp(value, L"synthetic-persisted"))) hr = E_FAIL;
+        CoTaskMemFree(name);
+        CoTaskMemFree(value);
+        if (cookie) ICoreWebView2Cookie_Release(cookie);
+        count = 0;
+    }
+#endif
     for (UINT i = 0; SUCCEEDED(hr) && i < count; i++) {
         ICoreWebView2Cookie *cookie = NULL;
         hr = ICoreWebView2CookieList_GetValueAtIndex(list, i, &cookie);
@@ -211,8 +238,25 @@ static HRESULT login_read_cookie(ICoreWebView2 *web) {
     HRESULT hr = ICoreWebView2_QueryInterface(web, &login_cookie_view_id, (void **)&cookies);
     if (SUCCEEDED(hr)) hr = ICoreWebView2_2_get_CookieManager(cookies, &manager);
     if (SUCCEEDED(hr)) {
-        login_pending = TRUE;
-        hr = ICoreWebView2CookieManager_GetCookies(manager, L"https://www.nicovideo.jp/", &login_cookies);
+#ifdef NICO_LOGIN_PROFILE_PROBE
+        if (login_mode == 4) {
+            ICoreWebView2Cookie *cookie = NULL;
+            hr = ICoreWebView2CookieManager_CreateCookie(manager, L"v_profile_probe", L"synthetic-persisted",
+                L"niconico-v-profile.invalid", L"/", &cookie);
+            if (SUCCEEDED(hr) && !cookie) hr = E_POINTER;
+            if (SUCCEEDED(hr)) hr = ICoreWebView2Cookie_put_IsSecure(cookie, TRUE);
+            if (SUCCEEDED(hr)) hr = ICoreWebView2Cookie_put_Expires(cookie, (double)time(NULL) + 3600);
+            if (SUCCEEDED(hr)) hr = ICoreWebView2CookieManager_AddOrUpdateCookie(manager, cookie);
+            if (cookie) ICoreWebView2Cookie_Release(cookie);
+            if (SUCCEEDED(hr)) PostMessageW(login_window, WM_CLOSE, 0, 0);
+        } else
+#endif
+        {
+            login_pending = TRUE;
+            const wchar_t *url = login_profile_probe() ? L"https://niconico-v-profile.invalid/" :
+                L"https://www.nicovideo.jp/";
+            hr = ICoreWebView2CookieManager_GetCookies(manager, url, &login_cookies);
+        }
     }
     if (manager) ICoreWebView2CookieManager_Release(manager);
     if (cookies) ICoreWebView2_2_Release(cookies);
@@ -247,7 +291,7 @@ static HRESULT login_configure(ICoreWebView2 *web) {
     if (SUCCEEDED(hr)) hr = ICoreWebView2_QueryInterface(web, &login_web18_id, (void **)&protocols);
     if (SUCCEEDED(hr)) hr = ICoreWebView2_18_add_LaunchingExternalUriScheme(protocols, &login_external, &token);
     if (protocols) ICoreWebView2_18_Release(protocols);
-    if (SUCCEEDED(hr) && login_mode != 2)
+    if (SUCCEEDED(hr) && (login_mode != 2 && !login_profile_probe()))
         hr = ICoreWebView2_add_NavigationCompleted(web, &login_loaded, &token);
     return hr;
 }
@@ -268,15 +312,15 @@ static HRESULT STDMETHODCALLTYPE login_created_invoke(ICoreWebView2CreateCoreWeb
     HRESULT hr = ICoreWebView2Controller_get_CoreWebView2(controller, &web);
     if (SUCCEEDED(hr)) hr = ICoreWebView2_get_BrowserProcessId(web, &pid);
     if (SUCCEEDED(hr) && pid) login_browser = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    if (SUCCEEDED(hr) && !login_browser && login_offline) hr = E_ACCESSDENIED;
+    if (SUCCEEDED(hr) && !login_browser && (login_offline || login_profile_probe())) hr = E_ACCESSDENIED;
     if (SUCCEEDED(hr) && !login_closing) hr = login_configure(web);
     RECT bounds;
     GetClientRect(login_window, &bounds);
     if (SUCCEEDED(hr) && !login_closing) hr = ICoreWebView2Controller_put_Bounds(controller, bounds);
-    if (SUCCEEDED(hr) && !login_closing) hr = ICoreWebView2Controller_put_IsVisible(controller, login_mode != 2);
+    if (SUCCEEDED(hr) && !login_closing) hr = ICoreWebView2Controller_put_IsVisible(controller, (login_mode != 2 && !login_profile_probe()));
     if (SUCCEEDED(hr) && !login_closing) {
         if (login_offline) hr = ICoreWebView2_NavigateToString(web, L"<!doctype html><title>Local check</title>");
-        else if (login_mode == 2) hr = login_read_cookie(web);
+        else if (login_mode == 2 || login_profile_probe()) hr = login_read_cookie(web);
         else hr = ICoreWebView2_Navigate(web, login_mode == 3 ? login_settings : login_url);
     }
     if (web) ICoreWebView2_Release(web);
@@ -356,7 +400,8 @@ static HRESULT login_profile(void) {
         hr = CoCreateGuid(&nonce);
         if (SUCCEEDED(hr) && !StringFromGUID2(&nonce, suffix, ARRAYSIZE(suffix))) hr = E_FAIL;
     } else {
-        wcscpy(suffix, L"WebView2");
+        wcscpy(suffix, login_profile_probe() ? L"WebView2-PersistenceProbe" :
+            (login_portable ? L"WebView2-Portable" : L"WebView2"));
     }
     if (SUCCEEDED(hr) && wcslen(local) + wcslen(suffix) + 22 >= ARRAYSIZE(login_directory))
         hr = HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW);
@@ -364,9 +409,9 @@ static HRESULT login_profile(void) {
         wcscpy(login_directory, local);
         wcscat(login_directory, L"\\NiconicoDesktopV-");
         wcscat(login_directory, suffix);
-        if (!CreateDirectoryW(login_directory, NULL)) {
+        if (!(login_profile_probe() && login_mode == 5) && !CreateDirectoryW(login_directory, NULL)) {
             DWORD last = GetLastError();
-            if (login_offline || last != ERROR_ALREADY_EXISTS) {
+            if (login_offline || login_profile_probe() || last != ERROR_ALREADY_EXISTS) {
                 hr = HRESULT_FROM_WIN32(last);
                 login_directory[0] = 0;
             }
@@ -471,7 +516,7 @@ static int login_run(int parent, int *stage) {
         if (!login_window) hr = HRESULT_FROM_WIN32(GetLastError());
     }
     if (SUCCEEDED(hr)) {
-        if (login_mode != 2) ShowWindow(login_window, SW_SHOW);
+        if ((login_mode != 2 && !login_profile_probe())) ShowWindow(login_window, SW_SHOW);
         login_started = GetTickCount64();
         SetTimer(login_window, 1, 250, NULL);
         login_pending = TRUE;
@@ -493,7 +538,7 @@ static int login_run(int parent, int *stage) {
         ICoreWebView2Controller_Close(login_controller);
         ICoreWebView2Controller_Release(login_controller);
     }
-    HRESULT wait = login_offline ? login_wait_for_browser() : S_OK;
+    HRESULT wait = (login_offline || login_profile_probe()) ? login_wait_for_browser() : S_OK;
     CoUninitialize();
     if (login_profile_handle != INVALID_HANDLE_VALUE) {
         CloseHandle(login_profile_handle);
@@ -505,17 +550,19 @@ static int login_run(int parent, int *stage) {
         *stage = 9;
         return wait;
     }
-    HRESULT clear = login_offline ? login_remove_profile() : S_OK;
+    HRESULT clear = (login_offline || (login_profile_probe() && login_mode == 5 && SUCCEEDED(hr)))
+        ? login_remove_profile() : S_OK;
     if (FAILED(clear)) {
         *stage = 10;
         return clear;
     }
     return hr;
 }
-static int nico_signin(int mode, int parent, int *stage, char *cookie, int capacity) {
+static int nico_signin(int mode, int parent, int portable, int *stage, char *cookie, int capacity) {
     AcquireSRWLockExclusive(&login_lock);
     login_mode = mode;
     login_offline = mode == 1;
+    login_portable = portable != 0;
     login_account_action = mode == 0;
     login_window = NULL;
     login_controller = NULL;

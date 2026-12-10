@@ -56,7 +56,7 @@ fn check_hresult(operation string, code int) ! {
 	}
 }
 
-pub fn open_foundation(path string) !Session {
+fn open_foundation(path string) !Session {
 	data := localvod.read_mp4(path)!
 	mut session := &FoundationSession{}
 	mut step := 0
@@ -67,7 +67,7 @@ pub fn open_foundation(path string) !Session {
 
 // The source is issued by the in-process relay. MF never receives the
 // upstream address or any account or delivery cookie.
-pub fn open_foundation_relay(relay &niconico.StreamRelay) !Session {
+fn open_foundation_relay(relay &niconico.StreamRelay) !Session {
 	source := urllib.parse(relay.url)!
 	if !relay.alive() || source.scheme != 'http' || !source.host.starts_with('127.0.0.1:')
 		|| relay.url.all_after('://').all_before('/').contains('@') || !source.path.ends_with('/0.m3u8') || source.raw_query != '' {

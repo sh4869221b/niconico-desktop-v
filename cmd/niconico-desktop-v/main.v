@@ -24,6 +24,9 @@ struct Desktop {
 	client  niconico.Client
 	watch_client niconico.WatchClient
 	service_probe bool
+	backend playback.Backend
+	backend_factory playback.Factory
+	portable bool
 mut:
 	session           app.Session
 	search_lookup     Lookup
@@ -43,6 +46,17 @@ mut:
 }
 
 fn main() {
+	portable := '--portable' in os.args
+	if portable {
+		$if !(windows && amd64) {
+			eprintln('--portable は Windows x64 に対応します。')
+			exit(1)
+		}
+		if os.args[1..].any(it != '--portable' && !it.starts_with('--backend=')) {
+			eprintln('--portable [--backend=media-foundation | --backend=pure-v]')
+			exit(1)
+		}
+	}
 	$if windows && amd64 && official_signin ? {
 		if os.args.len in [2, 3] && os.args[1] == '--official-login' {
 			parent := if os.args.len == 3 { os.args[2].int() } else { 0 }
@@ -53,6 +67,13 @@ fn main() {
 			return
 		}
 		$if official_signin_probe ? {
+			if os.args.len == 2 && os.args[1] in ['--synthetic-profile-write', '--synthetic-profile-read'] {
+				officiallogin.check_profile(os.args[1] == '--synthetic-profile-read') or {
+					eprintln(err.msg())
+					exit(1)
+				}
+				return
+			}
 			if os.args.len == 3 && os.args[1] == '--official-login-check' {
 				officiallogin.run(true, 0) or {
 					os.write_file(os.args[2], err.msg()) or {}
@@ -146,8 +167,22 @@ fn main() {
 		run_player(font_path, 0)
 		return
 	}
+	mut backend_flag := ''
+	for arg in os.args[1..] {
+		if arg.starts_with('--backend=') {
+			if backend_flag != '' || arg == '--backend=' {
+				eprintln('再生方式は一つ指定してください。')
+				exit(1)
+			}
+			backend_flag = arg.all_after('--backend=')
+		}
+	}
+	backend := playback.select_backend(backend_flag) or {
+		eprintln(err.msg())
+		exit(1)
+	}
 	fixture := '--fixture' in os.args
-	mut client := if fixture {
+	mut client := if fixture || portable {
 		niconico.new_client()
 	} else {
 		public_client() or {
@@ -158,7 +193,7 @@ fn main() {
 	mut watch_client := niconico.new_watch_client()
 	mut service_probe := false
 	$if watch_ui_probe ? {
-		if os.args.len == 3 && os.args[1] == '--watch-ui-fixture' {
+		if os.args.len in [3, 4] && os.args[1] == '--watch-ui-fixture' {
 			port := stream_decimal(os.args[2], 65_535) or { 0 }
 			client, watch_client = niconico.watch_probe_clients(port) or {
 				eprintln(err.msg())
@@ -172,7 +207,10 @@ fn main() {
 		client:  client
 		watch_client: watch_client
 		service_probe: service_probe
-		library: load_desktop_library(fixture)
+		backend: backend
+		backend_factory: playback.NativeFactory{backend: backend}
+		portable: portable
+		library: load_desktop_library(fixture, portable)
 		session: if fixture { app.new_demo_session() } else { app.Session{} }
 	}
 	mut window := ui.window(
@@ -775,9 +813,14 @@ fn run_local_backend(font string, args []string) {
 		eprintln(err.msg())
 		exit(1)
 	}
+	factory := playback.NativeFactory{backend: backend}
 	if backend == .pure_v {
-		if !localvod.supported() || (args.len > 0 && value == '') {
+		if args.len > 0 && value == '' {
 			eprintln('pure-v は --local-video --backend=pure-v からローカル HLS を選択してください。')
+			exit(1)
+		}
+		factory.accepts(.local_split_hls) or {
+			eprintln(err.msg())
 			exit(1)
 		}
 		run_split_vod_player(font, 0, false, true, false)
@@ -785,13 +828,13 @@ fn run_local_backend(font string, args []string) {
 	}
 	$if windows && amd64 {
 		path := if value == '' && args.len == 1 { args[0] } else { '' }
-		run_foundation_player(font, path)
+		run_foundation_player(font, path, factory)
 	}
 }
 
 fn (mut desktop Desktop) open_local_video(button &ui.Button) {
 	mut child := os.new_process(os.executable())
-	child.set_args(['--local-video'])
+	child.set_args(['--local-video', if desktop.backend == .pure_v { '--backend=pure-v' } else { '--backend=media-foundation' }])
 	child.run()
 	if child.pid <= 0 {
 		desktop.player_error = true

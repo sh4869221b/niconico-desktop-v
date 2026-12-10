@@ -126,12 +126,14 @@ def upstream(files):
             worker.join()
 
 
-def exercise(app, font, work, port, requests, pairs):
+def exercise(app, font, work, port, requests, pairs, audio_probe=None, pure_v=False):
     trace = work / 'trace.txt'
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_WATCH_UI_TRACE=str(trace))
     desktop = Desktop()
-    process = subprocess.Popen([app, '--watch-ui-fixture', str(port)], env=env,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    args = [app, '--watch-ui-fixture', str(port)]
+    if pure_v:
+        args.append('--backend=pure-v')
+    process = subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     check = Probe(trace, process)
     hwnd = None
     try:
@@ -148,12 +150,28 @@ def exercise(app, font, work, port, requests, pairs):
         assert 'search' in requests
         desktop.click(hwnd, lx, ly)
         desktop.click(hwnd, bx, by)
+        if pure_v:
+            check.until(lambda: check.rows('service-backend-unavailable'))
+            assert requests == ['search'] and not pairs
+            print('Normal search explicitly rejected pure-v before requesting a stream', flush=True)
+            return
         controls = check.until(lambda: next(iter(check.rows('service-controls')), None))
         px, py, qx, qy, rx, ry, rw, ix, iy = map(int, controls)
         first = check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= .5 and not paused))
         assert check.rows('mf-frame') and 'audio.m3u8' in requests
         check.until(lambda: True if check.rows('service-comments') == [['1']] else None)
         colors = check.until(lambda: n if (n := region_colors(desktop, hwnd, ix, iy)) >= 5 else None, 3)
+        if audio_probe and audio_probe.is_file():
+            try:
+                sound = subprocess.run([audio_probe, str(process.pid)], timeout=5,
+                                       capture_output=True, text=True)
+                print('Process-scoped WASAPI:', sound.stdout.strip(), flush=True)
+                if sound.returncode:
+                    print(f'Playback sound unverified (probe exit {sound.returncode})', flush=True)
+            except (OSError, subprocess.TimeoutExpired):
+                print('Playback sound unverified (process loopback could not complete)', flush=True)
+        else:
+            print('Playback sound unverified (process loopback tool unavailable)', flush=True)
         desktop.click(hwnd, px, py)
         check.until(lambda: check.clock(lambda at, paused, seeking, ended: paused and not ended))
         desktop.click(hwnd, rx + int(rw * .5), ry)
@@ -196,13 +214,18 @@ def main():
     parser = ArgumentParser(description=__doc__)
     for key in ('app', 'font', 'ffmpeg', 'work'):
         parser.add_argument(key, type=Path)
+    parser.add_argument('--audio-probe', type=Path)
     args = parser.parse_args()
     args.work.mkdir()
     media_root = args.work / 'media'
     media_root.mkdir()
     files = media(args.ffmpeg.resolve(), media_root.resolve())
     with upstream(files) as (port, requests, pairs):
-        exercise(args.app, args.font, args.work, port, requests, pairs)
+        exercise(args.app, args.font, args.work, port, requests, pairs, audio_probe=args.audio_probe)
+    rejected = args.work / 'pure-v'
+    rejected.mkdir()
+    with upstream(files) as (port, requests, pairs):
+        exercise(args.app, args.font, rejected, port, requests, pairs, pure_v=True)
 
 
 if __name__ == '__main__':

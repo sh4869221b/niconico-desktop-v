@@ -47,8 +47,8 @@ mut:
 	message    string
 }
 
-fn load_desktop_library(fixture bool) DesktopLibrary {
-	store := librarymodel.open_store(library_directory(fixture) or {
+fn load_desktop_library(fixture bool, portable bool) DesktopLibrary {
+	store := librarymodel.open_store(library_directory(fixture, portable) or {
 		return DesktopLibrary{
 			message: '保存先を開けませんでした'
 		}
@@ -66,8 +66,17 @@ fn load_desktop_library(fixture bool) DesktopLibrary {
 	}
 }
 
-fn library_directory(fixture bool) !string {
+fn library_directory(fixture bool, portable bool) !string {
 	if !fixture {
+		$if windows {
+			if portable {
+				local := os.getenv('LOCALAPPDATA')
+				if !os.is_abs_path(local) {
+					return error('isolated library needs LocalAppData')
+				}
+				return os.join_path(local, 'NiconicoDesktopV-Portable')
+			}
+		}
 		return librarymodel.default_directory()
 	}
 	if directory := os.getenv_opt('NICONICO_FIXTURE_LIBRARY_DIR') {

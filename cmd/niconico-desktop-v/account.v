@@ -72,18 +72,18 @@ fn (mut desktop Desktop) start_account_job(window &ui.Window, kind AccountJobKin
 		status.set_text(if visiting_site { '公式アカウント画面' } else { 'ログイン確認中…' })
 		job := chan AccountResult{cap: 1}
 		desktop.account_job = job
-		spawn account_job(desktop.watch_client, ticket, kind, job)
+		spawn account_job(desktop.watch_client, ticket, kind, desktop.portable, job)
 		desktop.update_redraw(window)
 	}
 }
 
-fn account_job(client niconico.WatchClient, ticket u64, kind AccountJobKind, job chan AccountResult) {
+fn account_job(client niconico.WatchClient, ticket u64, kind AccountJobKind, portable bool, job chan AccountResult) {
 	$if windows && amd64 && official_signin ? {
 		mut failed := false
 		if kind in [.sign_in, .settings] {
-			officiallogin.account_window(kind == .settings) or { failed = true }
+			officiallogin.account_window(kind == .settings, portable) or { failed = true }
 		}
-		cookie := officiallogin.session_cookie() or {
+		cookie := officiallogin.session_cookie(portable) or {
 			job <- AccountResult{ticket: ticket, kind: kind, window_failed: failed}
 			return
 		}
@@ -104,7 +104,9 @@ fn (mut desktop Desktop) poll_account(window &ui.Window) {
 			result := <-job {
 				desktop.account_job = none
 				if desktop.account.apply(result.ticket, result.status) {
-					if desktop.account_cookie != '' && desktop.account_cookie != result.cookie {
+					// A new login also supersedes earlier guest playback.
+					// An indeterminate result never retains the old cookie.
+					if desktop.account_cookie != result.cookie {
 						desktop.drop_service_player(window)
 					}
 					desktop.account_cookie = result.cookie
@@ -123,8 +125,17 @@ fn (mut desktop Desktop) expire_account(window &ui.Window) {
 	desktop.account.invalidate()
 	desktop.account.status = .signed_out
 	desktop.account_cookie = ''
-	desktop.watch_player.video = ''
-	desktop.watch_player.view.comments.comments.blocked = map[string]bool{}
+	mut player := desktop.watch_player
+	if player.active() {
+		message := player.view.failure
+		player.video = ''
+		player.reset(window)
+		player.view.failure = message
+		player.view.comments.comments.blocked = map[string]bool{}
+		player.view.label = ''
+		mut title := window.get_or_panic[ui.Label]('service-title')
+		title.set_text('')
+	}
 	desktop.show_account_state(window, false)
 }
 

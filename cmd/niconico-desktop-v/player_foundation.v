@@ -10,6 +10,7 @@ import ui
 struct FoundationView {
 	start_path string
 	remote bool
+	factory playback.Factory = playback.NativeFactory{backend: playback.default_backend()}
 mut:
 	selected_path string
 	relay &niconico.StreamRelay = unsafe { nil }
@@ -27,8 +28,8 @@ mut:
 	controls_logged bool
 }
 
-fn run_foundation_player(font string, path string) {
-	mut view := &FoundationView{ start_path: path }
+fn run_foundation_player(font string, path string, factory playback.Factory) {
+	mut view := &FoundationView{ start_path: path, factory: factory }
 	$if mf_ui_probe ? {
 		trace_path := os.getenv('NICO_MF_TEST_TRACE')
 		if trace_path != '' {
@@ -110,11 +111,9 @@ fn (mut view FoundationView) open(path string) {
 	view.selected_path = path
 	view.stopped = false
 	view.failure = ''
-	$if windows && amd64 {
-		view.session = playback.open_foundation(path) or {
-			view.failure = err.msg()
-			return
-		}
+	view.session = view.factory.open(playback.Source{kind: .local_mp4, path: path}) or {
+		view.failure = err.msg()
+		return
 	}
 }
 
@@ -135,11 +134,9 @@ fn (mut view FoundationView) open_relay() {
 	view.clear()
 	view.stopped = false
 	view.failure = ''
-	$if windows && amd64 {
-		view.session = playback.open_foundation_relay(view.relay) or {
-			view.failure = err.msg()
-			return
-		}
+	view.session = view.factory.open(playback.Source{kind: .authorized_relay, relay: view.relay}) or {
+		view.failure = err.msg()
+		return
 	}
 }
 
@@ -208,9 +205,9 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 		}
 	}
 	mut message := if view.stopped {
-		'Media Foundation • 停止 • 0.00 秒'
+		'${view.factory.name()} • 停止 • 0.00 秒'
 	} else if view.remote {
-		'Media Foundation • ${view.notice}'
+		'${view.factory.name()} • ${view.notice}'
 	} else {
 		'Media Foundation • ローカル MP4 を選択'
 	}
@@ -228,7 +225,7 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 			}
 		}
 		if state.error_code != 0 {
-			view.failure = 'Media Foundation エラー ${state.error_code} (0x${state.extended_error:08x})'
+			view.failure = '${view.factory.name()} エラー ${state.error_code} (0x${state.extended_error:08x})'
 			view.clear()
 		} else {
 			// Keep driving the Media Engine frame tick while a paused seek

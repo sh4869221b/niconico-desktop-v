@@ -21,7 +21,7 @@ struct ResumeStream {
 @[heap]
 struct WatchPlayback {
 mut:
-	view &FoundationView = &FoundationView{remote: true}
+	view &FoundationView = &FoundationView{}
 	panel &ui.SubWindow = unsafe { nil }
 	job ?chan ProviderWatchResult
 	comments_job ?chan danmaku.Timeline
@@ -38,6 +38,7 @@ fn (mut desktop Desktop) install_service_player(mut window ui.Window) {
 			return
 		}
 		mut player := desktop.watch_player
+		player.view = &FoundationView{remote: true, factory: desktop.backend_factory}
 		layout := ui.column(
 			width: 790
 			height: 530
@@ -157,6 +158,15 @@ fn (mut desktop Desktop) start_service_stream(window &ui.Window, video string, r
 		player.view.init(window)
 	}
 	player.panel.set_visible(true)
+	player.view.factory.accepts(.authorized_relay) or {
+		player.view.failure = err.msg()
+		$if watch_ui_probe ? {
+			player.view.log('service-backend-unavailable')
+		}
+		player.video = ''
+		desktop.update_redraw(window)
+		return
+	}
 	job := chan ProviderWatchResult{cap: 1}
 	player.job = job
 	spawn request_service_stream(desktop.watch_client, video, desktop.account_cookie, player.quality, job)
