@@ -18,7 +18,8 @@ PROJECT = Path(__file__).resolve().parents[2]
 VERSION = '0.5.3'
 V_REVISION = 'c53fad065b549fcb50406f59aeea1b1c320541af'
 UI_REVISION = '1042ba31b0d4b07eca0b221f58bcc5940a2307f8'
-UI_URL = 'https://github.com/vlang/ui.git'
+GUI_REVISION = '3893fbf085a687fe57c03f493675bb53ed7399d5'
+VGLYPH_REVISION = '408aed5bb51be452f48e5bacc223dc86c2e9ed4b'
 LINUX_ZIP_SHA = 'e4af4b5a14bba7c070e1a0fdf504b28e96ed9a040a7c6ffdbe7d4c9fed7501e7'
 MODULE_PATH = f'{PROJECT / "modules"}|@vlib|@vmodules'
 BUILD_FLAGS = ('-prod', '-cc', 'gcc', '-cflags', '-fno-lto')
@@ -45,7 +46,21 @@ def checked_compiler(root, env):
     return binary, version
 
 
-def setup(root, archive):
+def checkout_module(root, name, revision):
+    path = root / 'modules' / name
+    path.mkdir(parents=True)
+    git = ['git', '-C', str(path)]
+    subprocess.run([*git, 'init', '--quiet'], check=True)
+    subprocess.run([*git, 'config', 'core.autocrlf', 'false'], check=True)
+    subprocess.run([*git, 'fetch', '--no-tags', '--depth=1',
+                    f'https://github.com/vlang/{name}.git', revision], check=True)
+    subprocess.run([*git, 'checkout', '--quiet', '--detach', 'FETCH_HEAD'], check=True)
+    if subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip() != revision:
+        raise ValueError(f'Unexpected {name} revision')
+    return git
+
+
+def setup(root, archive, gui_player):
     windows = os.name == 'nt'
     if platform.system() not in ('Linux', 'Windows') or platform.machine().lower() not in ('amd64', 'x86_64'):
         raise ValueError('The pinned setup supports Linux x64 and Windows x64')
@@ -71,21 +86,20 @@ def setup(root, archive):
                     raise ValueError('Unexpected Linux V ZIP SHA-256')
             subprocess.run(['unzip', '-q', archive, '-d', distribution], check=True)
 
-        ui = stage / 'modules' / 'ui'
-        ui.mkdir(parents=True)
-        git = ['git', '-C', str(ui)]
-        subprocess.run([*git, 'init', '--quiet'], check=True)
-        subprocess.run([*git, 'config', 'core.autocrlf', 'false'], check=True)
-        subprocess.run([*git, 'fetch', '--no-tags', '--depth=1', UI_URL, UI_REVISION], check=True)
-        subprocess.run([*git, 'checkout', '--quiet', '--detach', 'FETCH_HEAD'], check=True)
-        if subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip() != UI_REVISION:
-            raise ValueError('Unexpected official UI revision')
+        git = checkout_module(stage, 'ui', UI_REVISION)
         subprocess.run([*git, 'apply', PROJECT / 'tools/toolchain/ui-v053-compat.patch'], check=True)
+        if gui_player:
+            git = checkout_module(stage, 'gui', GUI_REVISION)
+            checkout_module(stage, 'vglyph', VGLYPH_REVISION)
+            subprocess.run([*git, 'apply', PROJECT / 'tools/toolchain/gui-streaming-image.patch'],
+                           check=True)
         for name in ('vcache', 'v3cache', 'tmp'):
             (stage / name).mkdir()
         _, version = checked_compiler(stage, compiler_env(stage))
         stage.rename(root)
     print(f'{version}, official UI {UI_REVISION} with compatibility patch')
+    if gui_player:
+        print(f'Experimental player: official GUI {GUI_REVISION}, vglyph {VGLYPH_REVISION}')
     print(f'Development toolchain ready at {root}')
 
 
@@ -95,16 +109,18 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     provision = commands.add_parser('setup', help='prepare a new isolated compiler and official UI')
     provision.add_argument('--archive', type=Path, help='use an already downloaded official ZIP')
+    provision.add_argument('--gui-player', action='store_true', help='also set up the pinned vlang/gui player')
     run = commands.add_parser('v', help='run the pinned compiler with the project module path')
     run.add_argument('flags', nargs=REMAINDER)
     build = commands.add_parser('build', help='build the native app')
     build.add_argument('--output', type=Path, required=True)
     build.add_argument('--d3d11', action='store_true', help='explicitly select Windows D3D11')
+    build.add_argument('--gui-player', action='store_true', help='use vlang/gui for local playback')
     build.add_argument('flags', nargs=REMAINDER)
     args = parser.parse_args()
     root = args.root.resolve()
     if args.command == 'setup':
-        setup(root, args.archive)
+        setup(root, args.archive, args.gui_player)
         return 0
     if not root.is_dir():
         parser.error(f'Run setup first for {root}')
@@ -117,12 +133,16 @@ def main():
         output = args.output.resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
         backend = ('-d', 'sokol_d3d11') if args.d3d11 else ()
+        gui_player = ('-d', 'gui_player') if args.gui_player else ()
+        if args.gui_player and not (root / 'modules' / 'gui' / 'v.mod').is_file():
+            parser.error('Set up this root with setup --gui-player')
         signin = ()
         if os.name == 'nt':
             ensure_webview2(output.parent)
             if 'official_signin' not in flags:
                 signin = ('-d', 'official_signin')
-        flags = [*BUILD_FLAGS, *backend, *signin, *flags, '-o', output, PROJECT / 'cmd/niconico-desktop-v']
+        flags = [*BUILD_FLAGS, *backend, *gui_player, *signin, *flags, '-o', output,
+                 PROJECT / 'cmd/niconico-desktop-v']
         print(f'Building {output.name} with {version} ({"D3D11" if args.d3d11 else "default backend"})',
               flush=True)
     return subprocess.run([binary, '-path', MODULE_PATH, *flags], env=env, cwd=PROJECT).returncode

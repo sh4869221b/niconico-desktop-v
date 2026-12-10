@@ -92,6 +92,12 @@ fn main() {
 		eprintln('日本語フォントを設定できません。')
 		exit(1)
 	}
+	$if gui_player && mf_ui_probe ? {
+		if os.args.len == 2 && os.args[1] == '--gui-preview' {
+			run_gui_foundation(font_path, '', playback.NativeFactory{}, true)
+			return
+		}
+	}
 	if os.args.len >= 2 && os.args[1] == '--local-video' {
 		run_local_backend(font_path, os.args[2..])
 		return
@@ -731,7 +737,11 @@ fn run_local_backend(font string, args []string) {
 	}
 	$if windows && amd64 {
 		path := if value == '' && args.len == 1 { args[0] } else { '' }
-		run_foundation_player(font, path, factory)
+		$if gui_player ? {
+			run_gui_foundation(font, path, factory, false)
+		} $else {
+			run_foundation_player(font, path, factory)
+		}
 	}
 }
 

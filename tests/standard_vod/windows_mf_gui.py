@@ -56,12 +56,35 @@ def region_colors(desktop, hwnd, x, y):
         screen.close()
 
 
+def overlay_pixels(desktop, hwnd, viewport):
+    x, y, width, height = map(int, viewport)
+    video_height = min(height, width * 9 // 16)
+    # The fixture's top 64 rows are black. The top fixed comments are yellow.
+    at = w.POINT(x + width // 2 - 95, y + (height - video_height) // 2)
+    if not desktop.user.ClientToScreen(hwnd, c.byref(at)):
+        return None
+    screen = Screen(desktop, 190, 54)
+    try:
+        if not desktop.gdi.BitBlt(screen.mem, 0, 0, 190, 54, screen.dc, at.x, at.y, 0x00CC0020):
+            return None
+        yellow = 0
+        for row in range(0, 54, 2):
+            for col in range(0, 190, 2):
+                pixel = desktop.gdi.GetPixel(screen.mem, col, row)
+                if pixel & 255 > 220 and (pixel >> 8) & 255 > 220 and (pixel >> 16) & 255 < 28:
+                    yellow += 1
+        return yellow if yellow >= 8 else None
+    finally:
+        screen.close()
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('app', type=Path)
     parser.add_argument('font', type=Path)
     parser.add_argument('fixture', type=Path)
     parser.add_argument('--audio', action='store_true')
+    parser.add_argument('--gui-player', action='store_true')
     args = parser.parse_args()
     desktop = Desktop()
     log = args.fixture.with_suffix('.trace')
@@ -85,6 +108,14 @@ def main():
             desktop.click(hwnd, open_x, open_y)
             check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= .7 and not paused))
             assert check.rows('mf-frame'), check.rows('mf-state')[-4:]
+            japanese_overlay_pixels = None
+            if args.gui_player:
+                fonts = check.rows('mf-cjk')
+                assert any('Noto Sans CJK JP' in ' '.join(row) for row in fonts), fonts
+                overlays = check.rows('mf-overlay')
+                assert any(0 < int(row[1]) <= 20 for row in overlays), overlays
+                viewport = check.rows('mf-viewport')[-1]
+                japanese_overlay_pixels = check.until(lambda: overlay_pixels(desktop, hwnd, viewport), 3)
             colors = check.until(lambda: n if (n := region_colors(desktop, hwnd, vx, vy)) >= 5 else None, 2)
             desktop.click(hwnd, play_x, play_y)
             pause = check.until(lambda: check.clock(lambda at, paused, seeking, ended: paused and not ended))
@@ -105,6 +136,7 @@ def main():
             print(json.dumps(dict(backend='media-foundation', source=args.fixture.name, colors=colors,
                                   frame_transfers=len(frames), paused_seconds=pause, sought_seconds=sought,
                                   stop_comment_ms=int(stopped[0]), restarted_seconds=restarted, end_seconds=end,
+                                  japanese_overlay_pixels=japanese_overlay_pixels,
                                   audio_track=args.audio, warp=bool(int(frames[0][3])),
                                   comment_clock='matched Media Foundation position')), flush=True)
         except (AssertionError, OSError, TypeError):
