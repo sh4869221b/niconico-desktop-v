@@ -53,4 +53,4 @@ python -B tools/toolchain/development.py --root .toolchain/v0.5.3-gui build --gu
 & .\build\NiconicoDesktopV-GUI.exe --local-video 'C:\Videos\local.mp4'
 ```
 
-このビルドの移行対象は `--local-video` です。検索、一覧、配信再生の画面、公式 WebView2 ログインは既存経路を使用します。Linux では Pango、FreeType、Fontconfig、HarfBuzz、FriBidi、D-Bus の開発パッケージが必要です。Linux の画面検査は合成 RGBA、日本語の弾幕と入力操作を扱います。Media Foundation による復号の検査には Windows の合成ローカル MP4 を使います。Windows の文字イベント試験は日本語文字を含みます。IME の変換候補と確定には Windows の日本語入力環境での検証が必要です。
+このビルドの移行対象は `--local-video` です。検索、一覧、配信再生の画面、公式 WebView2 ログインは既存経路を使用します。Linux では Pango、FreeType、Fontconfig、HarfBuzz、FriBidi、D-Bus の開発パッケージが必要です。Linux の画面検査は合成 RGBA、日本語の弾幕と入力操作に加え、通常起動でのキーワード検索と動画 ID 詳細を合成応答で確認します。Media Foundation による復号の検査には Windows の合成ローカル MP4 を使います。Windows の文字イベント試験は日本語文字を含みます。IME の変換候補と確定には Windows の日本語入力環境での検証が必要です。

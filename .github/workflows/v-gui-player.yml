@@ -99,7 +99,7 @@ jobs:
       - name: Prepare X11 and text dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev libgl1-mesa-dri libpango1.0-dev libfontconfig1-dev libfribidi-dev libharfbuzz-dev libfreetype-dev libdbus-1-dev xvfb xdotool python3-pil
+          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev libgl1-mesa-dri libpango1.0-dev libfontconfig1-dev libfribidi-dev libharfbuzz-dev libfreetype-dev libdbus-1-dev xvfb xdotool python3-pil imagemagick tesseract-ocr tesseract-ocr-eng openssl
       - name: Build and observe the GUI texture and Japanese overlay
         run: |
           set -euo pipefail
@@ -112,3 +112,6 @@ jobs:
           python3 -B tools/toolchain/development.py --root "$toolchain" setup --gui-player
           python3 -B tools/toolchain/development.py --root "$toolchain" build --gui-player --output "$exe" -- -d mf_ui_probe
           /usr/bin/python3 -B tests/gui_player/linux_texture.py "$exe" "$font"
+      - name: Drive the normal catalog with synthetic responses
+        run: |
+          /usr/bin/python3 -B tests/guest_readiness/gui_smoke.py "$RUNNER_TEMP/NiconicoDesktopV" "$RUNNER_TEMP/NotoSansCJKjp-Regular.otf"

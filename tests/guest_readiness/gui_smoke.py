@@ -13,8 +13,8 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'incremental'))
-from smoke import close_window, display
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from xvfb_harness import close_window, display
 
 HOST = 'snapshot.search.nicovideo.jp'
 SNAPSHOT = '/api/v2/snapshot/video/contents/search'
