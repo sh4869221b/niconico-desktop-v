@@ -33,8 +33,8 @@ jobs:
           $command = 'call "{0}" -arch=x64 && cl /nologo /EHsc /O2 /MT /Fo"{1}" /Fe"{2}" "{3}" ole32.lib mmdevapi.lib' -f $dev, $obj, $exe, $source
           cmd.exe /d /c $command
           if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
-          & $exe
-          if ($LASTEXITCODE -ne 1) { throw 'Probe must require a PID' }
+          python -c "import subprocess,sys; r=subprocess.run([sys.argv[1]],timeout=5); sys.exit(0 if r.returncode == 1 else 1)" $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Probe must require a PID' }
           @(
             'Windows x64: .\process-audio.exe <test-app-PID>'
             'Select the PID of the NiconicoDesktopV test process that is already playing.'
