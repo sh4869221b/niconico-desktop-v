@@ -27,6 +27,7 @@ jobs:
           github-token: ${{ github.token }}
           run-id: 48481664171
           artifact-ids: 16370986610
+          merge-multiple: true
           path: ${{ runner.temp }}/av-fixture
       - name: Reproduce if the original artifact has expired
         if: steps.original.outcome != 'success'
