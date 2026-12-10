@@ -114,6 +114,7 @@ fn (mut desktop Desktop) open_catalog_source(source niconico.AuthorizedStream) {
 		resume: player.resume
 		ffmpeg: player.active_preference.ffmpeg
 		ffmpeg_path: if player.active_preference.ffmpeg { player.active_preference.ffmpeg_path } else { '' }
+		ffmpeg_gpu_adapter: player.active_preference.ffmpeg_gpu_adapter
 	})
 	player.resume = none
 	player.view.log('service-open ${player.quality}')

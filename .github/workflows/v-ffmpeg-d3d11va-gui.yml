@@ -1,4 +1,4 @@
-name: V D3D11VA GUI candidate and encrypted private handoff
+name: V Windows D3D11VA selection verification
 
 on:
   push:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  private-transport:
+  windows-selection:
     runs-on: windows-2022
     timeout-minutes: 18
     defaults:
@@ -51,58 +51,7 @@ jobs:
           $test = Join-Path $root 'windows-event-pipe.exe'
           gcc -O2 -Werror=implicit-function-declaration -municode tests/ffmpeg_backend/native/windows_event_pipe.c -lole32 -o $test
           & $test
-          python -B tools/toolchain/development.py --root (Join-Path $root 'v053-gui') v -- -cc gcc test modules/playback/ffmpeg_gpu_probe_test.v
-
-      - name: Seal the diagnostic executable before upload
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $root = $env:RUNNER_TEMP
-          $exe = Join-Path $root 'NiconicoDesktopV.exe'
-          $cert = Join-Path $root 'public-recipient.pem'
-          @'
-          -----BEGIN CERTIFICATE-----
-          MIIEOTCCAqGgAwIBAgIUZBuTWHbXe1sTufGH1AFxQZFNmm8wDQYJKoZIhvcNAQEL
-          BQAwLDEqMCgGA1UEAwwhTmljbyBWIEQzRDExVkEgR1VJIHRlc3QgdHJhbnNwb3J0
-          MB4XDTI2MTIxMDIwMDU0NFoXDTI2MTIxMTIwMDU0NFowLDEqMCgGA1UEAwwhTmlj
-          byBWIEQzRDExVkEgR1VJIHRlc3QgdHJhbnNwb3J0MIIBojANBgkqhkiG9w0BAQEF
-          AAOCAY8AMIIBigKCAYEAoiFYtKKiCZtA4HWfujjzq2IGZE6Yq9UbFdzziCFmIUTi
-          OJOMhqL2DtYtaAumL1wq1c0RfRNyFOShmITxtabV1PX+U7fsX0EanX8NkA3zJ6h9
-          YCEvh/K4kTayMchkRcks9AmPVe2cL8wDDWANM2DktFHYMMJQHiyom/EkgRbjHWqz
-          alev7JXvtRKPJoYhQBa4FEZOTS2MkNq1B97bVIvKI7m7Aq3kEkbCZN7iMpM5owWz
-          8QSxh6a/FFJStNOum6OLT73bZYuYS2fHzW9EKYSBNY5vjoCE84xNhOHjTV4HJQwt
-          UDLA1IEEkxI75bB0jKvR+n/MQsQXeY0nM5FdFHZr1dA9qzwxy2Sh+nhbScIJFKiv
-          XhgzldttR7zc1BdEY3rP2xjhTGHzZ5v2R8z7ow5MatU32yBbCy6ikQySFI9TJgqJ
-          xvY8mJysXsJnrQ3FRr/Yqp0bKs0teHb9En13RemN0VHreWHdlw1BraWfDPkXz/IZ
-          c0oZhJjaVbSyXNr79Dk/AgMBAAGjUzBRMB0GA1UdDgQWBBRabpA7Yf4tJ+1Nsb/D
-          duj9RzNvRTAfBgNVHSMEGDAWgBRabpA7Yf4tJ+1Nsb/Dduj9RzNvRTAPBgNVHRMB
-          Af8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQCf5+AL1/MacmtoA1D9d5P5TJEC
-          CT7Y7xvVtpqDcXKtC38L5mlRRAxygR4QV7VCwxhtHJ4XH3lfSkezH/uZOuFLm7BL
-          LBhU8GOf/VzjcNPRdio7Wsurpaf0Pci3c5RdSCuAdR/4b/CptaC6M4p5Eq/QC6Hg
-          mU7+sDC6LqXizpDeDWKDLhBiVypqnPCmc5G+rOn41jNyyj/+n4/BsJR2MCnVgArg
-          +M1oY28UbkPPYHuCf9a70XmMkMQo3FzKQHpJwvbcfJjKF6aJWGHHGVWHoAerxMiB
-          T6JFueG1xLTGmth7awWXvzCVAUn575AGNoV3Nu2LydW9/O/03r66xWCsrDQKwdwh
-          9px62Lr+cgLJMnj+Ws4yX2Dx2N3tgIqx4TlK1P7ynvkgetM3CIYx7M0Fzt3kQRgW
-          rjZfySQ3lvYDUpfwAy94koPl9CceS8mvHorWcJKk9IkjZm7Sca41LbX0m4BP0Epl
-          cNeTz6p008Pt6Q5zbMBH07RO7cbtgrEzVawr4qE=
-          -----END CERTIFICATE-----
-          '@ | Set-Content -LiteralPath $cert -Encoding ascii
-          $crypto = @('C:\Program Files\Git\usr\bin\openssl.exe', 'C:\Program Files\Git\mingw64\bin\openssl.exe', 'C:\msys64\mingw64\bin\openssl.exe') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (!$crypto) { throw 'OpenSSL unavailable' }
-          $out = Join-Path $root 'ffmpeg-d3d11va-gui.cms'
-          & $crypto cms -encrypt -binary -aes-256-gcm -in $exe -outform DER -out $out $cert
-          if (!(Test-Path $out) -or (Get-Item $out).Length -le (Get-Item $exe).Length) { throw 'Missing or invalid encrypted envelope' }
-          $digest = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          Write-Output "Private executable SHA-256: $digest"
-          & 'C:\mingw64\bin\objdump.exe' -p $exe | Select-String 'DLL Name'
-      - name: Upload ciphertext alone
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: ffmpeg-d3d11va-gui-sealed
-          path: ${{ runner.temp }}/ffmpeg-d3d11va-gui.cms
-          archive: false
-          if-no-files-found: error
-          retention-days: 1
-
+          python -B tools/toolchain/development.py --root (Join-Path $root 'v053-gui') v -- -cc gcc test modules/playback/ffmpeg_gpu_probe_test.v modules/librarymodel/playback_preferences_test.v
 
       - name: Check bounded GUI fixture startup and cleanup on the hosted Windows endpoint
         run: |
@@ -119,3 +68,4 @@ jobs:
           foreach ($size in '720p', '1080p') {
             python -X utf8 -B tests/standard_vod/windows_ffmpeg_hd_auto.py $size (Join-Path $root 'NiconicoDesktopV.exe') $font $pair (Join-Path $root "self-test-$size") --hosted-no-endpoint
           }
+          python -X utf8 -B tests/standard_vod/windows_ffmpeg_hd_auto.py 720p (Join-Path $root 'NiconicoDesktopV.exe') $font $pair (Join-Path $root 'self-test-gpu-unavailable') --expect-unavailable-adapter

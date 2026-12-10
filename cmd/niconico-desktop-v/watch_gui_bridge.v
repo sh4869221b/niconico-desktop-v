@@ -18,6 +18,7 @@ struct GuiWatchCommand {
 	relay string
 	ffmpeg bool
 	ffmpeg_path string
+	ffmpeg_gpu_adapter string
 	resume ?ResumeStream
 	comments []GuiWatchComment
 }

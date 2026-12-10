@@ -51,12 +51,9 @@ pub fn open_ffmpeg_player_relay(url string, path string, seconds f64, paused boo
 	return open_ffmpeg_chosen_relay(url, path, seconds, paused, none)
 }
 
-pub fn open_ffmpeg_gpu_probe_relay(url string, path string, seconds f64, paused bool,
+pub fn open_ffmpeg_gpu_player_relay(url string, path string, seconds f64, paused bool,
 	choice FFmpegGPUProbe) !Session {
-	$if watch_ui_probe && mf_ui_probe ? {
-		return open_ffmpeg_chosen_relay(url, path, seconds, paused, choice)
-	}
-	return error('D3D11VA requires the isolated GUI probe build.')
+	return open_ffmpeg_chosen_relay(url, path, seconds, paused, choice)
 }
 
 fn open_ffmpeg_chosen_relay(url string, path string, seconds f64, paused bool,

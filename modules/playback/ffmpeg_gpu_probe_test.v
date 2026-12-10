@@ -23,3 +23,13 @@ fn test_gpu_graph_requires_hardware_without_changing_cpu_graph() {
 	assert hardware[hardware.index('-vf') + 1].starts_with(ffmpeg_d3d11_readback + ',')
 	assert hardware[hardware.index('-af') + 1] == cpu[cpu.index('-af') + 1]
 }
+
+fn test_gpu_inventory_requires_explicit_unique_nonsoftware_device() {
+	choices := ffmpeg_gpu_choices([u32(0x808646d4), 0x1414008c, 0x1414008c, 0x10020001],
+		[u32(0), 0, 1, 1])
+	assert choices == ['0/8086:46d4']
+	assert ffmpeg_gpu_selection(choices[0])!.choice() == choices[0]
+	assert ffmpeg_gpu_selection('2/8086:46d4')!.choice() !in choices
+	if _ := ffmpeg_gpu_selection('8086:46d4') { assert false }
+	if _ := ffmpeg_gpu_selection('0/8086:46d4/extra') { assert false }
+}

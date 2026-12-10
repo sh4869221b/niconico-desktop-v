@@ -7,15 +7,15 @@ pub struct FFmpegGPUProbe {
 	pci string
 }
 
-// Only the isolated GUI fixture passes an explicit GPU device to the worker.
+// Parse the explicitly selected DXGI identity.
 pub fn ffmpeg_gpu_probe(ordinal string, pci string) !FFmpegGPUProbe {
-	index := strconv.atoi(ordinal) or { return error('Invalid DXGI adapter ordinal.') }
+	index := strconv.atoi(ordinal) or { return error('DXGI アダプター番号が無効です。') }
 	if index !in 0 .. 32 || ordinal != index.str() || pci.len != 9 || pci[4] != `:` {
-		return error('Invalid DXGI adapter identity.')
+		return error('DXGI アダプターの指定が無効です。')
 	}
 	for i, digit in pci {
 		if i != 4 && !(digit >= `0` && digit <= `9`) && !(digit >= `a` && digit <= `f`) {
-			return error('Invalid DXGI adapter identity.')
+			return error('DXGI アダプターの指定が無効です。')
 		}
 	}
 	return FFmpegGPUProbe{ordinal: index, pci: pci}
@@ -46,4 +46,26 @@ fn (gpu FFmpegGPUProbe) adapter_verified(log string) bool {
 		}
 	}
 	return selected != '' && matched == selected
+}
+
+pub fn ffmpeg_gpu_selection(key string) !FFmpegGPUProbe {
+	fields := key.split('/')
+	if fields.len != 2 { return error('一覧から GPU アダプターを選んでください。') }
+	return ffmpeg_gpu_probe(fields[0], fields[1])
+}
+
+fn (gpu FFmpegGPUProbe) choice() string {
+	return '${gpu.ordinal}/${gpu.pci}'
+}
+
+fn ffmpeg_gpu_choices(pci []u32, flags []u32) []string {
+	mut choices := []string{cap: pci.len}
+	for ordinal, identity in pci {
+		if flags[ordinal] == 0 && pci.filter(it == identity).len == 1 {
+			vendor := identity >> 16
+			device := identity & 0xffff
+			choices << '${ordinal}/${vendor:04x}:${device:04x}'
+		}
+	}
+	return choices
 }

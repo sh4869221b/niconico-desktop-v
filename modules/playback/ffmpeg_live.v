@@ -19,6 +19,12 @@ fn ffmpeg_live_worker(job &FFmpegJob, url string, path string, target_ms i64, gp
 
 fn ffmpeg_live_run(job &FFmpegJob, url string, path string, target_ms i64, gpu ?FFmpegGPUProbe, out chan FFmpegStreamEvent) ! {
 	$if windows && amd64 {
+		if selected := gpu {
+			choices := ffmpeg_dxgi_choices()!
+			if !choices.contains(selected.choice()) {
+				return error('選択した DXGI アダプターを一意に確認できません。設定で GPU を選び直してください。')
+			}
+		}
 		tools := ffmpeg_tools(job, path)!
 		input := ffmpeg_source_args()
 		meta := run_ffmpeg_child(job, tools.ffprobe, ['-v', 'error', ...input, '-read_intervals',

@@ -125,21 +125,25 @@ def run(args):
         env.pop(key, None)
     profile = args.work / 'niconico-desktop-v-fixture'
     profile.mkdir()
-    (profile / 'playback.json').write_text(
-        json.dumps({'ffmpeg': True, 'ffmpeg_path': str(args.ffmpeg)}), encoding='utf-8')
     catalog = args.work / 'catalog.trace'
     player = args.work / 'player.trace'
     env.update(NICONICO_UI_FONT=str(args.font), NICONICO_FIXTURE_LIBRARY_DIR=str(args.work),
                NICO_WATCH_UI_TRACE=str(catalog), NICO_GUI_WATCH_TRACE=str(player),
                NICO_GUI_HD_AUTOPLAY='1', NO_PROXY='127.0.0.1,localhost')
     engine = 'software'
+    selection = ''
     if args.adapter is not None:
         from windows_d3d11va import adapters, select_adapter
         device = select_adapter(adapters(), args.adapter)
         engine = 'd3d11va'
         pci = f'{device.vendor:04x}:{device.device:04x}'
-        env.update(NICO_GUI_HD_GPU=str(device.ordinal), NICO_GUI_HD_PCI=pci)
+        selection = f'{device.ordinal}/{pci}'
         print(f'gpu_requested={device.ordinal} PCI={pci} LUID={device.luid:016x}', flush=True)
+    if args.expect_unavailable_adapter:
+        engine = 'd3d11va'
+        selection = '31/ffff:ffff'
+    (profile / 'playback.json').write_text(json.dumps(
+        {'ffmpeg': True, 'ffmpeg_path': str(args.ffmpeg), 'ffmpeg_gpu_adapter': selection}), encoding='utf-8')
     first = last = None
     with upstream(files, catalog=True) as (port, _, pairs):
         command = [args.app, '--watch-ui-fixture', str(port), '--gui-stream']
@@ -162,6 +166,12 @@ def run(args):
     if (len(pairs) != 1 or ['hd-catalog', 'closed', '0'] not in player_trace(catalog)
             or ['service-backend', 'ffmpeg', engine, 'waveout'] not in rows):
         raise ValueError('The isolated FFmpeg watch process did not open and exit as expected.')
+    if args.expect_unavailable_adapter:
+        if (['hd-child', 'failed'] not in rows or ['hd-d3d11va', 'verified', 'cpu-readback'] in rows
+                or not any(row[:1] == ['mf-state'] and '一意に確認できません' in ' '.join(row) for row in rows)):
+            raise ValueError('Unavailable saved GPU identity did not fail closed.')
+        print('Saved GPU identity refused; no CPU fallback and all owned children exited.')
+        return
     if ['hd-child', 'eos'] not in rows:
         no_endpoint = any(row[:1] == ['mf-state'] and 'WaveOut 2' in ' '.join(row) for row in rows)
         if args.hosted_no_endpoint and no_endpoint and ['hd-child', 'failed'] in rows:
@@ -183,7 +193,9 @@ def main():
     parser.add_argument('--fixture', type=lambda value: Path(value).resolve())
     parser.add_argument('--hosted-no-endpoint', action='store_true',
                         help='CI only: allow explicit WaveOut 2 after proving clean child shutdown')
-    parser.add_argument('--adapter', type=int, choices=range(32), metavar='DXGI_ORDINAL')
+    engine = parser.add_mutually_exclusive_group()
+    engine.add_argument('--adapter', type=int, choices=range(32), metavar='DXGI_ORDINAL')
+    engine.add_argument('--expect-unavailable-adapter', action='store_true')
     args = parser.parse_args()
     if os.name != 'nt' or c.sizeof(c.c_void_p) != 8:
         parser.exit(2, 'Run this probe in 64-bit Python on Windows.\n')

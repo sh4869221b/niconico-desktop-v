@@ -6,6 +6,7 @@ import librarymodel
 import math
 import niconico
 import os
+import playback
 import time
 
 enum CatalogPanel {
@@ -43,6 +44,11 @@ fn gui_catalog_panel_button(catalog &GuiCatalog, panel CatalogPanel, focus u32, 
 				gui_catalog_show_library(mut state, panel, mut w)
 			} else {
 				state.panel = panel
+				$if windows && amd64 {
+					if panel == .settings {
+						state.ffmpeg_gpu_choices = playback.ffmpeg_dxgi_choices() or { []string{} }
+					}
+				}
 				if panel == .search {
 					had_results := state.previous_search != none
 					gui_catalog_restore_search(mut state)
@@ -135,7 +141,7 @@ fn gui_catalog_account_button(catalog &GuiCatalog, id string, focus u32, text st
 		})
 }
 
-fn gui_catalog_settings(catalog &GuiCatalog) gui.View {
+fn gui_catalog_settings(catalog &GuiCatalog, win &gui.Window) gui.View {
 	color := gui.theme().text_style.color
 	mut items := [
 		gui_japanese('設定', 24, color),
@@ -174,10 +180,23 @@ fn gui_catalog_settings(catalog &GuiCatalog) gui.View {
 			sizing: gui.fill_fit
 			spacing: 8
 			content: [
-				gui_catalog_backend_button('catalog-backend-mf', 131, 'Media Foundation を使う', false),
-				gui_catalog_backend_button('catalog-backend-ffmpeg', 132, 'FFmpeg 試験版を使う', true),
+				gui_catalog_backend_button('catalog-backend-mf', 131, 'Media Foundation を使う', .mf),
+				gui_catalog_backend_button('catalog-backend-ffmpeg', 132, 'FFmpeg CPU を使う', .ffmpeg_cpu),
 			]
 		)
+		items << win.select(
+			id: 'catalog-ffmpeg-gpu-adapter'
+			id_focus: 133
+			select: if catalog.ffmpeg_gpu_input in catalog.ffmpeg_gpu_choices { [catalog.ffmpeg_gpu_input] } else { []string{} }
+			options: catalog.ffmpeg_gpu_choices
+			placeholder: if catalog.ffmpeg_gpu_choices.len == 0 { '使用できる一意な GPU がありません' } else { 'D3D11VA アダプター' }
+			on_select: fn (values []string, mut _ gui.Event, mut w gui.Window) {
+				mut state := w.state[GuiCatalog]()
+				state.ffmpeg_gpu_input = if values.len == 1 { values[0] } else { '' }
+				w.update_window()
+			}
+		)
+		items << gui_catalog_backend_button('catalog-backend-ffmpeg-gpu', 134, 'FFmpeg D3D11VA を使う', .ffmpeg_gpu)
 		items << gui_japanese(catalog.playback_settings_message, 16, color)
 	}
 	return gui.column(
@@ -188,17 +207,37 @@ fn gui_catalog_settings(catalog &GuiCatalog) gui.View {
 	)
 }
 
-fn gui_catalog_backend_button(id string, focus u32, label string, ffmpeg bool) gui.View {
-	return gui_catalog_button(id, focus, label, true, fn [ffmpeg] (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
+enum CatalogPlaybackEngine {
+	mf
+	ffmpeg_cpu
+	ffmpeg_gpu
+}
+
+fn gui_catalog_backend_button(id string, focus u32, label string, engine CatalogPlaybackEngine) gui.View {
+	return gui_catalog_button(id, focus, label, true, fn [engine] (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
 		mut state := w.state[GuiCatalog]()
 		store := state.desktop.library.store or {
 			state.playback_settings_message = '再生方式を保存できません。'
 			w.update_window()
 			return
 		}
+		ffmpeg := engine != .mf
+		if engine == .ffmpeg_gpu {
+			$if windows && amd64 {
+				state.ffmpeg_gpu_choices = playback.ffmpeg_dxgi_choices() or { []string{} }
+				if state.ffmpeg_gpu_input !in state.ffmpeg_gpu_choices {
+					state.playback_settings_message = '一覧から使用する GPU アダプターを選んでください。'
+					w.update_window()
+					return
+				}
+			} $else {
+				return
+			}
+		}
 		preference := librarymodel.PlaybackPreferences{
 			ffmpeg: ffmpeg
 			ffmpeg_path: state.ffmpeg_input.trim_space()
+			ffmpeg_gpu_adapter: if engine == .ffmpeg_gpu { state.ffmpeg_gpu_input } else { '' }
 		}
 		store.save_playback_preferences(preference) or {
 			state.playback_settings_message = if ffmpeg { 'ffmpeg.exe の絶対パスを入力してください。' } else { '再生方式を保存できません。' }
@@ -207,7 +246,11 @@ fn gui_catalog_backend_button(id string, focus u32, label string, ffmpeg bool) g
 		}
 		state.desktop.watch_player.preference = preference
 		state.playback_settings_message = '保存しました。次の動画から使用します。'
-		state.desktop.watch_player.view.log(if ffmpeg { 'catalog-playback-saved ffmpeg' } else { 'catalog-playback-saved media-foundation' })
+		state.desktop.watch_player.view.log(match engine {
+			.ffmpeg_gpu { 'catalog-playback-saved ffmpeg-d3d11va' }
+			.ffmpeg_cpu { 'catalog-playback-saved ffmpeg' }
+			.mf { 'catalog-playback-saved media-foundation' }
+		})
 		w.update_window()
 	})
 }

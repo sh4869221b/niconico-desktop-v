@@ -10,15 +10,20 @@ pub struct PlaybackPreferences {
 pub:
 	ffmpeg bool
 	ffmpeg_path string
+	ffmpeg_gpu_adapter string
 }
 
 pub fn (p PlaybackPreferences) name() string {
-	return if p.ffmpeg { 'FFmpeg（ソフトウェア復号・試験版）' } else { 'Media Foundation' }
+	return if p.ffmpeg && p.ffmpeg_gpu_adapter != '' {
+		'FFmpeg（D3D11VA・CPU 読み戻し）'
+	} else if p.ffmpeg { 'FFmpeg（ソフトウェア復号・試験版）' } else { 'Media Foundation' }
 }
 
 fn (p PlaybackPreferences) valid() bool {
 	return p.ffmpeg_path.len <= 4096 && !p.ffmpeg_path.contains_any('\x00\r\n')
 		&& (!p.ffmpeg || os.is_abs_path(p.ffmpeg_path))
+		&& (p.ffmpeg_gpu_adapter == '' || (p.ffmpeg && p.ffmpeg_gpu_adapter.len <= 12
+			&& !p.ffmpeg_gpu_adapter.contains_any('\x00\r\n')))
 }
 
 pub fn (store Store) playback_preferences() !PlaybackPreferences {

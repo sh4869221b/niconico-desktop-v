@@ -54,6 +54,8 @@ mut:
 	shell_probe       string
 	playback_settings_message string
 	ffmpeg_input string
+	ffmpeg_gpu_input string
+	ffmpeg_gpu_choices []string
 	hd_fixture bool
 	hd_fixture_deadline u64
 }
@@ -70,6 +72,7 @@ fn run_gui_catalog(font string, mut desktop Desktop) {
 		font:            font
 		desktop:         desktop
 		ffmpeg_input: desktop.watch_player.preference.ffmpeg_path
+		ffmpeg_gpu_input: desktop.watch_player.preference.ffmpeg_gpu_adapter
 		account_fixture: catalog_account_fixture(desktop)
 		hd_fixture: gui_hd_catalog_requested(desktop)
 	}
@@ -133,7 +136,7 @@ fn gui_catalog_layout(win &gui.Window) gui.View {
 	if catalog.panel == .search { contents << gui_catalog_query(catalog) }
 	contents << gui_catalog_header(catalog)
 	if catalog.panel == .settings {
-		contents << gui_catalog_settings(catalog)
+		contents << gui_catalog_settings(catalog, win)
 	} else if catalog.panel != .search {
 		mut window := unsafe { &gui.Window(win) }
 		contents << gui_catalog_library(catalog, mut window)

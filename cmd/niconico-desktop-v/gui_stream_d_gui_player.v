@@ -3,7 +3,6 @@ module main
 import danmaku
 import gui
 import json2
-import os
 import playback
 import sokol.sapp
 import strings
@@ -25,6 +24,7 @@ mut:
 	relay string
 	ffmpeg bool
 	ffmpeg_path string
+	ffmpeg_gpu_adapter string
 	input string
 	message strings.Builder = strings.new_builder(4096)
 	in_message bool
@@ -109,6 +109,7 @@ fn gui_apply_watch_commands(mut view GuiFoundation, mut window gui.Window) {
 					child.relay = cmd.relay
 					child.ffmpeg = cmd.ffmpeg
 					child.ffmpeg_path = cmd.ffmpeg_path
+					child.ffmpeg_gpu_adapter = cmd.ffmpeg_gpu_adapter
 					child.title = cmd.title
 					child.resume = cmd.resume
 					gui_open_watch_session(mut view)
@@ -168,6 +169,7 @@ fn gui_prepare_watch(mut view GuiFoundation, mut window gui.Window, command GuiW
 	child.relay = ''
 	child.ffmpeg = false
 	child.ffmpeg_path = ''
+	child.ffmpeg_gpu_adapter = ''
 	child.resume = none
 	child.requesting = false
 	view.player.log('service-generation ${child.generation} ${child.quality} ${int(same)} ${int(follow)}')
@@ -273,15 +275,10 @@ fn gui_make_watch_session(watch &GuiWatchChild) !playback.Session {
 	$if windows && amd64 {
 		if watch.ffmpeg {
 			resume := watch.resume or { ResumeStream{} }
-			$if watch_ui_probe && mf_ui_probe ? {
-				if watch.video == gui_hd_fixture_video && os.getenv('NICO_GUI_HD_AUTOPLAY') == '1'
-					&& os.is_abs_path(os.getenv('NICONICO_FIXTURE_LIBRARY_DIR'))
-					&& os.getenv('NICO_GUI_HD_GPU') != '' {
-					choice := playback.ffmpeg_gpu_probe(os.getenv('NICO_GUI_HD_GPU'),
-						os.getenv('NICO_GUI_HD_PCI'))!
-					return playback.open_ffmpeg_gpu_probe_relay(watch.relay, watch.ffmpeg_path,
-						resume.at, resume.paused, choice)
-				}
+			if watch.ffmpeg_gpu_adapter != '' {
+				choice := playback.ffmpeg_gpu_selection(watch.ffmpeg_gpu_adapter)!
+				return playback.open_ffmpeg_gpu_player_relay(watch.relay, watch.ffmpeg_path,
+					resume.at, resume.paused, choice)
 			}
 			return playback.open_ffmpeg_player_relay(watch.relay, watch.ffmpeg_path, resume.at, resume.paused)
 		}
