@@ -5,6 +5,7 @@ import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
+from zipfile import ZipFile
 
 from native_aac_tail import lane_bytes, video_hashes
 from native_edited_seek import AUDIO_RATE, VIDEO_RATE, bounds, verify_target
@@ -42,13 +43,23 @@ def rejected(probe, mode, root, report, stage, message):
     print(f'{stage}: {message}')
 
 
-def test_resolution(probe, inputs, root, height):
-    width, gop, low_hash, medium_hash = FIXTURES[height]
-    source = inputs / 'low.mp4'
-    assert hashlib.sha256(source.read_bytes()).hexdigest() == low_hash
-    mode = f'--stream-native-{height}p'
+def prepare_resolution(inputs, root, height):
+    _, _, low_hash, medium_hash = FIXTURES[height]
+    source = (inputs / 'low.mp4').read_bytes()
+    assert hashlib.sha256(source).hexdigest() == low_hash
+    (root / 'source-low.mp4').write_bytes(source)
     for interval, label in [('0.45', 'too-short-target'), ('0.60', 'low')]:
-        wrap(source, root / label, seconds=interval, repeat=1)
+        wrap(inputs / 'low.mp4', root / label, seconds=interval, repeat=1)
+    medium = inputs / 'medium.mp4'
+    assert hashlib.sha256(medium.read_bytes()).hexdigest() == medium_hash
+    wrap(medium, root / 'medium', seconds='0.60', repeat=0)
+
+
+def test_resolution(probe, root, height):
+    width, gop, low_hash, _ = FIXTURES[height]
+    source = (root / 'source-low.mp4').read_bytes()
+    assert hashlib.sha256(source).hexdigest() == low_hash
+    mode = f'--stream-native-{height}p'
     rejected(probe, mode, root / 'too-short-target', root / 'bad-playlist', 'playlist',
              'invalid HLS target duration')
 
@@ -62,7 +73,7 @@ def test_resolution(probe, inputs, root, height):
     report = root / 'continuous'
     subprocess.run([probe, mode, low, report], check=True)
     video = lane_bytes(low, '0')
-    expected_hashes = video_hashes(source.read_bytes())
+    expected_hashes = video_hashes(source)
     assert len(expected_hashes) == gop and video_hashes(video) == expected_hashes * 2
     video_timing, display, yuv = oracle(video, 'video', VIDEO_RATE)
     audio_timing, _, pcm = oracle(lane_bytes(low, 'Tone'), 'audio', AUDIO_RATE)
@@ -90,9 +101,6 @@ def test_resolution(probe, inputs, root, height):
         verify_target(probe, low, root / name, tick, scale, vr, ar,
                       (pictures, rows, pcm_v), (reference_video, pcm), height=height)
 
-    medium = inputs / 'medium.mp4'
-    assert hashlib.sha256(medium.read_bytes()).hexdigest() == medium_hash
-    wrap(medium, root / 'medium', seconds='0.60', repeat=0)
     size = (root / 'medium' / 'lane-0-00.m4s').stat().st_size
     assert size > 256 * 1024
     rejected(probe, mode, root / 'medium', root / 'medium-rejected',
@@ -102,14 +110,25 @@ def test_resolution(probe, inputs, root, height):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('probe', type=Path)
-    parser.add_argument('--inputs-720p', type=Path, required=True)
-    parser.add_argument('--inputs-1080p', type=Path, required=True)
+    parser.add_argument('--inputs-720p', type=Path)
+    parser.add_argument('--inputs-1080p', type=Path)
+    parser.add_argument('--use-ffmpeg715-fixture', action='store_true')
     args = parser.parse_args()
+    if not args.use_ffmpeg715_fixture and not (args.inputs_720p and args.inputs_1080p):
+        parser.error('provide both source directories or the fixed CI fixtures')
     with tempfile.TemporaryDirectory(prefix='nico-native-hd-hls-') as directory:
+        base = Path(directory)
+        if args.use_ffmpeg715_fixture:
+            archive = Path(__file__).with_name('hd-hls-ffmpeg715.zip')
+            assert hashlib.sha256(archive.read_bytes()).hexdigest() == '45f3af46159d11b30a81c86092a61fef782a921cd62e915d7e138589c3295a45'
+            with ZipFile(archive) as fixtures:
+                fixtures.extractall(base)
         for height, inputs in [(720, args.inputs_720p), (1080, args.inputs_1080p)]:
-            root = Path(directory) / str(height)
-            root.mkdir()
-            test_resolution(args.probe.resolve(), inputs.resolve(), root, height)
+            root = base / str(height)
+            if not args.use_ffmpeg715_fixture:
+                root.mkdir()
+                prepare_resolution(inputs.resolve(), root, height)
+            test_resolution(args.probe.resolve(), root, height)
 
 
 if __name__ == '__main__':
