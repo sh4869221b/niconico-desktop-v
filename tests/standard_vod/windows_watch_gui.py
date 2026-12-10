@@ -16,6 +16,7 @@ from windows_presentation import Desktop
 
 VIDEO_ID = 'sm987650001'
 TITLE = 'Synthetic search and watch'
+CUE_TIMES = [start + i * 12 for start in (100, 2530, 3750, 5270, 6490) for i in range(12)]
 
 
 def media(ffmpeg, root):
@@ -111,8 +112,8 @@ def upstream(files):
                     return self.send_error(403)
                 requests.append('comments')
                 return self.api({'threads': [{'comments': [
-                    {'vposMs': 500, 'body': 'Synthetic comment', 'userId': 'fixture-user',
-                     'commands': ['ue', 'yellow']}
+                    {'vposMs': at, 'body': f'Synthetic comment {i}', 'userId': 'fixture-user',
+                     'commands': ['ue', 'yellow']} for i, at in enumerate(CUE_TIMES)
                 ]}]})
             self.send_error(404)
 
@@ -124,6 +125,54 @@ def upstream(files):
         finally:
             server.shutdown()
             worker.join()
+
+
+def latest_list(check):
+    rows = check.rows('service-list')
+    return list(map(int, rows[-1])) if rows else None
+
+
+def visible_cursor(state):
+    if state is None:
+        return False
+    follow, row, selected, offset, viewport, row_height, _ = state
+    return (follow == 1 and row == selected and row >= 0
+            and offset <= row * row_height and (row + 1) * row_height <= offset + viewport)
+
+
+def exercise_comment_follow(check, desktop, hwnd, px, py, rx, ry, rw):
+    follow_x, follow_y, list_x, list_y = map(
+        int, check.until(lambda: next(iter(check.rows('service-comment-controls')), None)))
+    after_seek = check.until(lambda: row if (row := latest_list(check)) and row[1] == 35 else None)
+    assert visible_cursor(after_seek), f'FOLLOW_ON_SEEK_OUTSIDE_VIEW {after_seek}'
+    assert after_seek[3] > 0
+    assert check.rows('service-comment-title') == [['コメント']], 'Wrong provider comment heading'
+
+    desktop.click(hwnd, follow_x, follow_y)
+    check.until(lambda: row if (row := latest_list(check)) and row[0] == 0 else None)
+    desktop.click(hwnd, list_x, list_y)
+    manual = check.until(lambda: row if (row := latest_list(check)) and row[0] == 0
+                         and row[2] >= 0 and row[2] != after_seek[2] else None)
+    desktop.click(hwnd, rx + int(rw * .15), ry)
+    check.until(lambda: check.clock(lambda at, paused, seeking, ended: 1 < at < 1.6 and paused and not seeking))
+    assert latest_list(check)[2:4] == manual[2:4], (manual, latest_list(check))
+    desktop.click(hwnd, px, py)
+    check.until(lambda: check.clock(lambda at, paused, seeking, ended: 2.7 < at < 3.3 and not paused))
+    assert latest_list(check)[2:4] == manual[2:4], (manual, latest_list(check))
+    desktop.click(hwnd, px, py)
+    check.until(lambda: check.clock(lambda at, paused, seeking, ended: 2.7 < at < 3.5 and paused and not seeking))
+    desktop.click(hwnd, follow_x, follow_y)
+    resumed = check.until(lambda: row if (row := latest_list(check)) and row[0] == 1
+                          and row[1] == 23 and visible_cursor(row) else None)
+    assert resumed[3] != manual[3]
+    desktop.click(hwnd, px, py)
+    check.until(lambda: check.clock(lambda at, paused, seeking, ended: 3.95 < at < 4.5 and not paused))
+    advanced = check.until(lambda: row if (row := latest_list(check)) and row[0] == 1
+                            and row[1] == 35 and visible_cursor(row) else None)
+    assert advanced[3] > resumed[3]
+    desktop.click(hwnd, px, py)
+    print(json.dumps(dict(comment_seek=after_seek, follow_off=manual, follow_reenabled=resumed,
+                          followed_during_playback=advanced)), flush=True)
 
 
 def exercise(app, font, work, port, requests, pairs, audio_probe=None, pure_v=False):
@@ -159,7 +208,7 @@ def exercise(app, font, work, port, requests, pairs, audio_probe=None, pure_v=Fa
         px, py, qx, qy, rx, ry, rw, ix, iy = map(int, controls)
         first = check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= .5 and not paused))
         assert check.rows('mf-frame') and 'audio.m3u8' in requests
-        check.until(lambda: True if check.rows('service-comments') == [['1']] else None)
+        check.until(lambda: True if check.rows('service-comments') == [[str(len(CUE_TIMES))]] else None)
         colors = check.until(lambda: n if (n := region_colors(desktop, hwnd, ix, iy)) >= 5 else None, 3)
         if audio_probe and audio_probe.is_file():
             try:
@@ -175,6 +224,8 @@ def exercise(app, font, work, port, requests, pairs, audio_probe=None, pure_v=Fa
         desktop.click(hwnd, px, py)
         check.until(lambda: check.clock(lambda at, paused, seeking, ended: paused and not ended))
         desktop.click(hwnd, rx + int(rw * .5), ry)
+        seek = check.until(lambda: check.clock(lambda at, paused, seeking, ended: 3 < at < 5 and paused and not seeking))
+        exercise_comment_follow(check, desktop, hwnd, px, py, rx, ry, rw)
         seek = check.until(lambda: check.clock(lambda at, paused, seeking, ended: 3 < at < 5 and paused and not seeking))
         last_clock = len(check.rows('mf-clock'))
         desktop.click(hwnd, qx, qy)
@@ -192,7 +243,7 @@ def exercise(app, font, work, port, requests, pairs, audio_probe=None, pure_v=Fa
         assert len(frames) >= 20 and all(row[2] == '1' for row in frames)
         print(json.dumps({'entry': 'search-result-player', 'synthetic_hls': True, 'frames': len(frames),
                           'desktop_colors': colors, 'playback_seconds': first, 'seek_seconds': seek,
-                          'ended_seconds': final, 'quality_requests': len(pairs), 'comments': 1,
+                          'ended_seconds': final, 'quality_requests': len(pairs), 'comments': len(CUE_TIMES),
                           'audio_track': True}), flush=True)
     except (AssertionError, OSError, TypeError):
         if trace.exists():

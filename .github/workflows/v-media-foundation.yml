@@ -2,7 +2,7 @@ name: V Windows Media Foundation prototype
 
 on:
   push:
-    branches: [feat/v053-media-foundation-backend-20261209, feat/v053-official-login-20261209]
+    branches: [feat/v053-media-foundation-backend-20261209, feat/v053-official-login-20261209, feat/v053-comment-follow-20261210]
 
 permissions:
   contents: read
@@ -104,6 +104,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Optional WASAPI probe build failed' }
 
       - name: Search and play separately tracked synthetic HLS in Windows
+        id: watch
         if: always()
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -125,7 +126,7 @@ jobs:
 
       - name: Build and once launch the ordinary Windows package
         id: ordinary
-        if: always() && github.ref_name == 'feat/v053-official-login-20261209' && steps.validation.outcome == 'success' && steps.fixtures.outcome == 'success'
+        if: always() && (github.ref_name == 'feat/v053-official-login-20261209' || github.ref_name == 'feat/v053-comment-follow-20261210') && steps.validation.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.watch.outcome == 'success'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $stage = Join-Path $env:RUNNER_TEMP 'portable-v'

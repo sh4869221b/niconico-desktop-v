@@ -22,7 +22,7 @@ fn (view &PlayerView) comment_panel() &ui.Stack {
 		widths:   ui.stretch
 		heights:  [28.0, 32.0, ui.stretch, 22.0, 32.0]
 		children: [
-			ui.label(text: '合成コメント', text_size: 18, justify: ui.center_left),
+			ui.label(id: 'comments-heading', text: '合成コメント', text_size: 18, justify: ui.center_left),
 			ui.button(id: 'comments-follow', text: '追従 ON', on_click: view.toggle_comment_follow),
 			ui.listbox(
 				id:          'player-comments'

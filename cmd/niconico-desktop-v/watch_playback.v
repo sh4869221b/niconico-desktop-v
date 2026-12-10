@@ -30,6 +30,7 @@ mut:
 	quality niconico.StreamQuality
 	refreshed bool
 	main_controls_logged bool
+	last_list_probe string
 }
 
 fn (mut desktop Desktop) install_service_player(mut window ui.Window) {
@@ -312,7 +313,24 @@ fn (mut desktop Desktop) log_watch_probe_controls(window &ui.Window) {
 			image := window.get_or_panic[ui.Canvas]('mf-video')
 			if play.width > 0 && seek.width > 0 && image.width > 0 {
 				player.view.log('service-controls ${play.x + play.width / 2} ${play.y + play.height / 2} ${quality.x + quality.width / 2} ${quality.y + quality.height / 2} ${seek.x} ${seek.y + seek.height / 2} ${seek.width} ${image.x + image.width / 2} ${image.y + image.height / 2}')
+				follow := window.get_or_panic[ui.Button]('comments-follow')
+				list := window.get_or_panic[ui.ListBox]('player-comments')
+				x, y := list.scrollview.orig_xy()
+				player.view.log('service-comment-controls ${follow.x + follow.width / 2} ${follow.y + follow.height / 2} ${x + 40} ${y + 12}')
+				heading := window.get_or_panic[ui.Label]('comments-heading')
+				player.view.log('service-comment-title ${heading.text}')
 				player.view.controls_logged = true
+			}
+		}
+		if player.active() && player.view.comments.comments.model.list_count() > 0 {
+			comments := player.view.comments.comments
+			list := window.get_or_panic[ui.ListBox]('player-comments')
+			scroll := list.scrollview
+			row := comments.frame.list_cursor or { -1 }
+			state := '${int(comments.model.following())} ${row} ${list.selection} ${scroll.offset_y} ${scroll.height} ${list.item_height} ${int(scroll.active_y)}'
+			if state != player.last_list_probe {
+				player.view.log('service-list ${state}')
+				player.last_list_probe = state
 			}
 		}
 	}
