@@ -18,7 +18,8 @@ jobs:
       - name: Verify the original source and build standalone x64 tool
         shell: pwsh
         run: |
-          $source = 'tests/standard_vod/windows_process_audio.cpp'
+          $source = Join-Path $env:RUNNER_TEMP 'windows_process_audio.cpp'
+          python -c "import sys; from pathlib import Path; Path(sys.argv[1]).write_bytes(Path('tests/standard_vod/windows_process_audio.cpp').read_bytes().replace(bytes([13,10]),bytes([10])))" $source
           $sourceHash = '1f1083ee036b4a605aa7c46a1c50155ab35bd428efb37e08ec19ab8be4053150'
           if ((Get-FileHash -Algorithm SHA256 $source).Hash -ine $sourceHash) { throw 'Unexpected probe source' }
           $out = Join-Path $env:RUNNER_TEMP 'process-audio-package'
@@ -43,7 +44,7 @@ jobs:
             'Positive samples show data in the software output path. Physical audibility is a separate observation.'
             'Original verified app commit: 05d074676786e2a2e63811b62de3a02e9a90cb20'
             "Verification checkout: $env:GITHUB_SHA"
-            "C++ source SHA-256: $sourceHash"
+            "C++ source SHA-256 (Git LF bytes): $sourceHash"
           ) | Set-Content -Encoding utf8 (Join-Path $out 'README.txt')
           $exeHash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
           "$exeHash  process-audio.exe" | Set-Content -Encoding utf8 (Join-Path $out 'SHA256SUMS.txt')
