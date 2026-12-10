@@ -49,8 +49,7 @@ struct FFmpegInputInfo {
 }
 
 struct FFmpegFormat {
-	start_time string
-	duration   string
+	duration string
 }
 
 struct FFmpegPacketIndex {
@@ -93,7 +92,7 @@ fn read_ffmpeg_window(job &FFmpegJob, tools FFmpegTools, url string, generation 
 	target_us i64) !FFmpegWindow {
 	input := ffmpeg_source_args()
 	meta := run_ffmpeg_child(job, tools.ffprobe, ['-v', 'error', ...input, '-show_entries',
-		'format=start_time,duration:stream=codec_type', '-of', 'json', url], 64 * 1024,
+		'format=duration', '-of', 'json', url], 64 * 1024,
 		10 * time.second) or { return error('FFmpeg HLS 初期化: ' + err.msg()) }
 	reported := json2.decode[FFmpegInputInfo](meta)!
 	if ffmpeg_source_us(reported.format.duration, false)! > ffmpeg_max_preroll_us {
@@ -104,8 +103,7 @@ fn read_ffmpeg_window(job &FFmpegJob, tools FFmpegTools, url string, generation 
 		'packet=stream_index,pts_time,duration_time:stream=index,codec_type', '-of', 'json', url], 192 * 1024, 10 * time.second) or {
 		return error('FFmpeg HLS 時刻確認: ' + err.msg())
 	}
-	origin := ffmpeg_source_us(reported.format.start_time, true)!
-	duration := ffmpeg_input_duration(json2.decode[FFmpegInputInfo](packet_metadata)!, origin)!
+	origin, duration := ffmpeg_input_span(json2.decode[FFmpegInputInfo](packet_metadata)!)!
 	if target_us < 0 || target_us >= duration {
 		return error('FFmpeg のシーク位置が範囲外です。')
 	}
@@ -144,7 +142,9 @@ struct FFmpegSourcePacket {
 	duration_time string
 }
 
-fn ffmpeg_input_duration(source FFmpegInputInfo, origin i64) !i64 {
+// A master can report the audio rendition's start_time while video already
+// has displayable pictures. Normalize both lanes from the same packet origin.
+fn ffmpeg_input_span(source FFmpegInputInfo) !(i64, i64) {
 	if source.streams.len != 2
 		|| source.streams[0].codec_type !in ['video', 'audio']
 		|| source.streams[1].codec_type !in ['video', 'audio']
@@ -153,7 +153,8 @@ fn ffmpeg_input_duration(source FFmpegInputInfo, origin i64) !i64 {
 		|| source.packets.len > 1536 {
 		return error('FFmpeg は映像1系統・音声1系統の HLS に対応します。')
 	}
-	mut end := i64(0)
+	mut origin := ffmpeg_max_duration
+	mut end := -ffmpeg_max_duration
 	mut found := map[int]bool{}
 	for packet in source.packets {
 		if packet.stream_index !in [source.streams[0].index, source.streams[1].index] {
@@ -161,15 +162,15 @@ fn ffmpeg_input_duration(source FFmpegInputInfo, origin i64) !i64 {
 		}
 		pts := ffmpeg_source_us(packet.pts_time, true)!
 		duration := ffmpeg_source_us(packet.duration_time, false)!
-		next := pts + duration - origin
-		if next > ffmpeg_max_preroll_us {
+		if pts < origin { origin = pts }
+		if pts + duration > end { end = pts + duration }
+		if end - origin > ffmpeg_max_preroll_us {
 			return error('FFmpeg の試験再生は8秒以内の検証用 VOD に限られます。')
 		}
-		if next > end { end = next }
 		found[packet.stream_index] = true
 	}
-	if end <= 0 || found.len != 2 { return error('FFmpeg 入力が不完全です。') }
-	return end
+	if end <= origin || found.len != 2 { return error('FFmpeg 入力が不完全です。') }
+	return origin, end - origin
 }
 
 fn ffmpeg_scale(stream FFmpegRawStream) !i64 {

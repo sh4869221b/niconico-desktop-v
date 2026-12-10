@@ -166,7 +166,9 @@ def verify_timing(ffmpeg, root, trace, *, separate_offset=False):
     rows = [row.split() for row in trace.splitlines() if row != 'closed']
     linear = [(int(row[2]), row[3]) for row in rows if row[:2] in
               (['initial', 'video'], ['linear', 'video'])]
-    assert linear == refs['low'], (len(linear), len(refs['low']))
+    assert linear == refs['low'], (
+        len(linear), len(refs['low']), [pts for pts, _ in linear[:5]],
+        [pts for pts, _ in refs['low'][:5]])
     audio_linear = [(int(row[2]), int(row[3]), row[5]) for row in rows if row[:2] in
                     (['initial', 'audio'], ['linear', 'audio'])]
     cursor = 0
