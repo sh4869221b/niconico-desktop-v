@@ -88,7 +88,8 @@ fn (mut player WatchPlayback) reset(window &ui.Window) {
 	player.view.clear()
 	player.view.stopped = false
 	player.view.failure = ''
-	player.view.comments.set_comment_timeline(window, danmaku.Timeline{}, true)
+	follow := player.video == '' || player.view.comments.comments.model.following()
+	player.view.comments.set_comment_timeline(window, danmaku.Timeline{}, follow)
 }
 
 fn (mut desktop Desktop) close_service_player(button &ui.Button) {
@@ -101,8 +102,12 @@ fn (mut desktop Desktop) drop_service_player(window &ui.Window) {
 	if player.panel == unsafe { nil } || !player.panel.is_visible() {
 		return
 	}
-	player.reset(window)
+	player.view.comments.comments.blocked = map[string]bool{}
 	player.video = ''
+	player.reset(window)
+	player.view.label = ''
+	mut title := window.get_or_panic[ui.Label]('service-title')
+	title.set_text('')
 	player.panel.set_visible(false)
 }
 
@@ -202,7 +207,8 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 		select {
 			timeline := <-job {
 				player.comments_job = none
-				player.view.comments.set_comment_timeline(window, timeline, true)
+				follow := player.view.comments.comments.model.following()
+				player.view.comments.set_comment_timeline(window, timeline, follow)
 				if player.view.trace != none {
 					player.view.log('service-comments ${timeline.len()}')
 				}
