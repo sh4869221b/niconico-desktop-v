@@ -2,7 +2,7 @@
 
 設定画面でインストール済み ffmpeg.exe を指定します。Media Foundation が既定で、FFmpeg CPU と FFmpeg D3D11VA を個別に選べます。D3D11VA は表示されたアダプターを明示選択してから保存し、次の動画から使用します。アダプターの表記は DXGI 序数と PCI ID です。ソフトウェア・リモート・PCI ID が重複する項目は選択肢から除外します。
 
-再生ごとに同じ序数と PCI ID が一意に対応するかを確認します。復号を開始した後も FFmpeg の診断で選択先を照合し、実際に D3D11 フレームを取得できた場合だけ読み戻します。端点や FFmpeg/ffprobe の不適合、アダプター消失、ハードウェアフレームの失敗はプレイヤーに理由を出します。CPU へのフォールバックはありません。現時点の描画は640×360へ変換して CPU を経由します。
+再生ごとに同じ序数と PCI ID が一意に対応するかを確認します。復号を開始した後も FFmpeg の診断で選択先を照合し、実際に D3D11 フレームを取得できた場合だけ読み戻します。端点や FFmpeg/ffprobe の不適合、アダプター消失、ハードウェアフレームの失敗はプレイヤーに理由を出します。CPU へのフォールバックはありません。現時点の描画は NV12 を CPU に読み戻し、640×360へ変換します。対応するハードウェア面を取得できない形式はエラーになります。
 
 ## 反復 A/B
 
@@ -15,5 +15,5 @@ powershell -NoProfile -File tests/standard_vod/windows_ffmpeg_trial_counters.ps1
   Tee-Object C:\sandbox\trial-01-counters.jsonl
 ```
 
-- 同じ media PTS 区間（例 4〜18秒）で、プロセス別の累積 CPU 秒の差を比較します。終了直前を含む総 CPU 秒とは分けます。Video Decode は FFmpeg の同じ LUID の行を対応付け、平均、p95、観測回数を記録します。カウンター名がローカライズされている場合は `-GpuCounter` で該当パスを渡します。未対応・サンプルなしを0%と見なしません。
+- 同じ media PTS 区間（例 4〜18秒）で、プロセス別の累積 CPU 秒の差を比較します。終了直前を含む総 CPU 秒とは分けます。Video Decode は FFmpeg の同じ LUID・物理ノード・エンジン番号の行を対応付け、平均、p95、観測回数を記録します。カウンター名がローカライズされている場合は `-GpuCounter` で該当パスを渡します。未対応・サンプルなしを0%と見なしません。 [Get-Counter の仕様](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.diagnostics/get-counter)
 - 各再生の `texture_uploads` と入力660枚の差、最終 PTS、初回更新から観測 EOS までの時間、WaveOut 時計、子プロセス回収を比較します。テクスチャ更新数は物理ディスプレイによる表示回数と区別します。別試行の画素オラクルを性能測定に含めません。Windows CI の失敗系は、保存済みアダプターを一意に確認できない場合に CPU へ移行せず終了することを確認します。

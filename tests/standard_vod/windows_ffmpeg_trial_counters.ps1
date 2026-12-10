@@ -21,7 +21,7 @@ while ([DateTime]::UtcNow -lt $deadline -and $playerId -eq 0) {
             if ($player -and $player.CommandLine -match '(?:^|\s)--gui-watch-child(?:\s|$)') {
                 $candidateParent = [int]$player.ParentProcessId
                 $catalog = Get-CimInstance Win32_Process -Filter "ProcessId = $candidateParent"
-                if ($catalog -and $catalog.ExecutablePath -ceq $player.ExecutablePath -and
+                if ($catalog -and $catalog.ExecutablePath -ieq $player.ExecutablePath -and
                     $catalog.CommandLine -match '(?:^|\s)--watch-ui-fixture(?:\s|$)') {
                     $playerId = $candidateId
                     $catalogId = $candidateParent
@@ -48,13 +48,14 @@ while ([DateTime]::UtcNow -lt $deadline) {
     $decoder = @{}
     $gpuAvailable = $true
     try {
-        $samples = (Get-Counter -Counter $GpuCounter -MaxSamples 1 -ErrorAction Stop).CounterSamples
+        $samples = (Get-Counter -Counter $GpuCounter -SampleInterval 1 -MaxSamples 2 -ErrorAction Stop |
+            Select-Object -Last 1).CounterSamples
         foreach ($sample in $samples) {
-            if ($sample.InstanceName -match '^pid_(\d+)_(luid_.+?)_.*_engtype_videodecode$') {
+            if ($sample.InstanceName -match '^pid_(\d+)_(luid_.+?)_phys_(\d+)_eng_(\d+)_engtype_videodecode$') {
                 $processId = [int]$Matches[1]
                 if ($roles.ContainsKey($processId) -and $sample.Status -eq 0) {
-                    $key = "$processId/$($Matches[2])"
-                    $decoder[$key] = [double]$decoder[$key] + [double]$sample.CookedValue
+                    $key = "$processId/$($Matches[2])/$($Matches[3])/$($Matches[4])"
+                    $decoder[$key] = [double]$sample.CookedValue
                 }
             }
         }
@@ -76,7 +77,9 @@ while ([DateTime]::UtcNow -lt $deadline) {
         if (-not $process) { continue }
         $engines = foreach ($key in $decoder.Keys) {
             if ($key.StartsWith("$processId/")) {
-                @{adapter = $key.Split('/')[1]; utilization_pct = $decoder[$key]}
+                $parts = $key.Split('/')
+                @{adapter = $parts[1]; physical_node = $parts[2]; engine = $parts[3];
+                  utilization_pct = $decoder[$key]}
             }
         }
         @{role = $roles[$processId]; pid = $processId; cpu_s = $process.CPU; video_decode = @($engines)}
