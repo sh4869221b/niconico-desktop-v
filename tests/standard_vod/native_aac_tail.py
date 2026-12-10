@@ -81,14 +81,11 @@ def verify(root, report, *, short, pcm_limit=1):
     assert video_hashes(video) == video_hashes(SOURCE.read_bytes())
     expected_video, presented, yuv = oracle(video, 'video', 15360)
     audio = lane_bytes(root, 'Tone')
-    expected_audio, _, pcm = oracle(audio, 'audio', RATE)
+    duration = short_tail_duration(root) if short else None
+    expected_audio, _, pcm = oracle(audio, 'audio', RATE, audio_tail=duration)
     assert len(expected_video) == 32 and len(expected_audio) == 52
     if short:
-        duration = short_tail_duration(root)
-        dts, pts, full = expected_audio[-1]
-        assert full == FRAME_SAMPLES
-        expected_audio[-1] = (dts, pts, duration)
-        pcm = pcm[:(dts + duration) * 4]
+        pcm = pcm[:sum(packet[2] for packet in expected_audio) * 4]
 
     with (report / 'packets.csv').open(newline='') as handle:
         rows = list(csv.reader(handle))
