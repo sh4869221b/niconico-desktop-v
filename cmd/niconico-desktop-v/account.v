@@ -117,6 +117,8 @@ fn (mut desktop Desktop) expire_account(window &ui.Window) {
 	desktop.account.invalidate()
 	desktop.account.status = .signed_out
 	desktop.account_cookie = ''
+	desktop.watch_player.video = ''
+	desktop.watch_player.view.comments.comments.blocked = map[string]bool{}
 	desktop.show_account_state(window, false)
 }
 
