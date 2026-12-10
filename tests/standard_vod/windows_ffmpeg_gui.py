@@ -104,7 +104,7 @@ def launch(desk, hwnd, catalog, child):
 
 def clock(probe, test, engine='ffmpeg'):
     states = probe.rows(engine + '-clock')
-    if states:
+    if states and len(states[-1]) == 7:
         position, duration, ready, paused, seeking, ended, _ = states[-1]
         if test(float(position), int(ready), int(paused), int(seeking), int(ended)):
             return float(position)
@@ -146,11 +146,15 @@ def main():
             paused = player.until(lambda: clock(player, lambda at, ready, pause, seek, end: pause and not seek))
             time.sleep(.25)
             assert abs(clock(player, lambda *_: True) - paused) < .15
+            before_seek = len(player.rows('ffmpeg-frame'))
             desk.click(window, rx + int(.55 * rw), ry)
             target = SECONDS * .55
             seeked = player.until(lambda: clock(player, lambda at, ready, pause, seek, end:
                                                 ready and pause and not seek and abs(at - target) < .65),
                                   limit=22)
+            player.until(lambda: True if len(player.rows('ffmpeg-frame')) > before_seek else None)
+            time.sleep(.25)
+            assert len(player.rows('ffmpeg-frame')) == before_seek + 1
             before_quality = len(player.rows('ffmpeg-frame'))
             desk.click(window, qx, qy)
             player.until(lambda: True if len(player.rows('service-open')) >= 2 else None)

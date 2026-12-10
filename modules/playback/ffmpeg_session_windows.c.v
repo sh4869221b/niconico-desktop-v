@@ -8,7 +8,7 @@ import math
 
 @[typedef]
 struct C.NicoFfmpegAudio {}
-fn C.nico_audio_open() &C.NicoFfmpegAudio
+fn C.nico_audio_open(&int) &C.NicoFfmpegAudio
 fn C.nico_audio_pause(&C.NicoFfmpegAudio, int) int
 fn C.nico_audio_reset(&C.NicoFfmpegAudio) int
 fn C.nico_audio_push(&C.NicoFfmpegAudio, &u8, int, int) int
@@ -35,6 +35,7 @@ mut:
 	duration i64
 	last_video i64
 	ready bool
+	presented bool
 	paused bool
 	seeking bool = true
 	eos bool
@@ -75,6 +76,7 @@ fn (mut session FFmpegSession) start(target i64) {
 	session.audio_floor = 0
 	session.last_video = target
 	session.ready = false
+	session.presented = false
 	session.seeking = true
 	session.eos = false
 	session.ended = false
@@ -164,8 +166,13 @@ fn (mut session FFmpegSession) event(event FFmpegStreamEvent) !bool {
 	if event.duration_ms > 0 {
 		session.duration = event.duration_ms
 		session.audio_floor = (event.sample.ms - session.target) * 48
-		session.device = if session.device == unsafe { nil } { C.nico_audio_open() } else { session.device }
-		if session.device == unsafe { nil } { return error('FFmpeg の実音声デバイスを開けません。') }
+		if session.device == unsafe { nil } {
+			mut reason := 0
+			session.device = C.nico_audio_open(&reason)
+			if session.device == unsafe { nil } {
+				return error('FFmpeg の実音声デバイスを開けません（WaveOut ${reason}）。')
+			}
+		}
 		return true
 	}
 	sample := event.sample
@@ -236,7 +243,7 @@ fn (mut session FFmpegSession) advance(mut rgba []u8) !VideoTick {
 		if picture.ms <= clock { present = i } else { break }
 	}
 	// A paused seek displays its first available picture without starting audio.
-	if present < 0 && session.paused && session.video.len > 0 && played == 0 { present = 0 }
+	if present < 0 && session.paused && !session.presented && session.video.len > 0 && played == 0 { present = 0 }
 	if present < 0 { return VideoTick{} }
 	picture := session.video[present]
 	for i := 0; i < rgba.len; i += 4 {
@@ -246,6 +253,7 @@ fn (mut session FFmpegSession) advance(mut rgba []u8) !VideoTick {
 		rgba[i + 3] = 255
 	}
 	session.video.delete_many(0, present + 1)
+	session.presented = true
 	return VideoTick{available: true, pts: picture.ms * 10000}
 }
 

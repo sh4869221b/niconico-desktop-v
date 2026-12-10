@@ -12,15 +12,22 @@ typedef struct {
     unsigned char pcm[nico_audio_buffers][nico_audio_bytes];
 } NicoFfmpegAudio;
 
-static NicoFfmpegAudio *nico_audio_open(void) {
+static NicoFfmpegAudio *nico_audio_open(int *error) {
     WAVEFORMATEX format = {WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
     NicoFfmpegAudio *out = calloc(1, sizeof(*out));
-    if (!out) return NULL;
-    if (waveOutOpen(&out->device, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+    if (!out) {
+        *error = MMSYSERR_NOMEM;
+        return NULL;
+    }
+    MMRESULT result = waveOutOpen(&out->device, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL);
+    if (result != MMSYSERR_NOERROR) {
+        *error = (int)result;
         free(out);
         return NULL;
     }
-    if (waveOutPause(out->device) != MMSYSERR_NOERROR) {
+    result = waveOutPause(out->device);
+    if (result != MMSYSERR_NOERROR) {
+        *error = 256 + (int)result;
         waveOutClose(out->device);
         free(out);
         return NULL;

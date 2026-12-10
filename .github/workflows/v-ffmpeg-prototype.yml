@@ -102,6 +102,17 @@ jobs:
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Unexpected reference archive hash' }
           7z x $archive "-o$env:RUNNER_TEMP" -y
 
+      - name: Inspect the hosted Windows audio service
+        run: |
+          Get-Service AudioEndpointBuilder, Audiosrv | Format-Table -AutoSize
+          foreach ($name in @('AudioEndpointBuilder', 'Audiosrv')) {
+            if ((Get-Service $name).Status -eq 'Stopped') {
+              Start-Service $name -ErrorAction Continue
+            }
+          }
+          Get-Service AudioEndpointBuilder, Audiosrv | Format-Table -AutoSize
+          Get-CimInstance Win32_SoundDevice | Select-Object Name, Status | Format-Table -AutoSize
+
       - name: Drive FFmpeg software playback and persistent backend selection
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
