@@ -124,8 +124,9 @@ def upstream(files, denied=False, signed=False):
                 changed = requests.count('comments') >= 3
                 return self.api({'threads': [{'comments': [
                     {'vposMs': at,
-                     'body': 'Changed synthetic comment' if changed and i == len(CUE_TIMES) - 1
-                     else f'Synthetic comment {i}', 'userId': 'fixture-user',
+                     'body': ('合成コメント' * 27 + str(i)) if signed
+                     else ('Changed synthetic comment' if changed and i == len(CUE_TIMES) - 1
+                           else f'Synthetic comment {i}'), 'userId': 'fixture-user',
                      'commands': [('ue', 'naka', 'shita')[i // 12 % 3], 'yellow']}
                     for i, at in enumerate(CUE_TIMES)
                 ]}]})

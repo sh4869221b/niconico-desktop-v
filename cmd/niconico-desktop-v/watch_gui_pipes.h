@@ -38,7 +38,7 @@ static void *nico_gui_pipe_from_handle(uint64_t value) {
     return GetFileType(pipe) == FILE_TYPE_PIPE ? pipe : NULL;
 }
 
-static void *nico_gui_start_process(const wchar_t *exe, DWORD *pid, DWORD *error) {
+static void *nico_gui_start_process(const wchar_t *exe, uint32_t *pid, uint32_t *error) {
     NicoGuiProcess *player = calloc(1, sizeof *player);
     HANDLE pipes[2] = {0};
     PROCESS_INFORMATION info = {0};

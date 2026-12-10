@@ -75,9 +75,11 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
         assert 'audio.m3u8' in requests
         if signed:
             assert 'signed-watch' in requests and 'guest' not in requests and len(pairs) == 1
+            # This Japanese batch needs multiple packets in addition to prepare and open.
+            catalog.until(lambda: has_rows(catalog, 'gui-packet-accepted', 4))
             desk.post(hwnd, 0x0010)
             catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
-            print('Synthetic signed-in watch used the authenticated endpoint and displayed HLS', flush=True)
+            print('Synthetic signed-in watch displayed HLS and a multi-packet Japanese comment batch', flush=True)
             return
         desk.click(hwnd, px, py)
         player.until(lambda: player.clock(lambda at, paused, seeking, ended: paused and not ended))
@@ -93,11 +95,14 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
         assert .45 <= volume <= .85, volume
 
         desk.click(hwnd, fx, fy)
-        player.until(lambda: True if (state := list_state(player)) and state[0] == 0 else None)
+        disabled = player.until(lambda: state if (state := list_state(player)) and state[0] == 0 else None)
         wheel_down(desk, hwnd, lx, ly)
+        scrolled = player.until(lambda: state if (state := list_state(player)) and state[0] == 0
+                                and state[2] > disabled[2] + .02 else None)
         desk.click(hwnd, lx, ly)
         manual = player.until(lambda: state if (state := list_state(player)) and state[0] == 0
-                              and state[1] >= 0 and state[2] > 0 else None)
+                              and state[1] >= 0 and state[1] != scrolled[1]
+                              and abs(state[2] - scrolled[2]) < .03 else None)
         desk.click(hwnd, qx, qy)
         player.until(lambda: has_rows(player, 'service-open', 2))
         player.until(lambda: has_rows(player, 'service-comments', 2))
