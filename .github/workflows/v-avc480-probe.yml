@@ -2,13 +2,34 @@ name: V 0.5.3 AVC 480p experiment
 
 on:
   push:
-    branches: [feat/v053-avc480-20261210]
+    branches: [feat/v053-avc480-long-dpb5-20261210]
 
 permissions:
   contents: read
 
 jobs:
+  long-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate stock x264 and independent FFmpeg oracle
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg
+          ffmpeg -version
+          sh tests/standard_vod/avc480/generate_long.sh "$RUNNER_TEMP/avc480-long"
+          (cd "$RUNNER_TEMP/avc480-long" && sha256sum *.mp4 *-oracle.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: synthetic-avc480-long
+          path: ${{ runner.temp }}/avc480-long
+          if-no-files-found: error
+          retention-days: 1
   native:
+    needs: long-fixtures
     name: ${{ matrix.runner }} 480p oracle
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -20,6 +41,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: synthetic-avc480-long
+          path: ${{ runner.temp }}/avc480-long
       - name: Prepare independent FFmpeg oracle on Linux
         if: runner.os == 'Linux'
         run: |
@@ -46,6 +71,14 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $env:NICO_AVC_480P_TESTDATA = Join-Path $PWD 'tests/standard_vod/avc480'
+          $env:NICO_AVC_480P_LONG_TESTDATA = Join-Path $env:RUNNER_TEMP 'avc480-long'
+          $manifest = Get-Content (Join-Path $env:NICO_AVC_480P_LONG_TESTDATA 'SHA256SUMS')
+          if ($manifest.Count -ne 10) { throw 'Unexpected long fixture count' }
+          foreach ($row in $manifest) {
+            $hash, $name = $row -split '  ', 2
+            $inputFile = Join-Path $env:NICO_AVC_480P_LONG_TESTDATA $name
+            if ((Get-FileHash -LiteralPath $inputFile -Algorithm SHA256).Hash -ine $hash) { throw "Unexpected long fixture SHA-256 for $name" }
+          }
           $fixture = Join-Path $env:NICO_AVC_480P_TESTDATA 'native.mp4'
           if ((Get-FileHash -Algorithm SHA256 $fixture).Hash -ne 'd4dbb440cef03c278089eb99832e2500dee0140f3303ff549b14537de12325f5') { throw 'Unexpected fixture SHA-256' }
           $veryfast = Join-Path $env:NICO_AVC_480P_TESTDATA 'veryfast.mp4'
