@@ -30,8 +30,34 @@ def launch(folder, work):
     profile = work / 'isolated-profile'
     profile.mkdir()
     env.update(PATH=str(system), LOCALAPPDATA=str(profile), XDG_CACHE_HOME=str(profile / 'cache'),
-               NICONICO_GUI_PACKAGE_FIXTURE='1', NICONICO_FIXTURE_LIBRARY_DIR=str(profile))
+               NICONICO_GUI_PACKAGE_FIXTURE='1', NICONICO_FIXTURE_LIBRARY_DIR=str(profile),
+               FONTCONFIG_FILE=str(folder / 'fonts.conf'), FONTCONFIG_PATH=str(folder))
     desktop = Desktop()
+    with (work / 'direct.log').open('wb') as log:
+        direct = subprocess.Popen([binary, '--gui-stream', '--fixture'], cwd=folder, env=env,
+                                  stdout=log, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + 20
+        while direct.poll() is None and time.monotonic() < deadline:
+            hwnd = desktop.window(direct)
+            if hwnd and (profile / 'niconico-desktop-v-fixture').is_dir():
+                desktop.post(hwnd, 0x0010)
+                assert direct.wait(timeout=8) == 0
+                print('Direct GUI executable opened from the extracted ZIP')
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError(f'Extracted executable did not present a window. Exit {direct.poll()}')
+    finally:
+        if direct.poll() is None:
+            direct.kill()
+            direct.wait(timeout=8)
+    env.pop('FONTCONFIG_FILE')
+    env.pop('FONTCONFIG_PATH')
+    profile = work / 'isolated-launcher'
+    profile.mkdir()
+    env.update(LOCALAPPDATA=str(profile), NICONICO_FIXTURE_LIBRARY_DIR=str(profile),
+               XDG_CACHE_HOME=str(profile / 'cache'))
     with (work / 'launch.log').open('wb') as log:
         process = subprocess.Popen([system / 'cmd.exe', '/d', '/c', 'Run-GUI.cmd'],
                                    cwd=folder, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -39,7 +65,7 @@ def launch(folder, work):
         ps = system / 'WindowsPowerShell/v1.0/powershell.exe'
         query = (f'Get-CimInstance Win32_Process -Filter "ParentProcessId = {process.pid}" | '
                  'Where-Object {$_.Name -eq "NiconicoDesktopV-GUI.exe" -and '
-                 '$_.CommandLine -like "*--gui-stream --fixture*"} | '
+                 '$_.CommandLine -like "*--gui-stream*" -and $_.CommandLine -like "*--fixture*"} | '
                  'Select-Object -ExpandProperty ProcessId')
         deadline = time.monotonic() + 25
         while process.poll() is None and time.monotonic() < deadline:
@@ -69,7 +95,7 @@ def launch(folder, work):
 def verify(archive, commit):
     with tempfile.TemporaryDirectory(prefix='nico-gui-zip-') as temp:
         work = Path(temp)
-        folder = work / '展開済み GUI'
+        folder = work / 'Extracted GUI'
         with ZipFile(archive) as zipped:
             assert zipped.testzip() is None
             zipped.extractall(folder)
