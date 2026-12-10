@@ -12,10 +12,10 @@ timeline = json.loads(subprocess.check_output([
 ]))['packets_and_frames']
 packets = [entry for entry in timeline if entry['type'] == 'packet']
 frames = [entry for entry in timeline if entry['type'] == 'frame']
-assert len(packets) == len(frames) == 16
+assert len(packets) == len(frames) and len(frames) in (16, 32)
 assert {'I', 'P', 'B'} <= {frame['pict_type'] for frame in frames}
 pts = [frame['pts'] for frame in frames]
-assert pts == list(range(2, 18)) and pts != [packet['pts'] for packet in packets]
+assert pts == list(range(pts[0], pts[0] + len(frames))) and pts != [packet['pts'] for packet in packets]
 pixels = subprocess.check_output([
     'ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-threads', '1', '-i', video,
     '-an', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1',

@@ -6,6 +6,7 @@ const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_heig
 // Four full 4:2:0 references retain at most 1,413,120 samples by default,
 // or 2,488,320 samples in the explicit 480p mode.
 const max_avc_cabac_references = 4
+const max_avc_flat_b_pictures = 3
 
 // AvcDecoder decodes a single AVC track in decode order. Each successful
 // reference picture advances its short-term reference window. Returned frames have independent planes.
@@ -19,6 +20,8 @@ mut:
 	reference            ?AvcReference
 	b_between_references bool
 	earlier_b_used       bool
+	flat_b_count         int
+	flat_b_last_poc      int
 }
 
 pub struct AvcDecoderOptions {
@@ -111,17 +114,31 @@ pub fn (mut decoder AvcDecoder) decode(sample Sample) !VideoFrame {
 			return error('High AVC B picture requires two decoded reference anchors')
 		}
 
+		is_reference := nal[0] & 0x60 != 0
+		flat_b := !is_reference && !reference.latest_b && reference.count in [2, 3]
 		if decoder.b_between_references {
-			return error('High AVC B supports only one picture between the same anchors')
+			if !flat_b {
+				return error('High AVC B supports only one picture between the same anchors')
+			}
+			if decoder.flat_b_count >= max_avc_flat_b_pictures {
+				return error('High AVC supports at most three flat B pictures between the same anchors')
+			}
 		}
 		picture := avc_cabac_b_picture(nal, sample, decoder.sps, decoder.pps, reference,
 			decoder.options, decoder.earlier_b_used)!
-		if nal[0] & 0x60 != 0 {
+		if is_reference {
 			return decoder.store_avc_reference(picture, reference, true)
 		}
 		if picture.earlier_b {
 			decoder.earlier_b_used = true
 		} else {
+			if flat_b {
+				if decoder.flat_b_count > 0 && picture.poc.first_field() <= decoder.flat_b_last_poc {
+					return error('High AVC flat B pictures must increase in picture order')
+				}
+				decoder.flat_b_count++
+				decoder.flat_b_last_poc = picture.poc.last_field()
+			}
 			decoder.b_between_references = true
 		}
 		return if decoder.sps.crop == AvcCrop{} {
@@ -213,6 +230,8 @@ fn (mut decoder AvcDecoder) store_avc_reference(picture AvcDecodedPicture, previ
 	decoder.reference = kept
 	decoder.b_between_references = false
 	decoder.earlier_b_used = false
+	decoder.flat_b_count = 0
+	decoder.flat_b_last_poc = 0
 	return output
 }
 

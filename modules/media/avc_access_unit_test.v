@@ -200,6 +200,8 @@ fn avc_au_test_decode_reject(mut decoder AvcDecoder, sample Sample, message stri
 	before := decoder.reference
 	b_before := decoder.b_between_references
 	earlier_before := decoder.earlier_b_used
+	flat_count := decoder.flat_b_count
+	flat_poc := decoder.flat_b_last_poc
 	if _ := decoder.decode(sample) {
 		assert false, 'accepted invalid access unit or CABAC tail'
 	} else {
@@ -207,6 +209,7 @@ fn avc_au_test_decode_reject(mut decoder AvcDecoder, sample Sample, message stri
 	}
 	assert decoder.reference == before && decoder.b_between_references == b_before
 		&& decoder.earlier_b_used == earlier_before
+	assert decoder.flat_b_count == flat_count && decoder.flat_b_last_poc == flat_poc
 }
 
 fn avc_au_test_three_stored(dir string, picture_count int) ! {
@@ -289,20 +292,23 @@ fn test_avc_au_native_480p_veryfast() ! {
 }
 
 fn avc_au_test_native_480p(dir string, fixture string) ! {
-	track, samples := avc_au_test_load(dir, fixture, 16)!
+	flat := fixture.ends_with('-flat')
+	track, samples := avc_au_test_load(dir, fixture, if flat { 32 } else { 16 })!
 	if _ := new_avc_decoder(track) {
 		assert false, 'the default decoder unexpectedly enabled 480p'
 	} else {
 		assert err.msg() == 'High AVC CABAC picture exceeds the supported macroblock dimensions'
 	}
-	oracle := if fixture == 'native' { 'oracle.txt' } else { 'veryfast-oracle.txt' }
+	oracle := if fixture == 'native' { 'oracle.txt' } else { fixture + '-oracle.txt' }
 	rows := os.read_file(os.join_path(dir, oracle))!.split_into_lines()
 	assert rows.len == samples.len
 	mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
 		allow_avc_480p: true
 	})!
+	mut max_flat := 0
 	for index, sample in samples {
 		prior := decoder.reference
+		prior_flat := decoder.flat_b_count
 		frame := decoder.decode(sample)!
 		assert frame.width == 854 && frame.height == 480 && frame.timescale == 30
 		assert frame.pts == sample.pts
@@ -314,6 +320,21 @@ fn avc_au_test_native_480p(dir string, fixture string) ! {
 		assert '${sample.dts} ${frame.pts} ${digest.sum([]u8{}).hex()}' == rows[index]
 		refs := decoder.reference or { return error('missing AVC reference') }
 		assert refs.count <= 4 && refs.frames[0].width == 864 && refs.frames[0].height == 480
+		if flat {
+			nal := avc_sample_nal(sample, decoder.length_size)!
+			if nal[0] & 0x60 == 0 {
+				assert decoder.reference == prior && decoder.flat_b_count == prior_flat + 1
+				if decoder.flat_b_count > max_flat {
+					max_flat = decoder.flat_b_count
+				}
+				if decoder.flat_b_count == 1 {
+					avc_au_test_decode_reject(mut decoder, sample,
+						'High AVC flat B pictures must increase in picture order')
+				}
+			} else {
+				assert decoder.flat_b_count == 0
+			}
+		}
 		if fixture == 'veryfast' && index in [4, 5] {
 			old := prior or { return error('missing stored AVC pictures before B') }
 			nal := avc_sample_nal(sample, decoder.length_size)!
@@ -337,6 +358,18 @@ fn avc_au_test_native_480p(dir string, fixture string) ! {
 			}
 		}
 	}
+	if flat {
+		assert max_flat == 3
+	}
+}
+
+fn test_avc_au_native_480p_flat_groups() ! {
+	dir := os.getenv('NICO_AVC_480P_TESTDATA')
+	if dir == '' {
+		return
+	}
+	avc_au_test_native_480p(dir, 'veryfast-flat')!
+	avc_au_test_native_480p(dir, 'medium-flat')!
 }
 
 fn test_avc_au_native_p_uses_four_slots_with_three_stored_pictures() ! {
@@ -1612,7 +1645,7 @@ fn test_cabac_b_native_explicit_list0_list1() ! {
 	assert frame.y != before.frames[1].y[..frame.y.len]
 	after := decoder.reference or { return error('missing references after B decode') }
 	assert after == before && decoder.b_between_references
-	avc_au_test_decode_reject(mut decoder, b, 'High AVC B supports only one picture between the same anchors')
+	avc_au_test_decode_reject(mut decoder, b, 'High AVC flat B pictures must increase in picture order')
 	avc_au_test_picture(mut decoder, samples[3], visible[3 * size..], coded[3 * full_size..])!
 	avc_au_test_picture(mut no_b, samples[3], visible[3 * size..], coded[3 * full_size..])!
 	final := decoder.reference or { return error('missing references after follow-on P') }
@@ -2196,7 +2229,7 @@ fn test_avc_b_native_explicit_bi_nonmidpoint_weights() ! {
 		changes := if index == 0 { [181, 38, 34] } else { [171, 39, 41] }
 		assert avc_b_test_plane_changes(want, control) == changes
 		assert weighted.reference == decoder.reference && weighted.b_between_references
-		avc_au_test_decode_reject(mut weighted, samples[3], 'High AVC B supports only one picture between the same anchors')
+		avc_au_test_decode_reject(mut weighted, b, 'High AVC flat B pictures must increase in picture order')
 	}
 }
 
