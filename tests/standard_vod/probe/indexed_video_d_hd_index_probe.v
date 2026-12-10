@@ -49,7 +49,7 @@ fn (s &IndexedStats) report() {
 	}
 }
 
-fn indexed_decode_fragment(root string, name string, current IndexedRequest, track media.Track, profile ProbeVideo, remaining int, bench bool, mut decoder media.AvcDecoder, mut stats IndexedStats, mut packets os.File, mut output os.File) ! {
+fn indexed_decode_fragment(root string, name string, current IndexedRequest, track media.Track, profile ProbeVideo, remaining int, bench bool, mut decoder media.AvcDecoder, mut stats IndexedStats, mut packets os.File, mut output os.File, mut trace os.File) ! {
 	mut sw := time.new_stopwatch()
 	mut fragment := open_indexed_file(indexed_sample_path(root, name)!, current, track)!
 	defer { fragment.close() }
@@ -86,8 +86,10 @@ fn indexed_decode_fragment(root string, name string, current IndexedRequest, tra
 	stats.peak_read = math.max(stats.peak_read, fragment.peak_read)
 	stats.frame_ns << times
 	stats.frames += times.len
-	for elapsed in times {
+	for i, elapsed in times {
 		stats.decode_ns += elapsed
+		sample := fragment.spans[i].sample
+		trace.writeln('${sample.dts},${sample.pts},${elapsed}')!
 	}
 	for sample in matched {
 		record_packet(mut packets, 'video', sample)!
@@ -118,12 +120,15 @@ fn indexed_command(root string, directory string, height int, count_arg string) 
 	defer { packets.close() }
 	mut output := os.create(os.join_path(directory, 'video.sha256'))!
 	defer { output.close() }
+	mut trace := os.create(os.join_path(directory, 'avc-frame-times.csv'))!
+	defer { trace.close() }
+	trace.writeln('dts,pts,avc_ns')!
 	mut stats := IndexedStats{}
 	defer { stats.report() }
 	for index, segment in playlist.segments {
 		request := IndexedRequest{ generation: 1, fragment: index }
 		indexed_decode_fragment(root, segment.uri, request, track, profile, count - stats.frames,
-			bench, mut decoder, mut stats, mut packets, mut output)!
+			bench, mut decoder, mut stats, mut packets, mut output, mut trace)!
 		if stats.frames == count {
 			check(bench || index + 1 == playlist.segments.len, 'indexed picture count exceeded')!
 			break
