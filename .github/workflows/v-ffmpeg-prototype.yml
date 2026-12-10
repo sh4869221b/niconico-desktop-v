@@ -25,6 +25,13 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_PATH -Value 'C:\mingw64\bin'
           python -B tools/toolchain/development.py setup
 
+      - name: Check Windows pipe reads, EOF, cancellation and clean generations
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $test = Join-Path $env:RUNNER_TEMP 'windows-event-pipe.exe'
+          gcc -O2 -Werror=implicit-function-declaration -municode tests/ffmpeg_backend/native/windows_event_pipe.c -lole32 -o $test
+          & $test
+
       - name: Obtain the existing CI FFmpeg reference pair
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

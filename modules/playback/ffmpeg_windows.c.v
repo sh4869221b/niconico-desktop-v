@@ -4,15 +4,18 @@ import os
 import strings
 import time
 
+#flag windows -lole32
 #flag windows -I @VMODROOT/modules/playback/native
 #include "ffmpeg_child.h"
 
 @[typedef]
 struct C.NicoFfmpegChild {}
 
-fn C.nico_ffmpeg_start(&C.NicoFfmpegChild, &u16, &u16, &u16, &u16) int
+fn C.nico_ffmpeg_start(&C.NicoFfmpegChild, &u16, &u16, &u16, &u16, int) int
+fn C.nico_ffmpeg_read_wait(&C.NicoFfmpegChild, u32) int
+fn C.nico_ffmpeg_read_buffer(&C.NicoFfmpegChild) &u8
+fn C.nico_ffmpeg_wait_exit(&C.NicoFfmpegChild, u32) int
 fn C.nico_ffmpeg_read(&C.NicoFfmpegChild, &u8, int) int
-fn C.nico_ffmpeg_pending(&C.NicoFfmpegChild) int
 fn C.nico_ffmpeg_status(&C.NicoFfmpegChild) int
 fn C.nico_ffmpeg_success(&C.NicoFfmpegChild) int
 fn C.nico_ffmpeg_end(&C.NicoFfmpegChild)
@@ -37,7 +40,7 @@ fn ffmpeg_win_arg(value string) string {
 	return out.str()
 }
 
-fn start_ffmpeg_windows(executable string, args []string) !C.NicoFfmpegChild {
+fn start_ffmpeg_windows(executable string, args []string, event_driven bool) !C.NicoFfmpegChild {
 	mut command := ffmpeg_win_arg(executable)
 	for arg in args { command += ' ' + ffmpeg_win_arg(arg) }
 	mut environment := 'SystemRoot=' + os.getenv('SystemRoot')
@@ -50,7 +53,7 @@ fn start_ffmpeg_windows(executable string, args []string) !C.NicoFfmpegChild {
 	block << [u16(0), 0]
 	mut child := C.NicoFfmpegChild{}
 	if C.nico_ffmpeg_start(&child, executable.to_wide(), command.to_wide(),
-		os.dir(executable).to_wide(), block.data) != 1 {
+		os.dir(executable).to_wide(), block.data, int(event_driven)) != 1 {
 		return error('FFmpeg の子プロセスを起動できません。')
 	}
 	return child
@@ -59,7 +62,7 @@ fn start_ffmpeg_windows(executable string, args []string) !C.NicoFfmpegChild {
 fn run_ffmpeg_platform(job &FFmpegJob, executable string, args []string, cap int,
 	timeout time.Duration) !string {
 	job.check()!
-	mut child := start_ffmpeg_windows(executable, args)!
+	mut child := start_ffmpeg_windows(executable, args, false)!
 	defer { C.nico_ffmpeg_end(&child) }
 	start := time.sys_mono_now()
 	mut output := []u8{cap: 4096}
@@ -96,32 +99,35 @@ fn run_ffmpeg_platform(job &FFmpegJob, executable string, args []string, cap int
 	return output.bytestr()
 }
 
+const ffmpeg_pipe_eof = -2
+
 fn ffmpeg_stream_platform(job &FFmpegJob, executable string, args []string, out chan FFmpegStreamEvent) ! {
 	job.check()!
-	mut child := start_ffmpeg_windows(executable, args)!
+	mut child := start_ffmpeg_windows(executable, args, true)!
 	defer { C.nico_ffmpeg_end(&child) }
-	mut chunk := []u8{len: 64 * 1024}
 	mut pipe := FFmpegPipe{}
 	mut last := time.sys_mono_now()
+	mut eof := false
 	for {
 		job.check()!
-		read := C.nico_ffmpeg_read(&child, chunk.data, chunk.len)
-		if read < 0 || read > chunk.len { return error('FFmpeg の出力を取得できません。') }
-		if read == 0 {
-			status := C.nico_ffmpeg_status(&child)
+		read := if eof { ffmpeg_pipe_eof } else { C.nico_ffmpeg_read_wait(&child, 10) }
+		if read == ffmpeg_pipe_eof {
+			eof = true
+			status := C.nico_ffmpeg_wait_exit(&child, 10)
 			if status < 0 { return error('FFmpeg の終了を確認できません。') }
-			if status == 0 {
-				// An exit can race the original pipe poll.
-				if C.nico_ffmpeg_pending(&child) != 0 { continue }
-				break
-			}
+			if status == 0 { break }
+		} else if read < 0 || read > 64 * 1024 {
+			return error('FFmpeg の出力を取得できません。')
+		}
+		if read <= 0 {
 			if time.sys_mono_now() - last > u64(12 * time.second) {
 				return error('FFmpeg のストリームがタイムアウトしました。')
 			}
-			time.sleep(2 * time.millisecond)
 			continue
 		}
-		pipe.append(chunk[..read])!
+		// append copies the bytes before the next read can reuse the native buffer.
+		data := unsafe { C.nico_ffmpeg_read_buffer(&child).vbytes(read) }
+		pipe.append(data)!
 		for {
 			sample := pipe.take()!
 			if sample.lane == 0 { break }
