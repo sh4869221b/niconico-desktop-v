@@ -2,7 +2,7 @@ name: V 0.5.3 AVC 480p experiment
 
 on:
   push:
-    branches: [feat/v053-avc480-long-dpb5-20261210, feat/v053-split-vod-aac-tail-20261210, feat/v053-split-vod-linear-edits-20261210, feat/v053-split-vod-edited-seek-20261210, feat/v053-split-vod-hd-20261210]
+    branches: [feat/v053-avc480-long-dpb5-20261210, feat/v053-split-vod-aac-tail-20261210, feat/v053-split-vod-linear-edits-20261210, feat/v053-split-vod-edited-seek-20261210, feat/v053-split-vod-hd-20261210, feat/v053-split-vod-hd-fragment-512k-20261210]
 
 permissions:
   contents: read
@@ -103,7 +103,7 @@ jobs:
           python -B tools/toolchain/development.py v -- -stats -cc gcc test -run-only '*cabac_x264_final_alignment_bit*' modules/media/avc_cabac_test.v
 
   native-aac-tail:
-    if: github.ref_name == 'feat/v053-split-vod-aac-tail-20261210' || github.ref_name == 'feat/v053-split-vod-linear-edits-20261210' || github.ref_name == 'feat/v053-split-vod-edited-seek-20261210' || github.ref_name == 'feat/v053-split-vod-hd-20261210'
+    if: github.ref_name == 'feat/v053-split-vod-aac-tail-20261210' || github.ref_name == 'feat/v053-split-vod-linear-edits-20261210' || github.ref_name == 'feat/v053-split-vod-edited-seek-20261210' || github.ref_name == 'feat/v053-split-vod-hd-20261210' || github.ref_name == 'feat/v053-split-vod-hd-fragment-512k-20261210'
     runs-on: windows-2022
     timeout-minutes: 15
     env:
@@ -146,4 +146,10 @@ jobs:
           }
           if ($env:GITHUB_REF_NAME -eq 'feat/v053-split-vod-hd-20261210') {
             python -B tests/standard_vod/native_hd_hls.py $probe --use-ffmpeg715-fixture
+          }
+          if ($env:GITHUB_REF_NAME -eq 'feat/v053-split-vod-hd-fragment-512k-20261210') {
+            python -B tests/standard_vod/native_hd_hls.py $probe --use-ffmpeg715-fixture
+            python -B tests/standard_vod/native_hd_fragment_budget.py $probe --use-ffmpeg715-fixture
+            python -B tests/standard_vod/native_edited_seek.py $probe --use-ffmpeg715-fixture
+            python -B tools/toolchain/development.py v -- -stats -arch amd64 -cc gcc test modules/media/vod_stream_test.v modules/media/vod_seek_test.v
           }

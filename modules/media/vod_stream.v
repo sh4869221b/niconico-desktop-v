@@ -2,6 +2,7 @@ module media
 
 pub const split_vod_video_budget = 12
 const split_vod_stream_fragment_cap = 256 * 1024
+const split_vod_hd_video_fragment_cap = 512 * 1024
 
 pub struct VodStreamNeed {
 pub:
@@ -106,10 +107,13 @@ pub:
 	avc AvcDecoderOptions
 	// Present only the declared PCM prefix of a short final AAC unit.
 	allow_short_final_aac bool
+	// Increase only the fragment capacity of an admitted diagnostic HD video track.
+	allow_hd_video_fragment_512k bool
 }
 
 pub struct SplitVodStream {
-	allow_short_final_aac bool
+	allow_short_final_aac        bool
+	allow_hd_video_fragment_512k bool
 mut:
 	video         SplitVodRendition
 	audio         SplitVodRendition
@@ -148,12 +152,18 @@ pub fn new_split_vod_stream_with_options(video SplitVodRendition, audio SplitVod
 		return error('split VOD streaming needs two fresh renditions')
 	}
 	avc := new_avc_decoder_with_options(video.track()!, options.avc)!
+	// Decoder construction already checked the exact size, crop and level.
+	if options.allow_hd_video_fragment_512k
+		&& (!avc.pps.cabac || avc.sps.mb_width !in [avc_720p_mb_width, avc_1080p_mb_width]) {
+		return error('split VOD 512 KiB fragments require an admitted HD AVC video track')
+	}
 	aac := new_aac_decoder(audio.track()!)!
 	if video.playlist.segments[0].discontinuity_sequence != audio.playlist.segments[0].discontinuity_sequence {
 		return error('split VOD renditions have different discontinuity sequences')
 	}
 	return SplitVodStream{
 		allow_short_final_aac: options.allow_short_final_aac
+		allow_hd_video_fragment_512k: options.allow_hd_video_fragment_512k
 		video: video
 		audio: audio
 		avc:   avc
@@ -302,10 +312,7 @@ fn (mut s SplitVodStream) require_fragment(codec Codec, segment Segment, request
 	return need
 }
 
-// supply accepts only the current request. Demux and budget failures consume
-// no decoder state. A failed boundary bootstrap clears any saved preroll.
-// Pull again to obtain its new predecessor request before retrying.
-pub fn (mut s SplitVodStream) supply(need VodStreamNeed, data []u8) ! {
+fn (s &SplitVodStream) checked_fragment_request(need VodStreamNeed) !VodStreamNeed {
 	request := s.request or { return error('split VOD stream has no pending fragment request') }
 	if need.generation != request.generation || need.request_id != request.request_id
 		|| need.codec != request.codec
@@ -314,9 +321,31 @@ pub fn (mut s SplitVodStream) supply(need VodStreamNeed, data []u8) ! {
 		|| (request.request_id != 0 && need.segment.init_uri != request.segment.init_uri) {
 		return error('split VOD fragment does not match the pending request')
 	}
-	if data.len > split_vod_stream_fragment_cap {
+	return request
+}
+
+fn (s &SplitVodStream) lane_fragment_cap(codec Codec) int {
+	if codec == .avc && s.allow_hd_video_fragment_512k {
+		return split_vod_hd_video_fragment_cap
+	}
+	return split_vod_stream_fragment_cap
+}
+
+// fragment_byte_limit lets the provider bound the response before reading it.
+pub fn (s &SplitVodStream) fragment_byte_limit(need VodStreamNeed) !int {
+	request := s.checked_fragment_request(need)!
+	return s.lane_fragment_cap(request.codec)
+}
+
+// supply accepts only the current request. Demux and budget failures consume
+// no decoder state. A failed boundary bootstrap clears any saved preroll.
+// Pull again to obtain its new predecessor request before retrying.
+pub fn (mut s SplitVodStream) supply(need VodStreamNeed, data []u8) ! {
+	request := s.checked_fragment_request(need)!
+	limit := s.lane_fragment_cap(request.codec)
+	if data.len > limit {
 		s.discard_boundary_preroll(request)
-		return error('split VOD stream fragment exceeds 256 KiB')
+		return error('split VOD stream fragment exceeds ${limit / 1024} KiB')
 	}
 	if request.codec == .avc {
 		mut cursor := s.video
@@ -324,6 +353,10 @@ pub fn (mut s SplitVodStream) supply(need VodStreamNeed, data []u8) ! {
 			cursor.index = s.seek.video_index
 		}
 		samples := cursor.demux_from(data, s.seek.video_pending || cursor.index == 0)!
+		// A larger HD fragment must not enlarge the effective per-AU limit.
+		if samples.any(it.data.len > split_vod_stream_fragment_cap) {
+			return error('split VOD AVC access unit exceeds 256 KiB')
+		}
 		order := vod_sample_order(samples, .avc, 0, false)!
 		if s.seek.video_pending {
 			s.seek.video_start = vod_seek_verify_video(samples, order, s.avc.length_size,

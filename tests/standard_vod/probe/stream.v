@@ -12,6 +12,7 @@ fn run_stream(root string, output_dir string, profile ProbeVideo, allow_tail boo
 	mut stream := media.new_split_vod_stream_with_options(video, audio, media.SplitVodStreamOptions{
 		avc: profile.avc
 		allow_short_final_aac: allow_tail
+		allow_hd_video_fragment_512k: profile.large_hd_fragments
 	})!
 	check(!os.exists(output_dir) && !os.is_link(output_dir), 'output directory must be new')!
 	os.mkdir(output_dir, mode: 0o700)!
@@ -56,7 +57,7 @@ fn run_stream(root string, output_dir string, profile ProbeVideo, allow_tail boo
 						audio_stalls++
 					}
 				}
-				data := read_resource(root, event.segment.uri, '.m4s', max_segment_bytes)!
+				data := read_pending_fragment(root, &stream, event)!
 				if later {
 					mut rejected := false
 					stream.supply(event, data[..data.len - 1]) or { rejected = true }

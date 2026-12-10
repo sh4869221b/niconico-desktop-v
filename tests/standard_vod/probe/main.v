@@ -24,13 +24,19 @@ fn read_resource(root string, name string, suffix string, limit int) ![]u8 {
 		check(ch.is_alnum() || ch == `-` || ch == `_`, 'unsupported local fixture resource name')!
 	}
 	path := os.join_path(root, name)
-	check(os.lstat(path)!.get_filetype() == .regular && os.dir(os.real_path(path)) == root,
+	stat := os.lstat(path)!
+	check(stat.get_filetype() == .regular && os.dir(os.real_path(path)) == root,
 		'expected a regular local fixture resource')!
+	check(stat.size > 0 && stat.size <= u64(limit), 'invalid local fixture resource size')!
 	mut file := os.open(path)!
 	defer { file.close() }
-	data := file.read_bytes(limit + 1)
-	check(data.len > 0 && data.len <= limit, 'invalid local fixture resource size')!
+	data := file.read_bytes(int(stat.size) + 1)
+	check(u64(data.len) == stat.size, 'local fixture resource size does not match declaration')!
 	return data
+}
+
+fn read_pending_fragment(root string, stream &media.SplitVodStream, need media.VodStreamNeed) ![]u8 {
+	return read_resource(root, need.segment.uri, '.m4s', stream.fragment_byte_limit(need)!)
 }
 
 fn read_playlist(root string, name string) !media.Playlist {
@@ -163,9 +169,10 @@ struct ProbeVideo {
 	width int = 640
 	height int = 360
 	avc media.AvcDecoderOptions
+	large_hd_fragments bool
 }
 
-fn native_probe_video(height int, compat bool) ProbeVideo {
+fn native_probe_video(height int, compat bool, large_hd_fragments bool) ProbeVideo {
 	width := match height {
 		480 { 854 }
 		720 { 1280 }
@@ -174,6 +181,7 @@ fn native_probe_video(height int, compat bool) ProbeVideo {
 	return ProbeVideo{
 		width: width
 		height: height
+		large_hd_fragments: large_hd_fragments
 		avc: media.AvcDecoderOptions{
 			allow_avc_480p: height == 480
 			allow_cabac_720p: height == 720
@@ -185,11 +193,16 @@ fn native_probe_video(height int, compat bool) ProbeVideo {
 
 fn main() {
 	if os.args.len > 1 && os.args[1] in ['--seek', '--seek-linear-edits',
-		'--seek-linear-edits-720p', '--seek-linear-edits-1080p'] {
+		'--seek-linear-edits-720p', '--seek-linear-edits-1080p',
+		'--seek-linear-edits-720p-512', '--seek-linear-edits-1080p-512'] {
 		profile := match os.args[1] {
-			'--seek-linear-edits' { native_probe_video(480, true) }
-			'--seek-linear-edits-720p' { native_probe_video(720, true) }
-			'--seek-linear-edits-1080p' { native_probe_video(1080, true) }
+			'--seek-linear-edits' { native_probe_video(480, true, false) }
+			'--seek-linear-edits-720p', '--seek-linear-edits-720p-512' {
+				native_probe_video(720, true, os.args[1].ends_with('-512'))
+			}
+			'--seek-linear-edits-1080p', '--seek-linear-edits-1080p-512' {
+				native_probe_video(1080, true, os.args[1].ends_with('-512'))
+			}
 			else { ProbeVideo{} }
 		}
 		seek_command(os.args[2..], profile) or {
@@ -200,16 +213,16 @@ fn main() {
 	}
 	mode := if os.args.len == 4 { os.args[1] } else { '' }
 	hd_height := match mode {
-		'--stream-native-720p', '--stream-native-720p-strict' { 720 }
-		'--stream-native-1080p', '--stream-native-1080p-strict' { 1080 }
+		'--stream-native-720p', '--stream-native-720p-strict', '--stream-native-720p-512' { 720 }
+		'--stream-native-1080p', '--stream-native-1080p-strict', '--stream-native-1080p-512' { 1080 }
 		else { 0 }
 	}
 	linear_edit := mode == '--stream-native-480p-linear-edit' || hd_height != 0
 	allow_tail := mode == '--stream-native-480p-tail' || mode == '--stream-native-480p-linear-edit'
 	profile := if hd_height != 0 {
-		native_probe_video(hd_height, !mode.ends_with('-strict'))
+		native_probe_video(hd_height, !mode.ends_with('-strict'), mode.ends_with('-512'))
 	} else if allow_tail || mode == '--stream-native-480p' {
-		native_probe_video(480, true)
+		native_probe_video(480, true, false)
 	} else {
 		ProbeVideo{}
 	}

@@ -38,8 +38,10 @@ def segment_at(ranges, tick):
     return index
 
 
-def seek(probe, root, report, ticks, timescale, video, audio, *, error=None, height=480):
+def seek(probe, root, report, ticks, timescale, video, audio, *, error=None, height=480, large_hd_fragments=False):
     mode = '--seek-linear-edits' if height == 480 else f'--seek-linear-edits-{height}p'
+    if large_hd_fragments:
+        mode += '-512'
     result = subprocess.run([
         probe, mode, root, report,
         *map(str, (ticks, timescale, video, audio)),
@@ -54,14 +56,15 @@ def seek(probe, root, report, ticks, timescale, video, audio, *, error=None, hei
 
 
 def verify_target(probe, root, output, tick, scale, video_ranges, audio_ranges,
-                  baseline, reference, *, height=480):
+                  baseline, reference, *, height=480, large_hd_fragments=False):
     target = Fraction(tick, scale)
     video_index = segment_at(video_ranges, target * VIDEO_RATE)
     audio_from = math.ceil(target * AUDIO_RATE)
     audio_index = segment_at(audio_ranges, audio_from)
     output.mkdir()
     path = output / 'report'
-    report, span = seek(probe, root, path, tick, scale, video_index, audio_index, height=height)
+    report, span = seek(probe, root, path, tick, scale, video_index, audio_index, height=height,
+                        large_hd_fragments=large_hd_fragments)
     stats = dict((name, int(value)) for name, value in
                  (pair.split('=') for pair in report.split()))
     assert stats['stale'] == 2 and stats['combined_peak'] <= 12

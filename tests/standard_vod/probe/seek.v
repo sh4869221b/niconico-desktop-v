@@ -35,6 +35,7 @@ fn probe_seek(video media.SplitVodRendition, audio media.SplitVodRendition, poin
 		return media.new_split_vod_seek_with_linear_edits(video, audio, point, media.SplitVodStreamOptions{
 			avc: profile.avc
 			allow_short_final_aac: profile.height == 480
+			allow_hd_video_fragment_512k: profile.large_hd_fragments
 		})
 	}
 	return media.new_split_vod_seek(video, audio, point)
@@ -52,7 +53,7 @@ fn previous_seek_requests(root string, video media.SplitVodRendition, audio medi
 	}
 	mut requests := [event as media.VodStreamNeed]
 	if profile.height != 360 {
-		data := read_resource(root, event.segment.uri, '.m4s', max_segment_bytes)!
+		data := read_pending_fragment(root, &previous, event)!
 		// For a rejected target, let the actual experiment report its own
 		// validation error after exercising stale video delivery.
 		previous.supply(event, data) or { return requests }
@@ -116,7 +117,7 @@ fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
 				check(event.generation == generation, 'seek request lost its generation')!
 				check(os.is_file(os.join_path(root, event.segment.uri)),
 					'missing seek probe fragment ${event.segment.uri}')!
-				mut data := read_resource(root, event.segment.uri, '.m4s', max_segment_bytes)!
+				mut data := read_pending_fragment(root, &stream, event)!
 				for stale in old_requests {
 					if stale.codec == event.codec && stale.segment == event.segment
 						&& stale.request_id == event.request_id {

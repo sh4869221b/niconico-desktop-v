@@ -78,3 +78,47 @@ fn test_vod_stream_compares_ready_and_missing_heads_in_native_scales() {
 	}
 	assert earlier_vod_head(missing_video, ready_audio).codec == .avc
 }
+
+fn test_vod_stream_hd_fragment_limit_is_tied_to_the_current_video_request() ! {
+	video := VodStreamNeed{
+		codec: .avc
+		generation: 2
+	}
+	audio := VodStreamNeed{
+		...video
+		codec: .aac
+	}
+	mut stream := SplitVodStream{
+		allow_hd_video_fragment_512k: true
+		request: video
+	}
+	assert stream.fragment_byte_limit(video)! == 512 * 1024
+	for wrong in [audio, VodStreamNeed{ ...video, generation: 1 }] {
+		if _ := stream.fragment_byte_limit(wrong) {
+			assert false, 'a mismatched request received a size allowance'
+		} else {
+			assert err.msg() == 'split VOD fragment does not match the pending request'
+		}
+	}
+	before := stream.stats()
+	if _ := stream.supply(video, []u8{len: 512 * 1024 + 1}) {
+		assert false, 'accepted a video fragment over the opt-in budget'
+	} else {
+		assert err.msg() == 'split VOD stream fragment exceeds 512 KiB'
+	}
+	assert stream.stats() == before && stream.fragment_byte_limit(video)! == 512 * 1024
+
+	stream.request = audio
+	assert stream.fragment_byte_limit(audio)! == 256 * 1024
+	if _ := stream.supply(audio, []u8{len: 256 * 1024 + 1}) {
+		assert false, 'accepted an audio fragment over the default budget'
+	} else {
+		assert err.msg() == 'split VOD stream fragment exceeds 256 KiB'
+	}
+	assert stream.stats() == before && stream.fragment_byte_limit(audio)! == 256 * 1024
+
+	ordinary := SplitVodStream{
+		request: video
+	}
+	assert ordinary.fragment_byte_limit(video)! == 256 * 1024
+}

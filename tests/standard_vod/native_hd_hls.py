@@ -56,7 +56,7 @@ def prepare_resolution(inputs, root, height):
 
 
 def test_resolution(probe, root, height):
-    width, gop, low_hash, _ = FIXTURES[height]
+    _, gop, low_hash, _ = FIXTURES[height]
     source = (root / 'source-low.mp4').read_bytes()
     assert hashlib.sha256(source).hexdigest() == low_hash
     mode = f'--stream-native-{height}p'
@@ -70,14 +70,25 @@ def test_resolution(probe, root, height):
     rejected(probe, f'{mode}-strict', low, root / 'strict-avc',
              'AVC decoding with strict CABAC alignment', 'nonzero codec alignment padding')
 
-    report = root / 'continuous'
-    subprocess.run([probe, mode, low, report], check=True)
-    video = lane_bytes(low, '0')
     expected_hashes = video_hashes(source)
-    assert len(expected_hashes) == gop and video_hashes(video) == expected_hashes * 2
+    assert len(expected_hashes) == gop
+    compare_hd_output(probe, mode, low, root, height, expected_hashes * 2)
+    size = (root / 'medium' / 'lane-0-00.m4s').stat().st_size
+    assert size > 256 * 1024
+    rejected(probe, mode, root / 'medium', root / 'medium-rejected',
+             f'video fragment admission ({size} bytes)', 'invalid local fixture resource size')
+
+
+def compare_hd_output(probe, mode, media, root, height, expected_hashes,
+                      *, large_hd_fragments=False):
+    width = FIXTURES[height][0]
+    report = root / 'continuous'
+    subprocess.run([probe, mode, media, report], check=True)
+    video = lane_bytes(media, '0')
+    assert video_hashes(video) == expected_hashes
     video_timing, display, yuv = oracle(video, 'video', VIDEO_RATE)
-    audio_timing, _, pcm = oracle(lane_bytes(low, 'Tone'), 'audio', AUDIO_RATE)
-    assert len(video_timing) == len(display) == gop * 2 and len(audio_timing) == 95
+    audio_timing, _, pcm = oracle(lane_bytes(media, 'Tone'), 'audio', AUDIO_RATE)
+    assert len(video_timing) == len(display) == len(expected_hashes) and len(audio_timing) == 95
     rows = packets(report / 'packets.csv')
     for lane, reference in [('video', video_timing), ('audio', audio_timing)]:
         assert sorted(row[1:] for row in rows if row[0] == lane) == reference
@@ -93,18 +104,14 @@ def test_resolution(probe, root, height):
     print(f'linear {height}p: {len(pictures)} exact pictures, {len(pcm_v) // 4} '
           f'stereo PCM frames, max {peak} LSB, matching DTS/PTS on both tracks')
 
-    vr = bounds(low, '0', video_timing)
-    ar = bounds(low, 'Tone', audio_timing)
+    vr = bounds(media, '0', video_timing)
+    ar = bounds(media, 'Tone', audio_timing)
     assert len(vr) == 2 and len(ar) == 4
     for name, tick, scale in [('video-idr', vr[1][0], VIDEO_RATE),
                               ('audio-boundary', ar[1][0], AUDIO_RATE)]:
-        verify_target(probe, low, root / name, tick, scale, vr, ar,
-                      (pictures, rows, pcm_v), (reference_video, pcm), height=height)
-
-    size = (root / 'medium' / 'lane-0-00.m4s').stat().st_size
-    assert size > 256 * 1024
-    rejected(probe, mode, root / 'medium', root / 'medium-rejected',
-             f'video fragment admission ({size} bytes)', 'invalid local fixture resource size')
+        verify_target(probe, media, root / name, tick, scale, vr, ar,
+                      (pictures, rows, pcm_v), (reference_video, pcm), height=height,
+                      large_hd_fragments=large_hd_fragments)
 
 
 def main():
