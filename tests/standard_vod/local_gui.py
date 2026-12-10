@@ -4,17 +4,20 @@ from argparse import ArgumentParser
 from array import array
 from contextlib import contextmanager
 from hashlib import sha256
+from itertools import groupby
 import json
 import os
 from pathlib import Path
 import shutil
+import statistics
 import struct
 import subprocess
 import time
 
 import numpy as np
 
-from gui_smoke import BYTES, RATE, TESTS, capture, close_window, display, measure_audio, rgba_reference
+from gui_smoke import (BYTES, PERIOD, RATE, TESTS, capture, close_window, display, measure_audio,
+                       process_sample, rgba_reference, rows)
 from endurance_fixture import get_video
 from fixture import retime_init
 from verify import SOURCES, fragment, oracle, single_track_init, source_samples
@@ -135,6 +138,9 @@ def player(args, root, screen):
                    NICO_PACED_RATE=str(RATE), NICO_BACKEND_PCM=str(root / 'backend.pcm'),
                    NICO_BACKEND_TIMES=str(root / 'backend.tsv'), XDG_DATA_HOME=str(root / 'data'), XDG_CONFIG_HOME=str(root / 'config'),
                    XDG_CACHE_HOME=str(root / 'cache'))
+        if getattr(args, 'ui_trace', False):
+            env['NICO_LOCAL_VOD_UI_TRACE'] = str(root / 'ui.log')
+            env.pop('NICO_LOCAL_VOD_UI_SOFTWARE_CLOCK', None)
         proc = subprocess.Popen(['stdbuf', '-oL', args.player, '--local-split-vod'], env=env,
                                 stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         try:
@@ -163,6 +169,7 @@ def positive(args, root, screen, master, ref, pcm, click):
         enter(env, window, master, click)
         wait_for(proc, root, '再生完了')
         time.sleep(.12)
+        resources = process_sample(proc.pid) if getattr(args, 'ui_trace', False) else None
     trace = [line.split() for line in (root / 'player.log').read_text().splitlines() if line.startswith('split ')]
     pictures = [(int(e[2]), e[6]) for e in trace if e[1] == 'picture']
     skipped = [int(e[2]) for e in trace if e[1] == 'skip']
@@ -173,16 +180,40 @@ def positive(args, root, screen, master, ref, pcm, click):
     played, = [int(e[2]) for e in trace if e[1] == 'closed']
     assert played == len(pcm) // BYTES
     measured = measure_audio(root, pcm, 0, played, independent=True)
-    assert measured['interior_zero_periods'] == 0
+    if resources is None:
+        assert measured['interior_zero_periods'] == 0
     assert int(next(e[5] for e in trace if e[1] == 'picture')) < int(next(e[2] for e in trace if e[1] == 'eof'))
     assert measured['virtual_clock'][0][0] < int(next(e[2] for e in trace if e[1] == 'eof'))
     max_pictures, max_pcm = map(int, next(e[2:] for e in trace if e[1] == 'budget'))
     assert 0 < max_pictures <= 12 and 0 < max_pcm <= 230400
-    print(json.dumps(dict(case=root.name, pictures=len(pictures), expected_pictures=len(ref),
-                          skipped_pts=skipped, pcm_frames=played,
-                          pcm_max_lsb=measured['pcm_max_lsb'], max_pictures=max_pictures,
-                          max_pcm_frames=max_pcm, interior_silence_periods=0, source_sha256=sha256(
-                              master.read_bytes()).hexdigest())), flush=True)
+    report = dict(case=root.name, pictures=len(pictures), expected_pictures=len(ref),
+                  skipped_pts=skipped, pcm_frames=played, pcm_max_lsb=measured['pcm_max_lsb'],
+                  max_pictures=max_pictures, max_pcm_frames=max_pcm,
+                  interior_silence_periods=measured['interior_zero_periods'],
+                  source_sha256=sha256(master.read_bytes()).hexdigest())
+    if resources is not None:
+        ui = [line.split() for line in (root / 'ui.log').read_text().splitlines()]
+        commits = [list(map(int, row[1:])) for row in ui if row[0] == 'commit']
+        assert any(row[:2] == ['audio_api', '1'] for row in ui)
+        assert [pts for _, pts, _, _, _ in commits] == [pts for pts, _ in pictures]
+        # Positive values measure the media clock's progress past the picture's
+        # PTS at the canvas draw, corroborated by the next UI draw callback.
+        lateness = sorted((cursor - pts) * 1000 / RATE for _, pts, _, cursor, _ in commits)
+        pcm_bytes = (root / 'backend.pcm').read_bytes()
+        size = PERIOD * BYTES
+        first = measured['leading_zero_periods'] * size
+        last = len(pcm_bytes) - measured['trailing_zero_periods'] * size
+        interior = (pcm_bytes[at:at + size] == bytes(size) for at in range(first, last, size))
+        longest_gap = max((sum(1 for _ in run) for silent, run in groupby(interior) if silent), default=0)
+        callbacks = rows(root / 'backend.tsv')
+        gaps = [(b[0] - a[0]) / 1e6 for a, b in zip(callbacks, callbacks[1:])]
+        report.update(committed=len(commits),
+                      canvas_pts_late_p95_ms=statistics.quantiles(lateness, n=100, method='inclusive')[94],
+                      canvas_pts_late_max_ms=max(lateness),
+                      longest_interior_silence_ms=longest_gap * PERIOD * 1000 / RATE,
+                      longest_pcm_write_gap_ms=max(gaps),
+                      process_cpu_s=resources[1], peak_rss_kib=resources[3])
+    print(json.dumps(report), flush=True)
 
 
 def negatives(args, screen, master):

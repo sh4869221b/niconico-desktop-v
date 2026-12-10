@@ -217,7 +217,7 @@ fn main() {
 			}
 		}
 		if os.args.len in [5, 7] && os.args[1] in ['--paced-720p', '--paced-720p-audit',
-			'--profile-720p-avc', '--profile-720p-aac'] {
+			'--paced-1080p', '--paced-1080p-audit', '--profile-720p-avc', '--profile-720p-aac'] {
 			paced_args(os.args) or { pace_fail(err) }
 			return
 		}

@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from native_aac_tail import lane_bytes
-from native_hd_soak import describe_input, frame_hashes
+from native_hd_soak import describe_input, ffprobe, frame_hashes
 from verify import oracle
 from verify_seek import assert_pcm_reference, video_rows
 
@@ -149,7 +149,7 @@ def compare_isolated(run, lane, expected):
     return summary
 
 
-def compare_run(run, video_ref, audio_ref, video_hashes, audio_pcm):
+def compare_run(run, video_ref, audio_ref, video_hashes, audio_pcm, dimensions=(1280, 720)):
     log = run.with_suffix('.log').read_text()
     startup, capacity, audio_cap = map(
         int, re.search(r'startup_ns=(\d+) capacity=(\d+) audio_capacity=(\d+)', log).groups())
@@ -161,7 +161,7 @@ def compare_run(run, video_ref, audio_ref, video_hashes, audio_pcm):
     summary = {
         'run': run.name, 'capacity': capacity, 'audio_capacity': audio_cap,
         'startup_ms': startup / 1e6, 'peak_rss_kib': peak_rss,
-        'video_and_audio_payload_cap_bytes': capacity * 1280 * 720 * 3 // 2 + audio_cap * 4096,
+        'video_and_audio_payload_cap_bytes': capacity * dimensions[0] * dimensions[1] * 3 // 2 + audio_cap * 4096,
         'video': timing_summary(video, expected_video, VIDEO_SCALE, origin, startup),
         'audio': timing_summary(audio, audio_ref, AUDIO_SCALE, origin, startup),
     }
@@ -201,6 +201,8 @@ def main():
     args = parser.parse_args()
     gop = int(args.fixture.name.split('-')[1].removesuffix('s'))
     video, packets = describe_input(args.fixture, gop)
+    info, = ffprobe(video, '-show_entries', 'stream=width,height')['streams']
+    dimensions = (info['width'], info['height'])
     dts_order = [(p['dts'], p['pts'], p['duration']) for p in packets]
     video_ref = sorted(dts_order, key=lambda row: row[1])
     audio_ref, _, audio_pcm = oracle(lane_bytes(args.fixture / 'hls', 'Tone'), 'audio', AUDIO_SCALE)
@@ -231,7 +233,7 @@ def main():
         'ideal_video_only': models,
         'avc_only': [compare_isolated(run, 'video', video_ref) for run in args.avc_only],
         'aac_only': [compare_isolated(run, 'audio', audio_ref) for run in args.aac_only],
-        'wall_clock_av': [compare_run(run, video_ref, audio_ref, hashes, audio_pcm) for run in args.run],
+        'wall_clock_av': [compare_run(run, video_ref, audio_ref, hashes, audio_pcm, dimensions) for run in args.run],
     }, indent=2))
 
 
