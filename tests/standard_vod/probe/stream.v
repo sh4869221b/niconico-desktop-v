@@ -3,12 +3,12 @@ module main
 import media
 import os
 
-fn run_stream(root string, output_dir string, native_480p bool, allow_tail bool) ! {
+fn run_stream(root string, output_dir string, native_480p bool, allow_tail bool, linear_edit bool) ! {
 	master := read_playlist(root, 'master.m3u8')!
 	name := if native_480p { 'audio_1' } else { 'Tone' }
 	selection := media.select_split_vod(master, 0, name)!
-	video := open_lane(root, selection.video_uri, .avc)!
-	audio := open_lane(root, selection.audio_uri, .aac)!
+	video := open_lane_for_mode(root, selection.video_uri, .avc, linear_edit)!
+	audio := open_lane_for_mode(root, selection.audio_uri, .aac, linear_edit)!
 	mut stream := media.new_split_vod_stream_with_options(video, audio, media.SplitVodStreamOptions{
 		avc: media.AvcDecoderOptions{
 			allow_avc_480p: native_480p

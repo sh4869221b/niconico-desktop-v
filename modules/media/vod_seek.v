@@ -52,6 +52,9 @@ pub fn new_split_vod_seek(video SplitVodRendition, audio SplitVodRendition, poin
 		|| point.audio_segment < 0 || point.audio_segment >= audio.playlist.segments.len {
 		return error('invalid split VOD seek point')
 	}
+	if video.track()!.linear_edit != none || audio.track()!.linear_edit != none {
+		return error('split VOD seek does not support linear edits')
+	}
 	mut stream := new_split_vod_stream(video, audio)!
 	rate := stream.aac.config.rate
 	if stream.aac.track.timescale != u32(rate) {

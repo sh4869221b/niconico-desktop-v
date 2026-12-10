@@ -24,6 +24,7 @@ mut:
 	duration u32
 	size     u32
 	flags    u32
+	linear_edit ?Mp4LinearEdit
 }
 
 pub struct InitSegment {
@@ -175,13 +176,22 @@ fn time_field(data []u8, item Box) !u32 {
 	return value
 }
 
-fn read_track(data []u8, trak Box) !Track {
+fn read_track(data []u8, trak Box, movie_scale u32, allow_linear_edit bool) !Track {
 	track_boxes := boxes(data, trak.body, trak.end)!
-	reject_boxes(track_boxes, ['edts'])!
+	if !allow_linear_edit {
+		reject_boxes(track_boxes, ['edts'])!
+	}
 	id := time_field(data, child(track_boxes, 'tkhd')!)!
 	mdia := child(track_boxes, 'mdia')!
 	media_boxes := boxes(data, mdia.body, mdia.end)!
 	timescale := time_field(data, child(media_boxes, 'mdhd')!)!
+	edits := track_boxes.filter(it.kind == 'edts')
+	linear_edit := if edits.len > 0 {
+		edit_box := child(edits, 'edts')!
+		?Mp4LinearEdit(mp4_linear_edit(data, edit_box, movie_scale, timescale)!)
+	} else {
+		none
+	}
 	mut handler := box_bytes(data, child(media_boxes, 'hdlr')!)
 	if handler.read_u32()! != 0 || handler.read_u32()! != 0 {
 		return error('invalid MP4 handler header')
@@ -229,6 +239,13 @@ fn read_track(data []u8, trak Box) !Track {
 		'mp4a' { Codec.aac, 28, 'esds' }
 		else { return error('unsupported MP4 sample entry') }
 	}
+	if codec == .aac {
+		if edit := linear_edit {
+			if edit.media_start != 0 {
+				return error('MP4 linear edit does not support AAC priming removal')
+			}
+		}
+	}
 	if entry.end - entry.body < header {
 		return error('truncated MP4 sample entry')
 	}
@@ -250,6 +267,7 @@ fn read_track(data []u8, trak Box) !Track {
 		return error('invalid MP4 codec configuration size')
 	}
 	return Track{
+		linear_edit: linear_edit
 		id:        id
 		timescale: timescale
 		codec:     codec
@@ -259,6 +277,10 @@ fn read_track(data []u8, trak Box) !Track {
 
 // parse_init accepts self-contained clear fragmented MP4 initialization bytes.
 pub fn parse_init(data []u8) !InitSegment {
+	return parse_mp4_init(data, false)
+}
+
+fn parse_mp4_init(data []u8, allow_linear_edit bool) !InitSegment {
 	if data.len > max_init_size {
 		return error('MP4 initialization exceeds size limit')
 	}
@@ -272,7 +294,7 @@ pub fn parse_init(data []u8) !InitSegment {
 	reject_boxes(items, ['mdat', 'moof', 'pssh'])!
 	movie := boxes(data, moov.body, moov.end)!
 	reject_boxes(movie, ['pssh'])!
-	time_field(data, child(movie, 'mvhd')!)!
+	movie_scale := time_field(data, child(movie, 'mvhd')!)!
 	mvex := child(movie, 'mvex')!
 	extends := boxes(data, mvex.body, mvex.end)!
 	mut tracks := []Track{}
@@ -283,7 +305,7 @@ pub fn parse_init(data []u8) !InitSegment {
 		if tracks.len >= max_tracks {
 			return error('MP4 track count limit exceeded')
 		}
-		track := read_track(data, item)!
+		track := read_track(data, item, movie_scale, allow_linear_edit)!
 		if tracks.any(it.id == track.id) {
 			return error('duplicate MP4 track ID')
 		}

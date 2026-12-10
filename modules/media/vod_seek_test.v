@@ -136,3 +136,32 @@ fn test_vod_seek_boundary_only_discards_preroll_on_a_matched_failure() ! {
 	next := stream.pull(0)!
 	assert next is VodStreamNeed && next.segment == previous && next.request_id > request.request_id
 }
+
+fn test_vod_seek_rejects_experimental_linear_edit_renditions() ! {
+	playlist := Playlist{
+		segments: [Segment{uri: 'first.m4s'}]
+	}
+	edited := SplitVodRendition{
+		playlist: playlist
+		init: InitSegment{
+			tracks: [Track{
+				linear_edit: Mp4LinearEdit{1014, 1024}
+			}]
+		}
+	}
+	plain := SplitVodRendition{
+		playlist: playlist
+		init: InitSegment{
+			tracks: [Track{}]
+		}
+	}
+	point := VodSeekPoint{
+		target: VodTime{1014, 15360}
+		generation: 1
+	}
+	if _ := new_split_vod_seek(edited, plain, point) {
+		assert false, 'accepted an edited rendition for seek'
+	} else {
+		assert err.msg() == 'split VOD seek does not support linear edits'
+	}
+}

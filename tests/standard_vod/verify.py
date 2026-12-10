@@ -149,9 +149,10 @@ def generate(root, *, long=False):
     return streams
 
 
-def oracle(data, lane, timescale):
+def oracle(data, lane, timescale, *, audio_tail=None, ignore_editlist=False):
+    edit = ['-ignore_editlist', '1'] if ignore_editlist else []
     packet_info = json.loads(subprocess.check_output(
-        ['ffprobe', '-v', 'error', '-show_packets', '-show_frames', '-show_streams',
+        ['ffprobe', '-v', 'error', *edit, '-show_packets', '-show_frames', '-show_streams',
          '-show_entries', 'stream=time_base:packet=dts,pts,duration:frame=pts,nb_samples',
          '-of', 'json', 'pipe:0'], input=data))
     assert [stream['time_base'] for stream in packet_info['streams']] == [f'1/{timescale}']
@@ -161,16 +162,24 @@ def oracle(data, lane, timescale):
     # ffprobe 7.1 omits the first AAC packet duration. Check the decoder's
     # sample count for each AAC frame and use it for any missing packet entry.
     timings = []
-    for packet in packets:
+    for index, packet in enumerate(packets):
         dts, pts = int(packet['dts']), int(packet['pts'])
         duration = int(packet['duration']) if 'duration' in packet else lengths[pts]
         if lane == 'audio':
-            assert duration == lengths[pts]
+            frame_length = lengths[pts]
+            if audio_tail is not None and index == len(packets) - 1:
+                # MOV demuxers may report the trun presentation length or
+                # the decoded AAC frame length for the same final AU.
+                assert 0 < audio_tail < frame_length
+                assert duration in (audio_tail, frame_length), (duration, audio_tail, frame_length)
+                duration = audio_tail
+            else:
+                assert duration == frame_length
         timings.append((dts, pts, duration))
     output_format = ['-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p', '-f', 'rawvideo'] if lane == 'video' else [
         '-acodec', 'pcm_s16le', '-f', 's16le']
     raw = subprocess.check_output(
-        ['ffmpeg', '-nostdin', '-v', 'error', '-threads', '1', '-i', 'pipe:0',
+        ['ffmpeg', '-nostdin', '-v', 'error', '-threads', '1', *edit, '-i', 'pipe:0',
          '-threads', '1', *output_format, 'pipe:1'], input=data)
     return timings, [int(frame['pts']) for frame in frames], raw
 

@@ -91,8 +91,18 @@ mut:
 }
 
 pub fn new_split_vod_rendition(playlist Playlist, init_data []u8, codec Codec) !SplitVodRendition {
+	return open_split_vod_rendition(playlist, init_data, codec, false)
+}
+
+// new_split_vod_rendition_with_linear_edit opts into a single leading empty
+// edit followed by continuous, unit-rate media, for linear playback only.
+pub fn new_split_vod_rendition_with_linear_edit(playlist Playlist, init_data []u8, codec Codec) !SplitVodRendition {
+	return open_split_vod_rendition(playlist, init_data, codec, true)
+}
+
+fn open_split_vod_rendition(playlist Playlist, init_data []u8, codec Codec, allow_linear_edit bool) !SplitVodRendition {
 	split_vod_init_uri(playlist)!
-	init := parse_init(init_data)!
+	init := parse_mp4_init(init_data, allow_linear_edit)!
 	if init.tracks.len != 1 || init.tracks[0].codec != codec {
 		return error('split VOD initialization must contain one matching track')
 	}
@@ -129,14 +139,18 @@ fn (mut r SplitVodRendition) demux_from(data []u8, start bool) ![]Sample {
 		return error('split VOD rendition is already complete')
 	}
 	track := r.track()!
-	samples := demux_fragment(r.init, data)!
+	mut samples := demux_fragment(r.init, data)!
+	if edit := track.linear_edit {
+		edit.place(mut samples)!
+	}
 	if track.codec == .avc && !samples[0].sync {
 		return error('split VOD video segment must start at a sync sample')
 	}
 	mut dts := if start { samples[0].dts } else { r.dts_end }
 	mut intervals := []VodSampleInterval{cap: samples.len}
 	for sample in samples {
-		if sample.dts != dts || sample.pts > max_timestamp - i64(sample.duration) {
+		end_limit := max_timestamp - i64(sample.duration)
+		if sample.dts != dts || sample.dts > end_limit || sample.pts > end_limit {
 			return error('split VOD invalid or discontinuous decode timeline')
 		}
 		if track.codec == .aac && sample.pts != sample.dts {
@@ -150,6 +164,13 @@ fn (mut r SplitVodRendition) demux_from(data []u8, start bool) ![]Sample {
 	}
 	intervals.sort(a.start < b.start)
 	pts_from := intervals[0].start
+	if start {
+		if edit := track.linear_edit {
+			if pts_from != edit.leading {
+				return error('split VOD linear edit does not start at the first presented sample')
+			}
+		}
+	}
 	mut pts := if start { pts_from } else { r.pts_end }
 	for interval in intervals {
 		if interval.start != pts {

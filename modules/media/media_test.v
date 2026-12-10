@@ -334,7 +334,7 @@ fn test_mp4_decode_time_versions_and_edit_list_limit() ! {
 
 	edit := fixture_box('edts', fixture_box('elst', word(0), word(0)))
 	track := fixture_box('trak', edit)
-	if _ := read_track(track, boxes(track, 0, track.len)![0]) {
+	if _ := read_track(track, boxes(track, 0, track.len)![0], 1000, false) {
 		assert false, 'accepted an MP4 edit list'
 	} else {
 		assert err.msg() == 'unsupported MP4 box: edts'

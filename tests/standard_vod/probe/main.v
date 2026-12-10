@@ -39,9 +39,16 @@ fn read_playlist(root string, name string) !media.Playlist {
 }
 
 fn open_lane(root string, playlist_name string, codec media.Codec) !media.SplitVodRendition {
+	return open_lane_for_mode(root, playlist_name, codec, false)
+}
+
+fn open_lane_for_mode(root string, playlist_name string, codec media.Codec, linear_edit bool) !media.SplitVodRendition {
 	playlist := read_playlist(root, playlist_name)!
 	init_name := media.split_vod_init_uri(playlist)!
 	init := read_resource(root, init_name, '.mp4', max_init_bytes)!
+	if linear_edit {
+		return media.new_split_vod_rendition_with_linear_edit(playlist, init, codec)
+	}
 	return media.new_split_vod_rendition(playlist, init, codec)
 }
 
@@ -161,18 +168,19 @@ fn main() {
 		return
 	}
 	mode := if os.args.len == 4 { os.args[1] } else { '' }
-	allow_tail := mode == '--stream-native-480p-tail'
+	linear_edit := mode == '--stream-native-480p-linear-edit'
+	allow_tail := mode == '--stream-native-480p-tail' || linear_edit
 	native_480p := allow_tail || mode == '--stream-native-480p'
 	streaming := mode == '--stream' || native_480p
 	arg := if streaming { 2 } else { 1 }
 	if os.args.len != arg + 2 || !os.is_dir(os.args[arg]) {
-		eprintln('usage: standard_vod_probe [--stream|--stream-native-480p|--stream-native-480p-tail] /path/to/generated/fixture /path/to/new/output-directory')
+		eprintln('usage: standard_vod_probe [--stream|--stream-native-480p|--stream-native-480p-tail|--stream-native-480p-linear-edit] /path/to/generated/fixture /path/to/new/output-directory')
 		exit(2)
 	}
 	root := os.real_path(os.args[arg])
 	output := os.args[arg + 1]
 	if streaming {
-		run_stream(root, output, native_480p, allow_tail) or {
+		run_stream(root, output, native_480p, allow_tail, linear_edit) or {
 			eprintln(err.msg())
 			exit(1)
 		}
