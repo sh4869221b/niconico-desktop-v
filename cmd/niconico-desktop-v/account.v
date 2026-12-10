@@ -10,12 +10,14 @@ $if windows && amd64 && official_signin ? {
 enum AccountJobKind {
 	startup
 	recheck
+	preflight_sign_in
 	sign_in
 	settings
 }
 
 struct AccountResult {
 	ticket u64
+	kind AccountJobKind
 	status niconico.SessionStatus
 	cookie string
 	window_failed bool
@@ -40,7 +42,7 @@ fn (desktop &Desktop) account_bar() &ui.Stack {
 }
 
 fn (mut desktop Desktop) open_official_login(button &ui.Button) {
-	desktop.start_account_job(button.ui.window, .sign_in)
+	desktop.start_account_job(button.ui.window, .preflight_sign_in)
 }
 
 fn (mut desktop Desktop) open_official_account(button &ui.Button) {
@@ -82,12 +84,13 @@ fn account_job(client niconico.WatchClient, ticket u64, kind AccountJobKind, job
 			officiallogin.account_window(kind == .settings) or { failed = true }
 		}
 		cookie := officiallogin.session_cookie() or {
-			job <- AccountResult{ticket: ticket, window_failed: failed}
+			job <- AccountResult{ticket: ticket, kind: kind, window_failed: failed}
 			return
 		}
 		status := client.account_status(cookie)
 		job <- AccountResult{
 			ticket: ticket
+			kind: kind
 			status: status
 			cookie: if status == .signed_in { cookie } else { '' }
 			window_failed: failed
@@ -106,6 +109,9 @@ fn (mut desktop Desktop) poll_account(window &ui.Window) {
 					}
 					desktop.account_cookie = result.cookie
 					desktop.show_account_state(window, result.window_failed)
+					if result.kind == .preflight_sign_in && result.status != .signed_in {
+						desktop.start_account_job(window, .sign_in)
+					}
 				}
 			}
 			else {}
