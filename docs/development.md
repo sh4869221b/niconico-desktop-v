@@ -43,7 +43,7 @@ python3 -B tools/toolchain/development.py v -- -cc gcc test cmd/niconico-desktop
 
 ## vlang/gui ローカルプレイヤーの試験ビルド
 
-試験ビルドは V 0.5.3 `c53fad065b549fcb50406f59aeea1b1c320541af` のまま、`vlang/gui` `3893fbf085a687fe57c03f493675bb53ed7399d5` と `vlang/vglyph` `408aed5bb51be452f48e5bacc223dc86c2e9ed4b` を隔離します。付属差分は、既存のウィンドウ所有テクスチャの描画と日本語フォント登録を追加します。GUI のライセンスは MIT です。vglyph は README とモジュール情報で MIT を宣言しています。 [GUI の MIT ライセンス](https://github.com/vlang/gui/blob/3893fbf085a687fe57c03f493675bb53ed7399d5/LICENSE) · [vglyph のライセンス表示](https://github.com/vlang/vglyph/blob/408aed5bb51be452f48e5bacc223dc86c2e9ed4b/README.md#license)
+試験ビルドは V 0.5.3 `c53fad065b549fcb50406f59aeea1b1c320541af` のまま、`vlang/gui` `3893fbf085a687fe57c03f493675bb53ed7399d5` と `vlang/vglyph` `408aed5bb51be452f48e5bacc223dc86c2e9ed4b` を隔離します。付属差分は既存テクスチャの描画と日本語フォント登録を追加し、待ち受ける Sokol の C イベントを V のイベントへフィールド単位でコピーします。Windows の Enter と Backspace は GUI が処理できる形式へ変換します。GUI のライセンスは MIT です。vglyph は README とモジュール情報で MIT を宣言しています。 [GUI の MIT ライセンス](https://github.com/vlang/gui/blob/3893fbf085a687fe57c03f493675bb53ed7399d5/LICENSE) · [vglyph のライセンス表示](https://github.com/vlang/vglyph/blob/408aed5bb51be452f48e5bacc223dc86c2e9ed4b/README.md#license)
 
 Windows の上流検証手順は MSVC、vcpkg の Pango／FreeType、既定 OpenGL を使用します。この枝の D3D11 試験は従来の x64 GCC を明示し、分離したテキスト用ライブラリを使用します。依存環境と実行結果は試験 CI のログを参照してください。 [公式 Windows 手順](https://github.com/vlang/gui/blob/3893fbf085a687fe57c03f493675bb53ed7399d5/docs/WINDOWS.md) · [試験ワークフロー](../.github/workflows/v-gui-player.yml)
 
@@ -53,4 +53,4 @@ python -B tools/toolchain/development.py --root .toolchain/v0.5.3-gui build --gu
 & .\build\NiconicoDesktopV-GUI.exe --local-video 'C:\Videos\local.mp4'
 ```
 
-このビルドの移行対象は `--local-video` です。検索、一覧、配信再生の画面、公式 WebView2 ログインは既存経路を使用します。Linux では Pango、FreeType、Fontconfig、HarfBuzz、FriBidi、D-Bus の開発パッケージが必要です。Linux の画面検査は合成 RGBA と日本語の弾幕を描画します。Media Foundation による復号の検査は Windows のローカル MP4 で行います。
+このビルドの移行対象は `--local-video` です。検索、一覧、配信再生の画面、公式 WebView2 ログインは既存経路を使用します。Linux では Pango、FreeType、Fontconfig、HarfBuzz、FriBidi、D-Bus の開発パッケージが必要です。Linux の画面検査は合成 RGBA、日本語の弾幕と入力操作を扱います。Media Foundation による復号の検査には Windows の合成ローカル MP4 を使います。Windows の文字イベント試験は日本語文字を含みます。IME の変換候補と確定には Windows の日本語入力環境での検証が必要です。

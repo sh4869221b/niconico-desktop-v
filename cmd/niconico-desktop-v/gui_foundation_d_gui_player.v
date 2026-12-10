@@ -142,6 +142,9 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 						text:            view.path
 						placeholder:     'ローカル .mp4 の絶対パス'
 						text_style:      gui.TextStyle{ family: 'Noto Sans CJK JP', size: 16 }
+						read_text:       fn (win &gui.Window) string {
+							return win.state[GuiFoundation]().path
+						}
 						on_text_changed: fn (_ &gui.Layout, text string, mut win gui.Window) {
 							mut state := win.state[GuiFoundation]()
 							state.path = text

@@ -188,3 +188,76 @@ index 9e1163e..917af47 100644
  			if !e.is_handled && e.key_code == .tab && e.modifiers == .shift {
  				if shape := layout.previous_focusable(mut w) {
  					w.set_id_focus(shape.id_focus)
+diff --git a/view_input.v b/view_input.v
+index 25febcb..b32197c 100644
+--- a/view_input.v
++++ b/view_input.v
+@@ -81,6 +81,7 @@ pub:
+ 	pre_commit_transform  fn (string, string) ?string                         = unsafe { nil } // called before commit; return none to reject
+ 	post_commit_normalize fn (string, InputCommitReason) string               = unsafe { nil } // canonicalise committed text (e.g. trim)
+ 	on_text_changed       fn (&Layout, string, mut Window)                    = unsafe { nil } // fires on every keystroke (live)
++	read_text             fn (&Window) string                                = unsafe { nil } // read the latest edited text before another event
+ 	on_text_commit        fn (&Layout, string, InputCommitReason, mut Window) = unsafe { nil } // fires on enter or blur
+ 	on_enter              fn (&Layout, mut Event, mut Window)                 = unsafe { nil } // enter key; fires before on_text_commit
+ 	on_key_down           fn (&Layout, mut Event, mut Window)                 = unsafe { nil }
+@@ -125,6 +126,7 @@ struct InputRuntimeCfg {
+ 	pre_commit_transform  fn (string, string) ?string                         = unsafe { nil }
+ 	post_commit_normalize fn (string, InputCommitReason) string               = unsafe { nil }
+ 	on_text_changed       fn (&Layout, string, mut Window)                    = unsafe { nil }
++	read_text             fn (&Window) string                                = unsafe { nil }
+ 	on_text_commit        fn (&Layout, string, InputCommitReason, mut Window) = unsafe { nil }
+ 	on_enter              fn (&Layout, mut Event, mut Window)                 = unsafe { nil }
+ 	on_blur               fn (&Layout, mut Window) = unsafe { nil }
+@@ -154,6 +156,7 @@ fn input_runtime_cfg(cfg InputCfg) InputRuntimeCfg {
+ 		pre_commit_transform:  cfg.pre_commit_transform
+ 		post_commit_normalize: cfg.post_commit_normalize
+ 		on_text_changed:       cfg.on_text_changed
++		read_text:             cfg.read_text
+ 		on_text_commit:        cfg.on_text_commit
+ 		on_enter:              cfg.on_enter
+ 		on_blur:               cfg.on_blur
+@@ -174,6 +177,13 @@ fn input_runtime_cfg(cfg InputCfg) InputRuntimeCfg {
+ 	}
+ }
+ 
++fn (cfg InputRuntimeCfg) for_edit(w &Window) InputRuntimeCfg {
++	if cfg.read_text == unsafe { nil } {
++		return cfg
++	}
++	return InputRuntimeCfg{ ...cfg, text: cfg.read_text(w) }
++}
++
+ fn (cfg &InputRuntimeCfg) to_input_cfg() InputCfg {
+ 	return InputCfg{
+ 		text:                  cfg.text
+@@ -1143,8 +1153,8 @@ pub fn (cfg &InputCfg) redo(mut w Window) string {
+ // reason: closure capture — InputCfg is @[heap]; capturing it directly would
+ // cause GC false retention. InputRuntimeCfg holds only the needed fields.
+ // See CLAUDE.md §GC / Boehm False-Retention Rules.
+-fn make_input_on_char(cfg InputRuntimeCfg) fn (&Layout, mut Event, mut Window) {
+-	return fn [cfg] (layout &Layout, mut event Event, mut w Window) {
++fn make_input_on_char(snapshot InputRuntimeCfg) fn (&Layout, mut Event, mut Window) {
++	return fn [snapshot] (layout &Layout, mut event Event, mut w Window) {
+ 		if w.mouse_is_locked() {
+ 			return
+ 		}
+@@ -1155,6 +1165,7 @@ fn make_input_on_char(cfg InputRuntimeCfg) fn (&Layout, mut Event, mut Window) {
+ 			return
+ 		}
+ 		c := event.char_code
++		cfg := snapshot.for_edit(w)
+ 		if cfg.on_text_changed == unsafe { nil } {
+ 			return
+ 		}
+@@ -1236,8 +1247,9 @@ fn make_input_on_char(cfg InputRuntimeCfg) fn (&Layout, mut Event, mut Window) {
+ // IME-committed text into the input field and fires
+ // on_text_changed.
+ // reason: closure capture — same pattern as make_input_on_char.
+-fn make_input_on_ime_commit(cfg InputRuntimeCfg) fn (&Layout, string, mut Window) {
+-	return fn [cfg] (layout &Layout, text string, mut w Window) {
++fn make_input_on_ime_commit(snapshot InputRuntimeCfg) fn (&Layout, string, mut Window) {
++	return fn [snapshot] (layout &Layout, text string, mut w Window) {
++		cfg := snapshot.for_edit(w)
+ 		if cfg.on_text_changed == unsafe { nil } {
+ 			return
+ 		}

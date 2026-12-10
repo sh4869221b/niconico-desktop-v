@@ -1,8 +1,8 @@
 # Windows の Media Foundation ローカル再生
 
-主画面の「ローカル動画」または `--local-video [絶対MP4パス]` から、既定の Media Foundation プレイヤーを開きます。Windows x64 のローカル NTFS 上にある上限64 MiBの通常MP4を扱います。選んだファイルは既存の安全なハンドル経路で読み、Media Engine にメモリ内のバイトストリームを渡します。
+主画面の「ローカル動画」または `--local-video [絶対MP4パス]` から、既定の Media Foundation プレイヤーを開きます。Windows x64 のローカル NTFS 上にある上限64 MiBの通常MP4を扱います。既存のパス検証はドライブ文字から始まる ASCII の絶対パスだけを受け付けます。選んだファイルは安全なハンドル経路で読み、Media Engine にメモリ内のバイトストリームを渡します。
 
-`--local-video --backend=pure-v` は既存の純Vローカル分離HLSを開きます。従来の `--local-split-vod`、ループバックおよび合成フィクスチャの導線は引き続き利用できます。対応外のOSでMedia Foundationを明示した場合や、OS側で Media Foundation が使えない場合は失敗理由を表示します。バックエンド間の自動切替はありません。
+`--local-video --backend=media-foundation` で再生方式を明示できます。対応外のOSで Media Foundation を明示した場合や、OS側で Media Foundation が使えない場合は失敗理由を表示します。独自復号を使う `--backend=pure-v` と `--local-split-vod` は移行前の履歴にあります。 [HLS と fMP4 の解析](README.md)
 
 Media Engine が音声と映像を同期させ、コメント時計は同じ `GetCurrentTime` を読みます。停止は Media Engine を閉じ、再生し直すと選択したファイルの先頭から開きます。初期実装の映像は D3D11 テクスチャから640×360のプレビューに転送し、V UIへ表示用に渡します。WARPを使用した場合は検証ログに記録します。
 

@@ -90,7 +90,7 @@ def setup(root, archive, gui_player):
         git = checkout_module(stage, 'ui', UI_REVISION)
         subprocess.run([*git, 'apply', PROJECT / 'tools/toolchain/ui-v053-compat.patch'], check=True)
         if gui_player:
-            subprocess.run(['git', '-C', str(distribution / 'v'), 'apply',
+            subprocess.run(['git', '-c', 'core.autocrlf=false', '-C', str(distribution / 'v'), 'apply',
                             PROJECT / 'tools/toolchain/gg-v053-sokol-event.patch'], check=True)
             git = checkout_module(stage, 'gui', GUI_REVISION)
             checkout_module(stage, 'vglyph', VGLYPH_REVISION)
@@ -141,9 +141,12 @@ def main():
         gui_player = ('-d', 'gui_player') if args.gui_player else ()
         if args.gui_player:
             gg = root / 'distribution' / 'v' / 'vlib' / 'gg' / 'gg.c.v'
-            if (not (root / 'modules' / 'gui' / 'v.mod').is_file()
-                    or sha256(gg.read_bytes()).hexdigest() != GUI_GG_SHA):
+            if not (root / 'modules' / 'gui' / 'v.mod').is_file():
                 parser.error('Prepare a fresh isolated root with setup --gui-player')
+            actual_gg_sha = sha256(gg.read_text(encoding='utf-8').encode('utf-8')).hexdigest()
+            if actual_gg_sha != GUI_GG_SHA:
+                parser.error(f'Unexpected GUI gg source SHA-256 {actual_gg_sha}. '
+                             'Prepare a fresh isolated root with setup --gui-player')
         signin = ()
         if os.name == 'nt':
             ensure_webview2(output.parent)

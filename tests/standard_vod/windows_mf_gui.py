@@ -113,20 +113,14 @@ def main():
             if args.gui_keyboard:
                 desktop.click(hwnd, path_x, path_y)
                 path = str(args.fixture)
-                for length, ch in enumerate(path + '日本語', start=1):
+                for ch in path + '日本語':
                     desktop.post(hwnd, 0x0102, ord(ch), 1)
-                    check.until(lambda: True if check.rows('mf-path-edit')[-1:] == [[str(length)]] else None,
-                                2)
-                    # The widget builds its next edit handler during the following layout.
-                    time.sleep(.05)
                 desktop.post(hwnd, 0x0100, 13, 0x001c0001)  # Enter scancode
                 check.until(lambda: True if check.rows('mf-open-request') == [[str(len(path) + 3)]] else None, 2)
                 check.until(lambda: True if any('相対参照に限定' in ' '.join(row)
                                                 for row in check.rows('mf-state')) else None, 2)
-                for length in range(len(path) + 2, len(path) - 1, -1):
+                for _ in range(3):
                     desktop.post(hwnd, 0x0100, 8, 0x000e0001)  # Backspace scancode
-                    check.until(lambda: True if check.rows('mf-path-edit')[-1:] == [[str(length)]] else None, 2)
-                    time.sleep(.05)
                 desktop.post(hwnd, 0x0100, 13, 0x001c0001)
                 check.until(lambda: True if check.rows('mf-open-request')[-1:] == [[str(len(path))]] else None, 2)
             elif not args.gui_player:
