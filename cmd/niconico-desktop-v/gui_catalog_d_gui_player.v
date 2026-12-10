@@ -9,7 +9,7 @@ import sokol.sapp
 import time
 
 const catalog_page_size = 32
-const catalog_result_focus = u32(110)
+const catalog_result_focus = u32(299)
 const catalog_result_scroll = u32(111)
 const catalog_card_height = f32(92)
 const catalog_card_focus_base = u32(300)

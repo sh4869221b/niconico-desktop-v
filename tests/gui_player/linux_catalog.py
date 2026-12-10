@@ -98,6 +98,13 @@ def test_desktop(app, font, work):
             click(back[1:])
             probe.until(lambda: probe.rows('catalog-view')[-1] == before or None)
             assert requests.count('search') == first_count + 1
+            operation('key', 'Home')
+            probe.until(lambda: probe.rows('catalog-view')[-1][:2] == ['results', VIDEO_ID]
+                        and float(probe.rows('catalog-view')[-1][2]) < .01 or None)
+            operation('key', 'Tab', 'Tab', 'Return')
+            probe.until(lambda: probe.rows('catalog-detail')[-1][0] == VIDEO_ID or None)
+            operation('key', 'Alt+Left')
+            probe.until(lambda: probe.rows('catalog-view')[-1][:2] == ['results', VIDEO_ID] or None)
             expect(lambda: click(tag), 'ready', 0, 1)
             type_query('empty')
             expect(lambda: operation('key', 'Return'), 'empty', 0, 0)
@@ -115,7 +122,7 @@ def test_desktop(app, font, work):
                 'catalog:+viewCounter:0:title,description,tags',
                 'catalog:+viewCounter:0:tagsExact',
             ], requests
-            assert requests.count('search') == 11 and 'thumbnail' in requests and not pairs, requests
+            assert requests.count('search') == 12 and 'thumbnail' in requests and not pairs, requests
             close_window(screen, wid)
             assert process.wait(timeout=8) == 0
         except (AssertionError, OSError, subprocess.SubprocessError):
