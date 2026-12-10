@@ -1,0 +1,96 @@
+name: Encrypted V FFmpeg diagnostic handoff
+
+on:
+  push:
+    branches: [feat/v053-ffmpeg-backend-20261210]
+
+permissions:
+  contents: read
+
+jobs:
+  private-transport:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 99e80eef4b31247f67bcb767484b0d8ce17bc66e
+          persist-credentials: false
+      -
+        name: Expose the existing GCC and install the experimental text stack
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $gcc = 'C:\mingw64\bin\gcc.exe'
+          if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected the existing Windows x64 GCC' }
+          & $gcc --version
+          $bash = 'C:\msys64\usr\bin\bash.exe'
+          & $bash -lc 'pacman --noconfirm -Sy --needed mingw-w64-x86_64-pango mingw-w64-x86_64-freetype mingw-w64-x86_64-pkgconf'
+          & $bash -lc 'pacman -Q mingw-w64-x86_64-pango mingw-w64-x86_64-freetype mingw-w64-x86_64-pkgconf'
+          $msys = 'C:\msys64\mingw64'
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value "$msys\bin"
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value 'C:\mingw64\bin'
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PKG_CONFIG_LIBDIR=$msys\lib\pkgconfig;$msys\share\pkgconfig"
+      - name: Build the official GUI D3D11 local player
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne '99e80eef4b31247f67bcb767484b0d8ce17bc66e') { throw 'Unexpected source revision' }
+          if ((Get-Command gcc).Source -ne 'C:\mingw64\bin\gcc.exe') { throw 'The GCC selection changed' }
+          & 'C:\msys64\mingw64\bin\pkg-config.exe' --modversion freetype2 pango pangoft2 harfbuzz fribidi fontconfig
+          $toolchain = Join-Path $env:RUNNER_TEMP 'v053-gui'
+          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+          $tool = 'tools/toolchain/development.py'
+          python -B $tool --root $toolchain setup --gui-player
+          python -B $tool --root $toolchain v -- -prod -arch amd64 -cc gcc tests/toolchain/windows_abi_test.v
+          python -B $tool --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe
+      - name: Seal the diagnostic executable before upload
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $exe = Join-Path $root 'NiconicoDesktopV.exe'
+          $cert = Join-Path $root 'public-recipient.pem'
+          @'
+          -----BEGIN CERTIFICATE-----
+          MIIEOzCCAqOgAwIBAgIUOyG5AgX3TPxogxoPkx2vvTmsGqwwDQYJKoZIhvcNAQEL
+          BQAwLTErMCkGA1UEAwwiTmljb25pY28gViBwcml2YXRlIGJ1aWxkIHRyYW5zcG9y
+          dDAeFw0yNjEyMTAxODMzMTdaFw0yNjEyMTIxODMzMTdaMC0xKzApBgNVBAMMIk5p
+          Y29uaWNvIFYgcHJpdmF0ZSBidWlsZCB0cmFuc3BvcnQwggGiMA0GCSqGSIb3DQEB
+          AQUAA4IBjwAwggGKAoIBgQCpgv94egzs1+mpLDlKnGgFwPSmXxaA5el5YE9e1l8B
+          4mDvNYiTfrgbp/FC3Si9DtrWu0qSxhHn8q9v+YFVFDDbBEbz5oZbceY1SQd3+XMb
+          c0cH/GAT9wex8NCOIhAdsPxtjaOfxC7R4MSTm3zGK5OAeAoUNN/B6rU3vTj7opA9
+          2Xe537lcJdPZ05dCa9HwuWQsgvC0sRn6QA2N7KTF+wU7HnJUtx1Wgy+RPIgr8aya
+          7DsISO6xdZJfYyKSvcalqIG2g+R4e/aeTVpYNx3ULZ4U74+LGpTKtcT3On53kX5U
+          B5wbZHuv3OLnUxhPwgVVfjHQ5fTBl2F2LJa2lPgc10mlkbgqeZzxHIgePdJCj29t
+          Le8Afa35uKlcjohOf8wCjX3ui4eOJpwxNBoOOAARoFYuvdawMsP2/aigIgauFD2p
+          Rs3rE/zJZ5hi2Q6C3r29VDhE/kRQ1dQp7kD8wEo74SVdY/piGLTlB9Eygn1Xy+6r
+          +jd+3+Xxl2ooeU/fXEpMsXsCAwEAAaNTMFEwHQYDVR0OBBYEFDe3R4fsf3Gj5O8p
+          yBSp3Ih4yhWyMB8GA1UdIwQYMBaAFDe3R4fsf3Gj5O8pyBSp3Ih4yhWyMA8GA1Ud
+          EwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAD7nMkOnHW6IXi06lJ71b3nA
+          gdh85Umahm9L00U2G+1bdgY88EgRU/+pWlKE0bZHGZuTPQHMjOTsU7q8Hy8swTUv
+          DTtON6/ISCgPxx3A9Pg+ZiOqvZrrfDsfqWIaBdDzcUhGfwWdg3ZwB943XyMgV1cb
+          KhlRXF2OBtETNuBNJbZNRqxwwMzKpEFj8qcKi0VTSkm5u3CZB94yxUc8VKygkjq/
+          WYdoGta7ZNTi+7wOvYqDa27vjS670mjoF78+mBVWq9/8LCmkDOw9vVB/gRX2AD2G
+          O/fE66GbkPEl2805Euf24vJUSNGCXE4bmjh/q4xRVpTCo19elr2I/8J5/DjuHECe
+          ivfVaiaaEKP/F7QC/xr9Tw4K1AOV2xHmAgbeusKWKm1xQjVSy/5V32Q8dlLhwWI3
+          umvjYiwWNAQ8DDJm7+o8lVXQD1cEOg3vEKNyhbWRi1QEB7i85Kz6HSj6oc8SEUn0
+          /YI9G/O8ut4zKNCV/5oqlEpoO0obPYCFVNNM3xusmQ==
+          -----END CERTIFICATE-----
+          '@ | Set-Content -LiteralPath $cert -Encoding ascii
+          $crypto = @('C:\Program Files\Git\usr\bin\openssl.exe', 'C:\Program Files\Git\mingw64\bin\openssl.exe', 'C:\msys64\mingw64\bin\openssl.exe') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (!$crypto) { throw 'OpenSSL unavailable' }
+          $out = Join-Path $root 'ffmpeg-gui.cms'
+          & $crypto cms -encrypt -binary -aes-256-gcm -in $exe -outform DER -out $out $cert
+          if (!(Test-Path $out) -or (Get-Item $out).Length -le (Get-Item $exe).Length) { throw 'Missing or invalid encrypted envelope' }
+          $digest = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "Private executable SHA-256: $digest"
+          & 'C:\mingw64\bin\objdump.exe' -p $exe | Select-String 'DLL Name'
+      - name: Upload ciphertext alone
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ffmpeg-gui-sealed-99e80eef
+          path: ${{ runner.temp }}/ffmpeg-gui.cms
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
