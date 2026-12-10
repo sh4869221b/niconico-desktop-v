@@ -5,7 +5,6 @@ import librarymodel
 import niconico
 import os
 import rand
-import time
 import ui
 
 const search_sorts = [
@@ -356,19 +355,6 @@ fn fixture_resource(target niconico.Resource) []app.Video {
 		}
 	}
 	return videos
-}
-
-fn (mut desktop Desktop) record_selection(video app.Video) {
-	store := desktop.library.store or { return }
-	id := fixture_library_ids[video.id] or { return }
-	desktop.library.snapshot = store.record_visit(librarymodel.VideoVisit{
-		video_id:      id
-		watched_at_ms: time.now().unix_milli()
-		name:          display_line(video.title, 72)
-	}) or {
-		desktop.library.message = '視聴日時を保存できませんでした'
-		return
-	}
 }
 
 fn (desktop &Desktop) last_viewed_text(video app.Video) string {

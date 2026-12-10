@@ -1,14 +1,7 @@
 # niconico-desktop-v
+
 Unofficial native Niconico desktop client written in V.
 
-開発ベースは `dev/v0.5.3` です。[V 0.5.3 の隔離セットアップとビルド](docs/development.md)
+この検証枝の Windows x64 版は、Media Foundation でローカル MP4 および視聴許可を取得した配信を再生します。公式 WebView2 のログイン画面と、動画検索・一覧・コメントを使用できます。Linux x64 は検索・一覧と合成一覧 `--fixture` を確認できます。
 
-[初回統合の動作記録](docs/first-integration.md)
-
-[合成 fMP4 HLS の動画・音声デモ](docs/synthetic-av-demo.md)
-
-[ステレオ合成デモのプレイヤー操作](docs/player-controls-stereo.md)
-
-[合成コメントの弾幕と一覧](docs/player-danmaku.md)
-
-Linux と Windows x64 では `--local-split-vod` で、選択した非暗号化の分離 fMP4 HLS を検証再生できます。 [ローカル再生の条件と手順](docs/media/local-split-vod.md)
+[開発環境](docs/development.md) · [Windows の再生](docs/media/windows-media-foundation.md) · [ログイン](docs/media/official-login.md)

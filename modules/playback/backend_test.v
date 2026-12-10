@@ -2,7 +2,9 @@ module playback
 
 fn test_explicit_backend_and_platform_default() {
 	assert select_backend('')! == default_backend()
-	assert select_backend('pure-v')! == .pure_v
+	if _ := select_backend('pure-v') {
+		assert false, 'the removed decoder must never be selected'
+	}
 	if _ := select_backend('automatic') {
 		assert false
 	}
@@ -10,7 +12,7 @@ fn test_explicit_backend_and_platform_default() {
 		assert default_backend() == .media_foundation
 		assert select_backend('media-foundation')! == .media_foundation
 	} $else {
-		assert default_backend() == .pure_v
+		assert default_backend() == .unavailable
 		if _ := select_backend('media-foundation') {
 			assert false
 		}
@@ -18,11 +20,9 @@ fn test_explicit_backend_and_platform_default() {
 }
 
 fn test_factory_rejects_unsupported_sources_without_opening_a_session() {
-	factory := NativeFactory{backend: .pure_v}
+	factory := NativeFactory{backend: .unavailable}
 	if _ := factory.open(Source{kind: .authorized_relay}) {
 		assert false
-	} else {
-		assert err.msg().contains('ニコニコ配信に対応していません')
 	}
 	if _ := factory.open(Source{kind: .local_mp4}) {
 		assert false
@@ -31,6 +31,9 @@ fn test_factory_rejects_unsupported_sources_without_opening_a_session() {
 		windows := NativeFactory{backend: .media_foundation}
 		windows.accepts(.local_mp4)!
 		windows.accepts(.authorized_relay)!
+		if _ := windows.open(Source{kind: .local_split_hls}) {
+			assert false, 'do not start a different backend for a local HLS source'
+		}
 		if _ := windows.open(Source{kind: .authorized_relay}) {
 			assert false
 		} else {

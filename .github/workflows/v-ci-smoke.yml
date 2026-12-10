@@ -2,7 +2,7 @@ name: V 0.5.3 development smoke
 
 on:
   push:
-    branches: [dev/v0.5.3]
+    branches: [dev/v0.5.3, feat/v-gui-media-foundation-20261210]
   pull_request:
     branches: [dev/v0.5.3]
 
@@ -28,12 +28,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Linux build headers and reference tools
+      - name: Install Linux build headers
         if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev libasound2-dev ffmpeg
+          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev
 
       - name: Select Windows x64 GCC
         if: runner.os == 'Windows'
@@ -50,43 +50,30 @@ jobs:
           if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
           python -B tools/toolchain/development.py setup
 
-      - name: Run module, player and PCM tests
+      - name: Run modules and application tests
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $tool = 'tools/toolchain/development.py'
-          $reference = @()
-          if ($IsLinux) { $reference = @('-d', 'media_reference') }
           if ($IsWindows) { $env:NICO_LOCAL_VOD_WINDOWS_TEST = $env:RUNNER_TEMP }
-          python -B $tool v -- -cc gcc @reference test modules
-          python -B $tool v -- -cc gcc -d demo_audio test cmd/niconico-desktop-v
-          python -B -m unittest discover -s tests/audio_gap
-          $variants = @('demo_reference_b', 'demo_earlier_b')
-          if ($IsLinux) { $variants += @('demo_360p', 'demo_native_preview', 'demo_multiref', 'demo_fourref', 'demo_b_preview') }
-          foreach ($variant in $variants) {
-            Write-Output "Player fixture: $variant"
-            python -B $tool v -- -cc gcc -d demo_audio -d $variant cmd/niconico-desktop-v/player_test.v
-          }
+          python -B $tool v -- -cc gcc test modules
+          python -B $tool v -- -cc gcc test cmd/niconico-desktop-v
 
       - name: Build the application with the default renderer
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $tool = 'tools/toolchain/development.py'
           if ($IsWindows) {
-            foreach ($variant in @('stock', 'reference-b')) {
-              $exe = Join-Path $env:RUNNER_TEMP "NiconicoDesktopV-$variant.exe"
-              $flags = @()
-              if ($variant -eq 'reference-b') { $flags = @('--', '-d', 'demo_reference_b') }
-              python -B $tool build --output $exe @flags
-              $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
-              try {
-                if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }
-                $reader.BaseStream.Position = 0x3c
-                $reader.BaseStream.Position = $reader.ReadUInt32()
-                if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Expected Windows x64' }
-                Write-Output "Windows x64 PE header verified ($variant)"
-              } finally {
-                $reader.Dispose()
-              }
+            $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+            python -B $tool build --output $exe
+            $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+            try {
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }
+              $reader.BaseStream.Position = 0x3c
+              $reader.BaseStream.Position = $reader.ReadUInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Expected Windows x64' }
+              Write-Output 'Windows x64 PE header verified'
+            } finally {
+              $reader.Dispose()
             }
           } else {
             python -B $tool build --output (Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV')

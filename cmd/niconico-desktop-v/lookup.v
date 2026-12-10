@@ -146,3 +146,20 @@ fn service_status(err IError) app.LookupStatus {
 	}
 	return .failed
 }
+
+fn stream_decimal(value string, limit int) !int {
+	if value.len == 0 || value.len > 9 {
+		return error('invalid decimal field')
+	}
+	mut result := 0
+	for digit in value {
+		if digit < `0` || digit > `9` {
+			return error('invalid decimal field')
+		}
+		result = result * 10 + int(digit - `0`)
+		if result > limit {
+			return error('decimal field exceeds limit')
+		}
+	}
+	return result
+}

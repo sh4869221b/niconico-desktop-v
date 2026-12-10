@@ -131,7 +131,7 @@ fn (mut desktop Desktop) expire_account(window &ui.Window) {
 		player.video = ''
 		player.reset(window)
 		player.view.failure = message
-		player.view.comments.comments.blocked = map[string]bool{}
+		player.view.comments.blocked = map[string]bool{}
 		player.view.label = ''
 		mut title := window.get_or_panic[ui.Label]('service-title')
 		title.set_text('')

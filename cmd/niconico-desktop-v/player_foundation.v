@@ -1,5 +1,6 @@
 module main
 
+import danmaku
 import gg
 import os
 import niconico
@@ -23,7 +24,7 @@ mut:
 	failure string
 	label string
 	seek_to ?f64
-	comments PlayerView
+	comments PlayerComments
 	trace ?os.File
 	controls_logged bool
 }
@@ -89,7 +90,8 @@ fn (mut view FoundationView) init(window &ui.Window) {
 		mag_filter: .nearest
 	)
 	if view.trace != none && !view.remote {
-		view.comments.load_comments(window, PlayerSelection{ id: 'demo-005', fixture: true })
+		timeline := synthetic_comments() or { danmaku.Timeline{} }
+		view.comments.set_comment_timeline(window, timeline, true)
 	}
 	if view.start_path != '' {
 		view.open(view.start_path)
@@ -179,7 +181,7 @@ fn (mut view FoundationView) stop(button &ui.Button) {
 	mut slider := window.get_or_panic[ui.Slider]('mf-seek')
 	slider.val = 0
 	view.comments.tick_comments(window, 0)
-	view.log('mf-stopped ${view.comments.comments.position_ms}')
+	view.log('mf-stopped ${view.comments.position_ms}')
 }
 
 fn (mut view FoundationView) ruler(slider &ui.Slider) {
@@ -252,7 +254,7 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 			comments := if settled {
 				view.comments.tick_comments(window, i64(state.position * 1e9))
 			} else {
-				view.comments.comments.frame
+				view.comments.frame
 			}
 			if view.image && !state.seeking && state.width > 0 && state.height > 0 {
 				canvas := window.get_or_panic[ui.Canvas]('mf-video')
@@ -284,7 +286,7 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 			audio := if state.audio { '音声トラックあり' } else { '音声トラックなし' }
 			message = 'Media Foundation • ${phase} • ${state.position:.2f} / ${state.duration:.2f} 秒 • ${audio}'
 			if view.trace != none && view.label != message {
-				view.log('mf-clock ${state.position:.6f} ${state.duration:.6f} ${int(state.ready)} ${int(state.paused)} ${int(seeking_comments)} ${int(state.ended)} ${view.comments.comments.position_ms}')
+				view.log('mf-clock ${state.position:.6f} ${state.duration:.6f} ${int(state.ready)} ${int(state.paused)} ${int(seeking_comments)} ${int(state.ended)} ${view.comments.position_ms}')
 			}
 		}
 	}
@@ -302,4 +304,8 @@ fn (mut view FoundationView) log(line string) {
 		trace.writeln(line) or { panic(err) }
 		trace.flush()
 	}
+}
+
+fn min_int(a int, b int) int {
+	return if a < b { a } else { b }
 }

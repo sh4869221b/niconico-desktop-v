@@ -21,7 +21,7 @@ UI_REVISION = '1042ba31b0d4b07eca0b221f58bcc5940a2307f8'
 UI_URL = 'https://github.com/vlang/ui.git'
 LINUX_ZIP_SHA = 'e4af4b5a14bba7c070e1a0fdf504b28e96ed9a040a7c6ffdbe7d4c9fed7501e7'
 MODULE_PATH = f'{PROJECT / "modules"}|@vlib|@vmodules'
-BUILD_FLAGS = ('-prod', '-cc', 'gcc', '-cflags', '-fno-lto', '-d', 'demo_audio')
+BUILD_FLAGS = ('-prod', '-cc', 'gcc', '-cflags', '-fno-lto')
 
 
 def compiler_env(root):

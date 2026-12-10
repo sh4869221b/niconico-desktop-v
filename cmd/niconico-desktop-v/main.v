@@ -2,7 +2,6 @@ module main
 
 import app
 import gg
-import localvod
 import niconico
 import os
 import playback
@@ -16,7 +15,6 @@ const ink = gg.rgb(23, 38, 62)
 const muted = gg.rgb(76, 94, 121)
 const border = gg.rgb(206, 218, 234)
 const accent = gg.rgb(33, 82, 171)
-const local_x264_tail_flag = '--x264-tail-compat'
 
 @[heap]
 struct Desktop {
@@ -31,14 +29,11 @@ mut:
 	session           app.Session
 	search_lookup     Lookup
 	total             i64
-	player            PlayerController
 	player_error      bool
 	library           DesktopLibrary
 	resource_heading  string
 	search_total      i64
 	search_status     app.LookupStatus
-	watch_request     ?WatchRequest
-	next_watch_ticket u64
 	account niconico.AccountState
 	account_cookie string
 	account_job ?chan AccountResult
@@ -53,7 +48,7 @@ fn main() {
 			exit(1)
 		}
 		if os.args[1..].any(it != '--portable' && !it.starts_with('--backend=')) {
-			eprintln('--portable [--backend=media-foundation | --backend=pure-v]')
+			eprintln('--portable [--backend=media-foundation]')
 			exit(1)
 		}
 	}
@@ -88,38 +83,6 @@ fn main() {
 		}
 	}
 
-	$if local_vod_ci ? {
-		if os.args.len >= 2 && os.args[1] == '--local-split-vod-check' {
-			compat := os.args.len == 5 && os.args[4] == local_x264_tail_flag
-			if os.args.len != 4 && !compat {
-				eprintln('--local-split-vod-check MASTER PCM [${local_x264_tail_flag}]')
-				exit(1)
-			}
-			check_local_vod(os.args[2], os.args[3], compat) or {
-				os.write_file(os.args[3] + '.error', err.msg()) or {}
-				eprintln('local rejected: ${err.msg()}')
-				exit(1)
-			}
-			return
-		}
-	}
-	local_split := '--local-split-vod' in os.args
-	x264_tail_compat := os.args.len == 3 && os.args[1] == '--local-split-vod'
-		&& os.args[2] == local_x264_tail_flag
-	if local_x264_tail_flag in os.args && !x264_tail_compat {
-		eprintln('--local-split-vod [${local_x264_tail_flag}]')
-		exit(1)
-	}
-	if local_split {
-		if os.args.len != 2 && !x264_tail_compat {
-			eprintln('--local-split-vod [${local_x264_tail_flag}]')
-			exit(1)
-		}
-		if !localvod.supported() {
-			eprintln('ローカル分離 HLS は Linux と Windows x64 に対応します。')
-			exit(1)
-		}
-	}
 	font_path := japanese_font() or {
 		eprintln(err.msg())
 		exit(1)
@@ -133,42 +96,15 @@ fn main() {
 		run_local_backend(font_path, os.args[2..])
 		return
 	}
-	if local_split {
-		run_split_vod_player(font_path, 0, false, true, x264_tail_compat)
-		return
-	}
-	if '--split-vod-player' in os.args {
-		seek_fixture := os.args.len == 4 && os.args[3] == '--seek-fixture'
-		if (os.args.len != 3 && !seek_fixture) || os.args[1] != '--split-vod-player' {
-			eprintln('--split-vod-player PORT [--seek-fixture]')
-			exit(1)
-		}
-		port := stream_decimal(os.args[2], 65_535) or { 0 }
-		if port == 0 {
-			eprintln('ループバックのポートを数字で指定してください。')
-			exit(1)
-		}
-		run_split_vod_player(font_path, port, seek_fixture, false, false)
-		return
-	}
-	if '--loopback-player' in os.args {
-		if os.args.len != 3 || os.args[1] != '--loopback-player' {
-			eprintln('--loopback-player PORT')
-			exit(1)
-		}
-		port := stream_decimal(os.args[2], 65_535) or { 0 }
-		if port == 0 {
-			eprintln('ループバックのポートを数字で指定してください。')
-			exit(1)
-		}
-		run_player(font_path, port)
-		return
-	}
-	if '--player' in os.args {
-		run_player(font_path, 0)
-		return
-	}
 	mut backend_flag := ''
+	mut service_probe := false
+	$if watch_ui_probe ? {
+		service_probe = os.args.len in [3, 4] && os.args[1] == '--watch-ui-fixture'
+	}
+	if !service_probe && os.args[1..].any(it !in ['--fixture', '--portable'] && !it.starts_with('--backend=')) {
+		eprintln('対応していない起動オプションです。')
+		exit(1)
+	}
 	for arg in os.args[1..] {
 		if arg.starts_with('--backend=') {
 			if backend_flag != '' || arg == '--backend=' {
@@ -192,15 +128,13 @@ fn main() {
 		}
 	}
 	mut watch_client := niconico.new_watch_client()
-	mut service_probe := false
 	$if watch_ui_probe ? {
-		if os.args.len in [3, 4] && os.args[1] == '--watch-ui-fixture' {
+		if service_probe {
 			port := stream_decimal(os.args[2], 65_535) or { 0 }
 			client, watch_client = niconico.watch_probe_clients(port) or {
 				eprintln(err.msg())
 				exit(1)
 			}
-			service_probe = true
 		}
 	}
 	mut desktop := &Desktop{
@@ -230,8 +164,6 @@ fn main() {
 	)
 	desktop.install_service_player(mut window)
 	ui.run(window)
-	desktop.poll_watch_start()
-	desktop.player.close()
 }
 
 fn (desktop &Desktop) layout() &ui.Stack {
@@ -384,7 +316,7 @@ fn (desktop &Desktop) layout() &ui.Stack {
 								heights:  40.0
 								children: [
 									action('player', if desktop.fixture {
-											'プレイヤーを開く'
+											'合成一覧（再生なし）'
 										} else if service_player_supported() {
 											'再生'
 										} else {
@@ -548,7 +480,6 @@ fn (mut desktop Desktop) run_search(window &ui.Window, mode app.SearchMode) {
 }
 
 fn (mut desktop Desktop) poll_lookups(window &ui.Window) {
-	desktop.refresh_watch_start(window)
 	desktop.poll_account(window)
 	desktop.poll_service_player(window)
 	desktop.log_watch_probe_controls(window)
@@ -582,7 +513,7 @@ fn (mut desktop Desktop) poll_lookups(window &ui.Window) {
 fn (desktop &Desktop) update_redraw(window &ui.Window) {
 	mut state := window.get_ui()
 	mut graphics := state.gg
-	needs_poll := desktop.search_lookup.state.status == .loading || desktop.watch_request != none
+	needs_poll := desktop.search_lookup.state.status == .loading
 		|| desktop.account_job != none || desktop.watch_player.active()
 	graphics.ui_mode = !needs_poll
 }
@@ -677,40 +608,19 @@ fn (mut desktop Desktop) select_video(list &ui.ListBox) {
 		return
 	}
 	id, _ := list.selected_item()
-	previous := desktop.session.selected_video() or { app.Video{} }
 	if desktop.session.select_video(id) {
 		desktop.player_error = false
-		if id != previous.id && desktop.player.is_open() {
-			desktop.play_selection(false)
-		}
 		desktop.refresh_details(list.ui.window)
 		desktop.update_redraw(list.ui.window)
 	}
 }
 
 fn (mut desktop Desktop) open_player(button &ui.Button) {
-	if !desktop.fixture && service_player_supported() {
-		video := desktop.session.selected_video() or { return }
-		desktop.start_service_stream(button.ui.window, video.id, none, false)
+	if desktop.fixture || !service_player_supported() {
 		return
 	}
-	desktop.play_selection(true)
-	desktop.refresh_details(button.ui.window)
-	desktop.refresh_library_controls(button.ui.window)
-	desktop.update_redraw(button.ui.window)
-}
-
-fn (mut desktop Desktop) play_selection(explicit bool) {
-	if !desktop.fixture { return }
 	video := desktop.session.selected_video() or { return }
-	desktop.poll_watch_start()
-	desktop.player_error = false
-	ticket := desktop.watch_ticket(video, explicit)
-	desktop.player.open(video.id, display_line(video.title, 72), desktop.fixture, ticket) or {
-		desktop.player_error = true
-		return
-	}
-	desktop.request_watch_start(ticket, video)
+	desktop.start_service_stream(button.ui.window, video.id, none, false)
 }
 
 fn (desktop &Desktop) refresh_details(window &ui.Window) {
@@ -734,7 +644,7 @@ fn (desktop &Desktop) refresh_details(window &ui.Window) {
 		tags.set_text(display_line(metadata + video.tags.join('  /  '), 85))
 		watched.set_text(desktop.last_viewed_text(video))
 		links.disabled = description_destinations(video.description).len == 0
-		player.disabled = !desktop.fixture && !service_player_supported()
+		player.disabled = desktop.fixture || !service_player_supported()
 	} else {
 		title.set_text(if desktop.fixture || desktop.search_lookup.state.status == .empty {
 			'該当する動画がありません'
@@ -807,7 +717,7 @@ fn run_local_backend(font string, args []string) {
 		''
 	}
 	if args.len > 1 || (value == '' && args.len == 1 && args[0].starts_with('-')) {
-		eprintln('--local-video [ABSOLUTE-MP4 | --backend=media-foundation | --backend=pure-v]')
+		eprintln('--local-video [ABSOLUTE-MP4 | --backend=media-foundation]')
 		exit(1)
 	}
 	backend := playback.select_backend(value) or {
@@ -815,17 +725,9 @@ fn run_local_backend(font string, args []string) {
 		exit(1)
 	}
 	factory := playback.NativeFactory{backend: backend}
-	if backend == .pure_v {
-		if args.len > 0 && value == '' {
-			eprintln('pure-v は --local-video --backend=pure-v からローカル HLS を選択してください。')
-			exit(1)
-		}
-		factory.accepts(.local_split_hls) or {
-			eprintln(err.msg())
-			exit(1)
-		}
-		run_split_vod_player(font, 0, false, true, false)
-		return
+	factory.accepts(.local_mp4) or {
+		eprintln(err.msg())
+		exit(1)
 	}
 	$if windows && amd64 {
 		path := if value == '' && args.len == 1 { args[0] } else { '' }
@@ -835,7 +737,7 @@ fn run_local_backend(font string, args []string) {
 
 fn (mut desktop Desktop) open_local_video(button &ui.Button) {
 	mut child := os.new_process(os.executable())
-	child.set_args(['--local-video', if desktop.backend == .pure_v { '--backend=pure-v' } else { '--backend=media-foundation' }])
+	child.set_args(['--local-video', '--backend=${desktop.backend.cli_name()}'])
 	child.run()
 	if child.pid <= 0 {
 		desktop.player_error = true

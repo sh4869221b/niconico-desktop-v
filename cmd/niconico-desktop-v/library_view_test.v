@@ -48,26 +48,3 @@ fn test_fixture_sort_direction_with_a_tag_result() {
 		'demo-006',
 	]
 }
-
-fn test_player_acknowledgement_requires_a_complete_matching_line() {
-	partial, accepted_first := accept_watch_reply('', 'diagnostic\nniconico-watch-st', 12)
-	assert accepted_first == .pending
-	remainder, accepted_second := accept_watch_reply(partial,
-		'arted 11\nniconico-watch-started 12', 12)
-	assert accepted_second == .pending
-	tail, accepted_last := accept_watch_reply(remainder, '\r\nunrelated\n', 12)
-	assert accepted_last == .started
-	assert tail == ''
-	_, mismatched := accept_watch_reply('', 'niconico-watch-started 123\n', 12)
-	assert mismatched == .pending
-}
-
-fn test_player_watch_reply_settles_once_and_ignores_another_ticket() {
-	tail, pending := accept_watch_reply('', 'niconico-watch-skipped 11\nniconico-watch-skip', 12)
-	assert pending == .pending
-	_, skipped := accept_watch_reply(tail, 'ped 12\nniconico-watch-started 12\n', 12)
-	assert skipped == .skipped
-	_, started :=
-		accept_watch_reply('', 'niconico-watch-skipped 11\nniconico-watch-started 12\n', 12)
-	assert started == .started
-}

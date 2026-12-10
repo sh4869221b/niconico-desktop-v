@@ -98,7 +98,7 @@ fn (mut player WatchPlayback) reset(window &ui.Window) {
 	player.view.clear()
 	player.view.stopped = false
 	player.view.failure = ''
-	follow := player.video == '' || player.view.comments.comments.model.following()
+	follow := player.video == '' || player.view.comments.model.following()
 	player.view.comments.set_comment_timeline(window, danmaku.Timeline{}, follow)
 }
 
@@ -112,7 +112,7 @@ fn (mut desktop Desktop) drop_service_player(window &ui.Window) {
 	if player.panel == unsafe { nil } || !player.panel.is_visible() {
 		return
 	}
-	player.view.comments.comments.blocked = map[string]bool{}
+	player.view.comments.blocked = map[string]bool{}
 	player.video = ''
 	player.reset(window)
 	player.view.label = ''
@@ -151,7 +151,7 @@ fn (player &WatchPlayback) position() ?ResumeStream {
 }
 
 fn (player &WatchPlayback) manual_comment_view(window &ui.Window, video string) ?ManualCommentView {
-	model := player.view.comments.comments.model
+	model := player.view.comments.model
 	if video != player.video || model.following() {
 		return none
 	}
@@ -168,16 +168,16 @@ fn (player &WatchPlayback) manual_comment_view(window &ui.Window, video string) 
 }
 
 fn (mut player WatchPlayback) apply_service_comments(window &ui.Window, timeline danmaku.Timeline) {
-	follow := player.view.comments.comments.model.following()
+	follow := player.view.comments.model.following()
 	player.view.comments.set_comment_timeline(window, timeline, follow)
 	if saved := player.saved_comment_view {
 		if !follow && saved.timeline.same_rows(timeline) {
 			mut view := &player.view.comments
 			mut list := window.get_or_panic[ui.ListBox]('player-comments')
-			if comment := view.comments.model.list_comment(saved.selection) {
-				view.comments.model.select_list_row(saved.selection) or {}
+			if comment := view.model.list_comment(saved.selection) {
+				view.model.select_list_row(saved.selection) or {}
 				list.selection = saved.selection
-				view.comments.target = comment.user_key
+				view.target = comment.user_key
 			}
 			view.set_comment_scroll(mut list, saved.offset_y)
 		}
@@ -371,8 +371,8 @@ fn (mut desktop Desktop) log_watch_probe_controls(window &ui.Window) {
 				player.view.controls_logged = true
 			}
 		}
-		if player.active() && player.view.comments.comments.model.list_count() > 0 {
-			comments := player.view.comments.comments
+		if player.active() && player.view.comments.model.list_count() > 0 {
+			comments := player.view.comments
 			list := window.get_or_panic[ui.ListBox]('player-comments')
 			scroll := list.scrollview
 			row := comments.frame.list_cursor or { -1 }
