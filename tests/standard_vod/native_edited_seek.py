@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import subprocess
 import tempfile
+from zipfile import ZipFile
 
 from native_aac_tail import generate, lane_bytes, short_tail_duration, verify
 from verify import item, oracle, unpack_u32
@@ -125,11 +126,19 @@ def compare_continuous(probe, root, report, *, audio_units=52, tail=16):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('probe', type=Path)
-    probe = parser.parse_args().probe.resolve()
+    parser.add_argument('--use-ffmpeg715-fixture', action='store_true')
+    args = parser.parse_args()
+    probe = args.probe.resolve()
     with tempfile.TemporaryDirectory(prefix='nico-native-edited-seek-') as directory:
         folder = Path(directory)
         root = folder / 'edited-native'
-        generate(root, edit_lists=True, pad=False, pns=False)
+        if args.use_ffmpeg715_fixture:
+            archive = Path(__file__).with_name('edited-seek-ffmpeg715.zip')
+            assert hashlib.sha256(archive.read_bytes()).hexdigest() == 'fb04061e2d181799a234b754d8f1d17449781775f82d79f73cc22f52241b05b8'
+            with ZipFile(archive) as fixtures:
+                fixtures.extractall(folder)
+        else:
+            generate(root, edit_lists=True, pad=False, pns=False)
         vr, ar, baseline, independent = compare_continuous(probe, root, folder / 'continuous')
         assert [interval[0] for interval in vr] == [1014, 9206]
         assert [interval[0] for interval in ar] == [2160, 26736, 50288]
@@ -160,7 +169,8 @@ def main():
         # Put a shortened final AU before the last displayed video frame so
         # that it can be selected directly as a seek target.
         direct = folder / 'edited-direct-tail'
-        generate(direct, edit_lists=True, pad=False, pns=False, audio_seconds='1.034')
+        if not args.use_ffmpeg715_fixture:
+            generate(direct, edit_lists=True, pad=False, pns=False, audio_seconds='1.034')
         vr, ar, baseline, independent = compare_continuous(
             probe, direct, folder / 'direct-continuous', audio_units=50, tail=480)
         tail_start = ar[-1][1] - 480
