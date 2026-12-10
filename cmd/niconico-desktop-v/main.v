@@ -22,7 +22,6 @@ struct Desktop {
 	client  niconico.Client
 	watch_client niconico.WatchClient
 	service_probe bool
-	gui_stream bool
 	backend playback.Backend
 	backend_factory playback.Factory
 	portable bool
@@ -112,12 +111,12 @@ fn main() {
 	mut backend_flag := ''
 	mut service_probe := false
 	gui_stream := '--gui-stream' in os.args
-	if gui_stream && !gui_stream_supported() {
-		eprintln('--gui-stream は Windows x64 D3D11 の試験ビルドで使用できます。')
-		exit(1)
-	}
 	$if watch_ui_probe ? {
 		service_probe = os.args.len in [3, 4] && os.args[1] == '--watch-ui-fixture'
+	}
+	if gui_stream && !gui_catalog_supported(service_probe) {
+		eprintln('--gui-stream は Windows x64 D3D11 の試験ビルドで使用できます。')
+		exit(1)
 	}
 	if !service_probe && os.args[1..].any(it !in ['--fixture', '--portable', '--gui-stream'] && !it.starts_with('--backend=')) {
 		eprintln('対応していない起動オプションです。')
@@ -137,7 +136,7 @@ fn main() {
 		exit(1)
 	}
 	fixture := '--fixture' in os.args
-	mut client := if fixture || portable {
+	mut client := if fixture || portable || service_probe {
 		niconico.new_client()
 	} else {
 		public_client() or {
@@ -160,7 +159,6 @@ fn main() {
 		client:  client
 		watch_client: watch_client
 		service_probe: service_probe
-		gui_stream: gui_stream
 		backend: backend
 		backend_factory: playback.NativeFactory{backend: backend}
 		portable: portable
@@ -171,6 +169,12 @@ fn main() {
 		if service_probe && os.getenv('NICO_WATCH_SYNTHETIC_SESSION') == '1' {
 			desktop.account.status = .signed_in
 			desktop.account_cookie = 'synthetic-watch-session'
+		}
+	}
+	$if gui_player ? {
+		if gui_stream {
+			run_gui_catalog(font_path, mut desktop)
+			return
 		}
 	}
 	mut window := ui.window(
@@ -191,11 +195,15 @@ fn main() {
 	ui.run(window)
 }
 
-fn gui_stream_supported() bool {
+fn gui_catalog_supported(service_probe bool) bool {
 	$if windows && amd64 && gui_player && sokol_d3d11 ? {
 		return true
 	} $else {
-		return false
+		$if linux && gui_player && watch_ui_probe ? {
+			return service_probe
+		} $else {
+			return false
+		}
 	}
 }
 

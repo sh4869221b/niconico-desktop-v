@@ -63,18 +63,39 @@ fn (mut desktop Desktop) start_account_job(window &ui.Window, kind AccountJobKin
 			desktop.drop_service_player(window)
 			desktop.account_cookie = ''
 		}
-		previous := desktop.account.status
-		ticket := desktop.account.invalidate()
-		if !visiting_site {
-			desktop.account.status = previous
-		}
+		desktop.request_account(kind)
 		mut status := window.get_or_panic[ui.Label]('login-status')
 		status.set_text(if visiting_site { '公式アカウント画面' } else { 'ログイン確認中…' })
+		desktop.update_redraw(window)
+	}
+}
+
+fn (mut desktop Desktop) request_account(kind AccountJobKind) {
+	$if windows && amd64 && official_signin ? {
+		previous := desktop.account.status
+		ticket := desktop.account.invalidate()
+		if kind !in [.sign_in, .settings] {
+			desktop.account.status = previous
+		}
 		job := chan AccountResult{cap: 1}
 		desktop.account_job = job
 		spawn account_job(desktop.watch_client, ticket, kind, desktop.portable, job)
-		desktop.update_redraw(window)
 	}
+}
+
+fn (mut desktop Desktop) take_account_result() ?AccountResult {
+	if job := desktop.account_job {
+		select {
+			result := <-job {
+				desktop.account_job = none
+				if desktop.account.apply(result.ticket, result.status) {
+					return result
+				}
+			}
+			else {}
+		}
+	}
+	return none
 }
 
 fn account_job(client niconico.WatchClient, ticket u64, kind AccountJobKind, portable bool, job chan AccountResult) {
@@ -99,24 +120,16 @@ fn account_job(client niconico.WatchClient, ticket u64, kind AccountJobKind, por
 }
 
 fn (mut desktop Desktop) poll_account(window &ui.Window) {
-	if job := desktop.account_job {
-		select {
-			result := <-job {
-				desktop.account_job = none
-				if desktop.account.apply(result.ticket, result.status) {
-					// A new login also supersedes earlier guest playback.
-					// An indeterminate result never retains the old cookie.
-					if desktop.account_cookie != result.cookie {
-						desktop.drop_service_player(window)
-					}
-					desktop.account_cookie = result.cookie
-					desktop.show_account_state(window, result.window_failed)
-					if result.kind == .preflight_sign_in && result.status != .signed_in {
-						desktop.start_account_job(window, .sign_in)
-					}
-				}
-			}
-			else {}
+	if result := desktop.take_account_result() {
+		// A new login also supersedes earlier guest playback.
+		// An indeterminate result never retains the old cookie.
+		if desktop.account_cookie != result.cookie {
+			desktop.drop_service_player(window)
+		}
+		desktop.account_cookie = result.cookie
+		desktop.show_account_state(window, result.window_failed)
+		if result.kind == .preflight_sign_in && result.status != .signed_in {
+			desktop.start_account_job(window, .sign_in)
 		}
 	}
 }
@@ -127,11 +140,6 @@ fn (mut desktop Desktop) expire_account(window &ui.Window) {
 	desktop.account_cookie = ''
 	mut player := desktop.watch_player
 	if player.active() {
-		if player.gui != unsafe { nil } {
-			desktop.drop_service_player(window)
-			desktop.show_account_state(window, false)
-			return
-		}
 		message := player.view.failure
 		player.video = ''
 		player.reset(window)
@@ -146,13 +154,14 @@ fn (mut desktop Desktop) expire_account(window &ui.Window) {
 
 fn (desktop &Desktop) show_account_state(window &ui.Window, window_failed bool) {
 	mut status := window.get_or_panic[ui.Label]('login-status')
-	status.set_text(if window_failed {
-		'公式画面を開けませんでした'
-	} else {
-		match desktop.account.status {
-			.signed_in { 'ログイン済み' }
-			.signed_out { '未ログイン' }
-			.unavailable { 'ログイン状態を確認できません' }
-		}
-	})
+	status.set_text(account_status_text(desktop.account.status, window_failed))
+}
+
+fn account_status_text(status niconico.SessionStatus, window_failed bool) string {
+	if window_failed { return '公式画面を開けませんでした' }
+	return match status {
+		.signed_in { 'ログイン済み' }
+		.signed_out { '未ログイン' }
+		.unavailable { 'ログイン状態を確認できません' }
+	}
 }

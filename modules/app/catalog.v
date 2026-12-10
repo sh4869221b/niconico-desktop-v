@@ -7,6 +7,7 @@ pub:
 	description string
 	tags        []string
 	posted_at   string
+	thumbnail_url string
 }
 
 pub enum SearchMode {

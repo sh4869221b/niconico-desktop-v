@@ -9,8 +9,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import struct
 from threading import Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+import zlib
 
 from windows_mf_gui import Probe, region_colors
 from windows_presentation import Desktop
@@ -19,6 +21,44 @@ from windows_presentation import Desktop
 VIDEO_ID = 'sm987650001'
 TITLE = 'Synthetic search and watch'
 CUE_TIMES = [start + i * 12 for start in (100, 2530, 3750, 5270, 6490) for i in range(12)]
+ART_HOST = 'nicovideo.cdn.nimg.jp'
+ART_PATH = '/thumbnails/synthetic.png'
+ART_RGB = (36, 146, 211)
+
+
+def catalog_thumbnail():
+    def chunk(kind, payload):
+        return struct.pack('>I', len(payload)) + kind + payload + struct.pack(
+            '>I', zlib.crc32(kind + payload))
+
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 16, 9, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress((b'\0' + bytes(ART_RGB) * 16) * 9))
+            + chunk(b'IEND', b''))
+
+
+def catalog_snapshot(query):
+    term = query.get('q', [''])[0]
+    targets = query.get('targets', [''])[0]
+    offset = int(query.get('_offset', ['0'])[0])
+    if term == 'limited':
+        return 429, 0, []
+    if (term, targets) in (('empty', 'title,description,tags'), ('"empty"', 'tagsExact')):
+        return 200, 0, []
+    if term == 'synthetic' and targets == 'title,description,tags':
+        total = 33
+    elif (term == '"synthetic"' and targets == 'tagsExact'
+          or term == '' and query.get('filters[contentId][0]') == [VIDEO_ID]):
+        total = 1
+    else:
+        return 400, 0, []
+    limit = int(query.get('_limit', ['1'])[0])
+    data = []
+    for row in range(offset, min(total, offset + limit)):
+        data.append({'contentId': f'sm{987650001 + row}', 'title': TITLE if row == 0 else f'Example {row + 1}',
+                     'description': 'Synthetic metadata and media', 'tags': 'synthetic media',
+                     'startTime': '2025-01-02T03:04:05+09:00', 'lengthSeconds': 8,
+                     'thumbnailUrl': f'https://{ART_HOST}{ART_PATH}'})
+    return 200, total, data
 
 
 def media(ffmpeg, root):
@@ -42,7 +82,7 @@ def media(ffmpeg, root):
 
 
 @contextmanager
-def upstream(files, denied=False, signed=False):
+def upstream(files, denied=False, signed=False, catalog=False):
     requests = []
     pairs = []
 
@@ -76,9 +116,21 @@ def upstream(files, denied=False, signed=False):
                 return self.send_error(400)
             if path == '/fixture/snapshot.search.nicovideo.jp/api/v2/snapshot/video/contents/search':
                 requests.append('search')
+                if catalog:
+                    query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    requests.append('catalog:' + ':'.join(query.get(key, [''])[0] for key in
+                                                          ('_sort', '_offset', 'targets')))
+                    code, total, rows = catalog_snapshot(query)
+                    body = {'meta': {'status': code, 'totalCount': total}, 'data': rows}
+                    return self.send(code, json.dumps(body).encode(), 'application/json')
                 data = {'meta': {'status': 200, 'totalCount': 1},
                         'data': [{'contentId': VIDEO_ID, 'title': TITLE, 'lengthSeconds': 8}]}
                 return self.send(200, json.dumps(data).encode(), 'application/json')
+            if catalog and path == f'/fixture/{ART_HOST}{ART_PATH}':
+                if self.headers.get('Cookie') or self.headers.get('Authorization'):
+                    return self.send_error(403)
+                requests.append('thumbnail')
+                return self.send(200, catalog_thumbnail(), 'image/png')
             if path == watch_path:
                 expected = 'user_session=synthetic-watch-session' if signed else None
                 if self.headers.get('Cookie') != expected:

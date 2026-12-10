@@ -23,6 +23,7 @@ struct LookupReply {
 	status   app.LookupStatus
 	videos   []app.Video
 	total    i64
+	next_offset ?int
 	finished u64
 }
 
@@ -98,6 +99,7 @@ fn load(client niconico.Client, req LookupRequest) !LookupReply {
 				status:   if page.videos.len == 0 { .empty } else { .ready }
 				videos:   page.videos.map(display_video(it))
 				total:    page.total
+				next_offset: page.next_offset
 				finished: time.sys_mono_now()
 			}
 		}
@@ -128,6 +130,7 @@ fn display_video(video niconico.Video) app.Video {
 		description: video.description
 		tags:        video.tags or { []string{} }
 		posted_at:   video.posted_at
+		thumbnail_url: video.thumbnail_url
 	}
 }
 

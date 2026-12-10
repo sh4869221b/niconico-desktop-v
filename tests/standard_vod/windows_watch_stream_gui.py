@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from windows_mf_gui import Probe, region_colors
 from windows_presentation import Desktop
-from windows_watch_gui import CUE_TIMES, media, upstream, wheel_down
+from windows_watch_gui import CUE_TIMES, VIDEO_ID, media, upstream, wheel_down
 
 
 def has_rows(probe, label, count):
@@ -40,16 +40,31 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
     try:
         catalog_hwnd = catalog.until(lambda: desk.window(process))
         desk.user.SetForegroundWindow(catalog_hwnd)
-        search = catalog.until(lambda: next(iter(catalog.rows('service-search')), None))
-        qx, qy, sx, sy, lx, ly, bx, by = map(int, search[:-1])
+        search = catalog.until(lambda: next(iter(catalog.rows('catalog-controls')), None))
+        qx, qy, sx, sy, lx, ly = map(int, search[:6])
         desk.click(catalog_hwnd, qx, qy)
         for ch in 'synthetic':
             desk.post(catalog_hwnd, 0x0102, ord(ch), 1)
         desk.click(catalog_hwnd, sx, sy)
-        catalog.until(lambda: has_rows(catalog, 'service-results', 1))
+        catalog.until(lambda: ['ready', '0', '32'] in catalog.rows('catalog-response') or None)
         desk.click(catalog_hwnd, lx, ly)
-        desk.click(catalog_hwnd, bx, by)
+        detail = catalog.until(lambda: next((row for row in catalog.rows('catalog-detail')
+                                             if row[0] == VIDEO_ID), None))
+        tx, ty, bx, by = map(int, detail[1:5])
+        assert detail[5:] == ['2025-01-02', '2']
+        catalog.until(lambda: ['1'] in catalog.rows('catalog-thumbnail') or None)
+        if signed:
+            desk.post(catalog_hwnd, 0x0100, 13, 0x001c0001)
+            desk.post(catalog_hwnd, 0x0101, 13, 0xc01c0001)
+            via = 'keyboard'
+        elif denied:
+            desk.click(catalog_hwnd, bx, by)
+            via = 'button'
+        else:
+            desk.click(catalog_hwnd, tx, ty)
+            via = 'thumbnail'
         first_child = catalog.until(lambda: next(iter(catalog.rows('gui-child')), None))
+        assert catalog.rows('catalog-play') == [[via, VIDEO_ID]]
         child = SimpleNamespace(pid=int(first_child[0]))
         hwnd = catalog.until(lambda: desk.window(child))
         assert hwnd != catalog_hwnd
@@ -124,11 +139,14 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
         desk.click(hwnd, cx, cy)
         catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
         assert desk.window(process) == catalog_hwnd and desk.window(child) is None
+        assert catalog.rows('catalog-detail')[-1][0] == VIDEO_ID
+        assert requests.count('search') == 1
         desk.user.SetForegroundWindow(catalog_hwnd)
         desk.click(catalog_hwnd, bx, by)
         catalog.until(lambda: has_rows(catalog, 'gui-child', 2))
         next_child = SimpleNamespace(pid=int(catalog.rows('gui-child')[-1][0]))
         assert next_child.pid != child.pid
+        assert catalog.rows('catalog-play')[-1] == ['button', VIDEO_ID]
         next_hwnd = catalog.until(lambda: desk.window(next_child))
         player.until(lambda: player.clock(lambda at, paused, seeking, ended: at >= .5 and not paused))
         desk.post(next_hwnd, 0x0010)
@@ -165,7 +183,7 @@ def main():
     for name, denied, signed in (('guest', False, False), ('denied', True, False), ('signed', False, True)):
         case = args.work / name
         case.mkdir()
-        with upstream(files, denied=denied, signed=signed) as (port, requests, pairs):
+        with upstream(files, denied=denied, signed=signed, catalog=True) as (port, requests, pairs):
             exercise(args.app, args.font, case, port, requests, pairs, denied=denied, signed=signed)
 
 
