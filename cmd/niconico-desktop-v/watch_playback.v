@@ -264,7 +264,7 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 		return
 	}
 	if player.gui != unsafe { nil } {
-		reports := player.gui.pump()
+		reports := player.gui.pump(mut player.view)
 		if player.gui.process == unsafe { nil } {
 			player.video = ''
 			player.reset(window)

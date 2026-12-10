@@ -14,6 +14,8 @@ struct GuiCommentViewport {
 }
 
 struct GuiWatchChild {
+	read_pipe voidptr
+	write_pipe voidptr
 mut:
 	generation u64
 	video string
@@ -31,10 +33,17 @@ mut:
 }
 
 fn run_gui_watch(font string) {
+	read_pipe := gui_watch_child_pipe(true)
+	write_pipe := gui_watch_child_pipe(false)
+	defer {
+		close_gui_watch_pipe(read_pipe)
+		close_gui_watch_pipe(write_pipe)
+	}
+	if read_pipe == unsafe { nil } || write_pipe == unsafe { nil } { return }
 	mut view := &GuiFoundation{
 		font: font
 		player: &FoundationView{remote: true, notice: '視聴許可を確認しています'}
-		watch: &GuiWatchChild{}
+		watch: &GuiWatchChild{read_pipe: read_pipe, write_pipe: write_pipe}
 	}
 	run_gui_foundation_window(mut view, 'NICO_GUI_WATCH_TRACE')
 }
@@ -42,7 +51,7 @@ fn run_gui_watch(font string) {
 fn (mut child GuiWatchChild) read_command() !GuiWatchCommand {
 	mut block := []u8{len: 4096}
 	for _ in 0 .. 9 {
-		count := read_gui_watch_input(mut block)!
+		count := read_gui_watch_pipe(child.read_pipe, mut block)!
 		if count == 0 { break }
 		child.input += block[..count].bytestr()
 		if child.input.len > gui_watch_packet + 3 {
@@ -63,7 +72,8 @@ fn (mut child GuiWatchChild) read_command() !GuiWatchCommand {
 			}
 			child.message.write_string(payload)
 			child.input = ''
-			write_gui_watch_report('nico-packet-accepted')
+			write_error := write_gui_watch_report(child.write_pipe, 'nico-packet-accepted')
+			if write_error != 0 { return error_with_code('player acknowledgement failed', int(write_error)) }
 			if complete {
 				child.in_message = false
 				data := child.message.str()
@@ -79,11 +89,13 @@ fn (mut child GuiWatchChild) read_command() !GuiWatchCommand {
 fn gui_apply_watch_commands(mut view GuiFoundation, mut window gui.Window) {
 	mut child := view.watch
 	cmd := child.read_command() or {
+		view.player.log('service-pipe-closed ${err.code()}')
 		view.player.clear()
 		sapp.quit()
 		return
 	}
 	if cmd.kind != '' {
+		view.player.log('service-command ${cmd.generation} ${cmd.kind}')
 		if cmd.kind == 'prepare' && cmd.generation > child.generation {
 			gui_prepare_watch(mut view, mut window, cmd)
 		} else if cmd.generation == child.generation && child.generation != 0 {
@@ -227,7 +239,7 @@ fn gui_watch_position(view &GuiFoundation) ?ResumeStream {
 
 fn gui_report_watch(view &GuiFoundation, kind string) {
 	report := GuiWatchReport{kind: kind, generation: view.watch.generation, resume: gui_watch_position(view)}
-	write_gui_watch_report('nico-player ' + json2.encode(report))
+	_ = write_gui_watch_report(view.watch.write_pipe, 'nico-player ' + json2.encode(report))
 }
 
 fn gui_request_watch_quality(_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {

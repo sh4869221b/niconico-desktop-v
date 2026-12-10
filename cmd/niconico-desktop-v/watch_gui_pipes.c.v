@@ -4,25 +4,53 @@ import os
 
 $if windows {
 	#include "@DIR/watch_gui_pipes.h"
-	fn C.nico_gui_read_stdin(voidptr, u32) i32
+	fn C.nico_gui_read_pipe(voidptr, voidptr, u32) i32
 	fn C.nico_gui_close_pipe(voidptr)
-	fn C.nico_gui_write_stdout(voidptr, u32)
+	fn C.nico_gui_duplicate_standard_pipe(u32) voidptr
+	fn C.nico_gui_write_pipe(voidptr, voidptr, u32) u32
 }
 
-fn write_gui_watch_report(line string) {
+fn gui_watch_child_pipe(input bool) voidptr {
 	$if windows {
-		packet := line + '\n'
-		C.nico_gui_write_stdout(packet.str, u32(packet.len))
+		return C.nico_gui_duplicate_standard_pipe(if input { u32(C.STD_INPUT_HANDLE) } else { u32(C.STD_OUTPUT_HANDLE) })
+	} $else {
+		return unsafe { nil }
 	}
 }
 
-fn read_gui_watch_input(mut buf []u8) !int {
+fn close_gui_watch_pipe(pipe voidptr) {
 	$if windows {
-		count := C.nico_gui_read_stdin(buf.data, u32(buf.len))
+		if pipe != unsafe { nil } { C.nico_gui_close_pipe(pipe) }
+	}
+}
+
+fn write_gui_watch_report(pipe voidptr, line string) u32 {
+	$if windows {
+		packet := line + '\n'
+		return C.nico_gui_write_pipe(pipe, packet.str, u32(packet.len))
+	} $else {
+		return 1
+	}
+}
+
+fn read_gui_watch_pipe(pipe voidptr, mut buf []u8) !int {
+	$if windows {
+		count := C.nico_gui_read_pipe(pipe, buf.data, u32(buf.len))
 		if count < 0 {
 			return error('player pipe closed')
 		}
 		return int(count)
+	} $else {
+		return error('player pipe unavailable')
+	}
+}
+
+fn read_gui_watch_report(process &os.Process) !string {
+	$if windows {
+		data := unsafe { &os.WProcess(process.wdata) }
+		mut buf := []u8{len: 4096}
+		count := read_gui_watch_pipe(data.child_stdout_read, mut buf)!
+		return buf[..count].bytestr()
 	} $else {
 		return error('player pipe unavailable')
 	}

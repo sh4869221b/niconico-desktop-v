@@ -120,7 +120,7 @@ fn (mut host GuiWatchHost) send(command GuiWatchCommand) {
 	}
 }
 
-fn (mut host GuiWatchHost) pump() []GuiWatchReport {
+fn (mut host GuiWatchHost) pump(mut view FoundationView) []GuiWatchReport {
 	mut process := host.process
 	if process == unsafe { nil } { return []GuiWatchReport{} }
 	if !process.is_alive() {
@@ -128,7 +128,7 @@ fn (mut host GuiWatchHost) pump() []GuiWatchReport {
 		return []GuiWatchReport{}
 	}
 	_ = process.stderr_read()
-	host.input += process.stdout_read()
+	host.input += read_gui_watch_report(process) or { '' }
 	if host.input.len > 65_536 {
 		host.stop()
 		return []GuiWatchReport{}
@@ -138,6 +138,7 @@ fn (mut host GuiWatchHost) pump() []GuiWatchReport {
 		line := host.input.all_before('\n').trim_right('\r')
 		host.input = host.input.all_after('\n')
 		if line == 'nico-packet-accepted' {
+			view.log('gui-packet-accepted ${host.generation}')
 			host.expect_ack = false
 		} else if line.starts_with('nico-player ') {
 			report := json2.decode[GuiWatchReport](line.all_after(' ')) or { continue }
@@ -155,9 +156,11 @@ fn (mut host GuiWatchHost) pump() []GuiWatchReport {
 		host.transmit = ''
 		host.offset = 0
 		if host.controls.len != 0 {
+			view.log('gui-send ${host.generation} ${host.controls[0].kind}')
 			host.transmit = json2.encode(host.controls[0])
 			host.controls.delete(0)
 		} else if timeline := host.timeline {
+			view.log('gui-send ${host.generation} comments')
 			host.transmit = json2.encode(timeline)
 			host.timeline = none
 		}
