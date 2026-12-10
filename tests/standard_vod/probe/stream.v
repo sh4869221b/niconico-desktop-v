@@ -3,7 +3,7 @@ module main
 import media
 import os
 
-fn run_stream(root string, output_dir string, profile ProbeVideo, allow_tail bool, linear_edit bool) ! {
+fn run_stream(root string, output_dir string, profile ProbeVideo, allow_tail bool, linear_edit bool, soak bool) ! {
 	master := read_playlist(root, 'master.m3u8')!
 	name := if profile.height != 360 { 'audio_1' } else { 'Tone' }
 	selection := media.select_split_vod(master, 0, name)!
@@ -30,10 +30,19 @@ fn run_stream(root string, output_dir string, profile ProbeVideo, allow_tail boo
 	mut blocked, mut sink_peak, mut combined_peak := 0, 0, 0
 	mut held_peak := 0
 	mut retried := 0
+	mut last_video_segment := ''
+	picture_limit := if soak { max_soak_video_pictures } else { max_probe_video_pictures }
+	audio_limit := if soak { max_soak_audio_units } else { max_probe_audio_units }
 	for {
 		slots := media.split_vod_video_budget - sink.len
 		prior := stream.stats()
-		event := stream.pull(slots)!
+		event := stream.pull(slots) or {
+			if soak {
+				failed := stream.stats()
+				return error('stage=pull last_video=${last_video_segment} video_decoded=${failed.video_decoded} video_emitted=${video_count} audio_emitted=${audio_count}: ${err.msg()}')
+			}
+			return err
+		}
 		match event {
 			media.VodStreamNeed {
 				before := stream.stats()
@@ -57,7 +66,12 @@ fn run_stream(root string, output_dir string, profile ProbeVideo, allow_tail boo
 						audio_stalls++
 					}
 				}
-				data := read_pending_fragment(root, &stream, event)!
+				data := read_pending_fragment(root, &stream, event) or {
+					if soak {
+						return error('stage=read codec=${event.codec} fragment=${event.segment.uri} video_decoded=${before.video_decoded} video_emitted=${video_count} audio_emitted=${audio_count}: ${err.msg()}')
+					}
+					return err
+				}
 				if later {
 					mut rejected := false
 					stream.supply(event, data[..data.len - 1]) or { rejected = true }
@@ -65,8 +79,14 @@ fn run_stream(root string, output_dir string, profile ProbeVideo, allow_tail boo
 					check(stream.stats() == before, 'decoders advanced on rejected fragment')!
 					retried++
 				}
-				stream.supply(event, data)!
+				stream.supply(event, data) or {
+					if soak {
+						return error('stage=supply codec=${event.codec} fragment=${event.segment.uri} video_decoded=${before.video_decoded} video_emitted=${video_count} audio_emitted=${audio_count}: ${err.msg()}')
+					}
+					return err
+				}
 				if is_video {
+					last_video_segment = event.segment.uri
 					video_requests++
 				} else {
 					audio_requests++
@@ -106,7 +126,7 @@ fn run_stream(root string, output_dir string, profile ProbeVideo, allow_tail boo
 				packets.writeln('video,${event.dts},${frame.pts},${event.duration}')!
 				pictures.writeln('${frame.pts} ${picture_digest_at_size(frame, profile.width, profile.height)!}')!
 				video_count++
-				check(video_count <= max_probe_video_pictures, 'probe picture count exceeded')!
+				check(video_count <= picture_limit, 'probe picture count exceeded')!
 			}
 			media.VodStreamAudio {
 				frame := event.frame
@@ -119,7 +139,7 @@ fn run_stream(root string, output_dir string, profile ProbeVideo, allow_tail boo
 					write_pcm(mut audio_out, frame, mut pcm)!
 				}
 				audio_count++
-				check(audio_count <= max_probe_audio_units, 'probe AAC unit count exceeded')!
+				check(audio_count <= audio_limit, 'probe AAC unit count exceeded')!
 			}
 			media.VodStreamEnd {
 				stats := stream.stats()

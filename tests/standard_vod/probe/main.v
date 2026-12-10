@@ -191,7 +191,34 @@ fn native_probe_video(height int, compat bool, large_hd_fragments bool) ProbeVid
 	}
 }
 
+// Linux wait4 can include the parent image's RSS before exec. Read the
+// probe's own high-water mark so even admission-only stops are measurable.
+fn print_soak_rss() {
+	$if linux {
+		status := os.read_file('/proc/self/status') or { return }
+		for line in status.split_into_lines() {
+			if line.starts_with('VmHWM:') {
+				fields := line.fields()
+				if fields.len == 3 {
+					println('peak_rss_KiB=${fields[1]}')
+				}
+				return
+			}
+		}
+	}
+}
+
 fn main() {
+	if os.args.len == 4 && os.args[1] in ['--decode-prefix-720p', '--decode-prefix-1080p',
+		'--decode-prefix-720p-512', '--decode-prefix-1080p-512'] {
+		height := if os.args[1].contains('720p') { 720 } else { 1080 }
+		run_decode_prefix(os.real_path(os.args[2]), os.args[3],
+			native_probe_video(height, true, os.args[1].ends_with('-512'))) or {
+			eprintln(err.msg())
+			exit(1)
+		}
+		return
+	}
 	if os.args.len > 1 && os.args[1] in ['--seek', '--seek-linear-edits',
 		'--seek-linear-edits-720p', '--seek-linear-edits-1080p',
 		'--seek-linear-edits-720p-512', '--seek-linear-edits-1080p-512'] {
@@ -213,8 +240,10 @@ fn main() {
 	}
 	mode := if os.args.len == 4 { os.args[1] } else { '' }
 	hd_height := match mode {
-		'--stream-native-720p', '--stream-native-720p-strict', '--stream-native-720p-512' { 720 }
-		'--stream-native-1080p', '--stream-native-1080p-strict', '--stream-native-1080p-512' { 1080 }
+		'--stream-native-720p', '--stream-native-720p-strict', '--stream-native-720p-512',
+		'--soak-720p', '--soak-720p-512' { 720 }
+		'--stream-native-1080p', '--stream-native-1080p-strict', '--stream-native-1080p-512',
+		'--soak-1080p', '--soak-1080p-512' { 1080 }
 		else { 0 }
 	}
 	linear_edit := mode == '--stream-native-480p-linear-edit' || hd_height != 0
@@ -235,9 +264,16 @@ fn main() {
 	root := os.real_path(os.args[arg])
 	output := os.args[arg + 1]
 	if streaming {
-		run_stream(root, output, profile, allow_tail, linear_edit) or {
+		soak := mode.starts_with('--soak-')
+		run_stream(root, output, profile, allow_tail, linear_edit, soak) or {
+			if soak {
+				print_soak_rss()
+			}
 			eprintln(err.msg())
 			exit(1)
+		}
+		if soak {
+			print_soak_rss()
 		}
 	} else {
 		run(root, output) or {
