@@ -14,13 +14,15 @@ def check_path_field(env, window, trace, controls):
     _, path_x, path_y, open_x, open_y, *_ = controls.split()
     path = 'synthetic-same-frame-input.mp4'
     for args in (['windowfocus', window, 'mousemove', '--window', window, path_x, path_y, 'click', '1'],
-                 ['type', '--delay', '0', path],
+                 ['type', '--delay', '0', path + 'x'],
+                 ['key', 'BackSpace', 'Return'],
                  ['mousemove', '--window', window, open_x, open_y, 'click', '1']):
         subprocess.run(['xdotool', *args], env=env, check=True, timeout=4)
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
         rows = trace.read_text(encoding='utf-8').splitlines()
-        if f'mf-open-request {len(path)}' in rows:
+        requests = [line for line in rows if line.startswith('mf-open-request ')]
+        if requests == [f'mf-open-request {len(path)}'] * 2:
             return
         time.sleep(.05)
     raise AssertionError(f'path field and Open button did not process the input: {rows[-12:]}')

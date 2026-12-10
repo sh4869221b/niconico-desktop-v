@@ -122,7 +122,8 @@ def main():
                 for _ in range(3):
                     desktop.post(hwnd, 0x0100, 8, 0x000e0001)  # Backspace scancode
                 desktop.post(hwnd, 0x0100, 13, 0x001c0001)
-                check.until(lambda: True if check.rows('mf-open-request')[-1:] == [[str(len(path))]] else None, 2)
+                requests = [[str(len(path) + 3)], [str(len(path))]]
+                check.until(lambda: True if check.rows('mf-open-request') == requests else None, 2)
             elif not args.gui_player:
                 desktop.click(hwnd, path_x, path_y)
                 for ch in str(args.fixture):
