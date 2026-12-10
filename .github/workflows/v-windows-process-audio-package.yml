@@ -1,0 +1,62 @@
+name: Windows process audio verification tool
+
+on:
+  push:
+    branches: [verify/v053-wasapi-probe-20261210]
+
+permissions:
+  contents: read
+
+jobs:
+  tool:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the original source and build standalone x64 tool
+        shell: pwsh
+        run: |
+          $source = 'tests/standard_vod/windows_process_audio.cpp'
+          $sourceHash = '1f1083ee036b4a605aa7c46a1c50155ab35bd428efb37e08ec19ab8be4053150'
+          if ((Get-FileHash -Algorithm SHA256 $source).Hash -ine $sourceHash) { throw 'Unexpected probe source' }
+          $out = Join-Path $env:RUNNER_TEMP 'process-audio-package'
+          New-Item -ItemType Directory $out | Out-Null
+          $exe = Join-Path $out 'process-audio.exe'
+          $obj = Join-Path $env:RUNNER_TEMP 'process-audio.obj'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual C++ tools unavailable' }
+          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          $command = 'call "{0}" -arch=x64 && cl /nologo /EHsc /O2 /MT /Fo"{1}" /Fe"{2}" "{3}" ole32.lib mmdevapi.lib' -f $dev, $obj, $exe, $source
+          cmd.exe /d /c $command
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
+          & $exe
+          if ($LASTEXITCODE -ne 1) { throw 'Probe must require a PID' }
+          @(
+            'Windows x64: .\process-audio.exe <test-app-PID>'
+            'Select the PID of the NiconicoDesktopV test process that is already playing.'
+            'Captures that process tree for approximately 1.2 seconds and prints only stereo frame totals, nonzero frames and peak amplitude.'
+            'No microphone, global system capture, PCM file, installation or audio setting changes.'
+            'Exit 0: nonzero samples; 2: no nonzero samples; 1: input or initialization failure.'
+            'Positive samples show data in the software output path. Physical audibility is a separate observation.'
+            'Original verified app commit: 05d074676786e2a2e63811b62de3a02e9a90cb20'
+            "Verification checkout: $env:GITHUB_SHA"
+            "C++ source SHA-256: $sourceHash"
+          ) | Set-Content -Encoding utf8 (Join-Path $out 'README.txt')
+          $exeHash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          "$exeHash  process-audio.exe" | Set-Content -Encoding utf8 (Join-Path $out 'SHA256SUMS.txt')
+          Write-Output "Probe executable SHA-256 $exeHash"
+      - name: Upload standalone tool and provenance
+        id: probe
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Windows-x64-process-audio-probe
+          path: ${{ runner.temp }}/process-audio-package/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record archive SHA-256
+        shell: pwsh
+        run: |
+          "Archive SHA-256: ${{ steps.probe.outputs.artifact-digest }}" >> $env:GITHUB_STEP_SUMMARY
