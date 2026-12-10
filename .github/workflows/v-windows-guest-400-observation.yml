@@ -1,0 +1,28 @@
+name: Windows anonymous watch request classification
+
+on:
+  push:
+    branches: [verify/v053-guest-400-20261210]
+
+permissions:
+  contents: read
+
+jobs:
+  guest:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run the unchanged V watch transaction and classify each direct HTTPS response
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -B tools/toolchain/development.py setup
+          $env:Path = "C:\mingw64\bin;" + $env:Path
+          $exe = Join-Path $env:RUNNER_TEMP 'guest-400-observation.exe'
+          python -B tools/toolchain/development.py v -- -cc gcc -o $exe tests/standard_vod/windows_guest_400_observation.v
+          python -c "import subprocess,sys; sys.exit(subprocess.run([sys.argv[1]], timeout=55).returncode)" $exe
