@@ -194,7 +194,7 @@ fn (mut s SplitVodStream) save_boundary_preroll(data []u8, boundary VodSeekAudio
 	mut cursor := s.audio
 	cursor.index = s.seek.audio_index - 1
 	samples := cursor.demux_from(data, true)!
-	vod_sample_order(samples, .aac, s.aac.config.rate)!
+	vod_sample_order(samples, .aac, s.aac.config.rate, false)!
 	last := samples.last()
 	if last.pts + i64(last.duration) != boundary.start
 		|| last.dts + i64(last.duration) != boundary.start {

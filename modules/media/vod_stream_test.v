@@ -9,16 +9,41 @@ fn test_vod_stream_checks_picture_reorder_budget_on_compressed_metadata() ! {
 			pts: i64(split_vod_video_budget - i)
 		}
 	}
-	order := vod_sample_order(samples[..split_vod_video_budget], .avc, 0)!
+	order := vod_sample_order(samples[..split_vod_video_budget], .avc, 0, false)!
 	assert order[0].decode_index == split_vod_video_budget - 1
-	if _ := vod_sample_order(samples, .avc, 0) {
+	if _ := vod_sample_order(samples, .avc, 0, false) {
 		assert false
 	}
 }
 
 fn test_vod_stream_requires_whole_aac_at_native_scale() ! {
-	assert vod_sample_order([Sample{ timescale: 90000, duration: 1920 }], .aac, 48000)!.len == 1
-	if _ := vod_sample_order([Sample{ timescale: 90000, duration: 1919 }], .aac, 48000) {
+	assert vod_sample_order([Sample{ timescale: 90000, duration: 1920 }], .aac, 48000, false)!.len == 1
+	if _ := vod_sample_order([Sample{ timescale: 90000, duration: 1919 }], .aac, 48000, false) {
+		assert false
+	}
+}
+
+fn test_vod_stream_short_aac_is_only_a_terminal_native_scale_unit() ! {
+	short := Sample{
+		timescale: 48000
+		duration: 16
+	}
+	whole := Sample{
+		timescale: 48000
+		duration: 1024
+	}
+	assert vod_sample_order([whole, short], .aac, 48000, true)!.len == 2
+	for samples in [
+		[short, whole],
+		[Sample{ ...short, timescale: 90000 }],
+		[Sample{ ...short, duration: 0 }],
+		[Sample{ ...short, duration: 1025 }],
+	] {
+		if _ := vod_sample_order(samples, .aac, 48000, true) {
+			assert false
+		}
+	}
+	if _ := vod_sample_order([whole, short], .aac, 48000, false) {
 		assert false
 	}
 }

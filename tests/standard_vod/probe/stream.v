@@ -3,12 +3,19 @@ module main
 import media
 import os
 
-fn run_stream(root string, output_dir string) ! {
+fn run_stream(root string, output_dir string, native_480p bool, allow_tail bool) ! {
 	master := read_playlist(root, 'master.m3u8')!
-	selection := media.select_split_vod(master, 0, 'Tone')!
+	name := if native_480p { 'audio_1' } else { 'Tone' }
+	selection := media.select_split_vod(master, 0, name)!
 	video := open_lane(root, selection.video_uri, .avc)!
 	audio := open_lane(root, selection.audio_uri, .aac)!
-	mut stream := media.new_split_vod_stream(video, audio)!
+	mut stream := media.new_split_vod_stream_with_options(video, audio, media.SplitVodStreamOptions{
+		avc: media.AvcDecoderOptions{
+			allow_avc_480p: native_480p
+			allow_x264_cabac_padding_bit: native_480p
+		}
+		allow_short_final_aac: allow_tail
+	})!
 	check(!os.exists(output_dir) && !os.is_link(output_dir), 'output directory must be new')!
 	os.mkdir(output_dir, mode: 0o700)!
 	mut packets := os.create(os.join_path(output_dir, 'packets.csv'))!
@@ -99,14 +106,21 @@ fn run_stream(root string, output_dir string) ! {
 				check(combined_peak <= media.split_vod_video_budget,
 					'combined picture budget exceeded')!
 				packets.writeln('video,${event.dts},${frame.pts},${event.duration}')!
-				pictures.writeln('${frame.pts} ${picture_digest(frame)!}')!
+				width, height := if native_480p { 854, 480 } else { 640, 360 }
+				pictures.writeln('${frame.pts} ${picture_digest_at_size(frame, width, height)!}')!
 				video_count++
 				check(video_count <= max_probe_video_pictures, 'probe picture count exceeded')!
 			}
 			media.VodStreamAudio {
 				frame := event.frame
 				packets.writeln('audio,${event.dts},${frame.pts},${event.duration}')!
-				write_pcm(mut audio_out, frame, mut pcm)!
+				if allow_tail && event.duration < 1024 {
+					check(frame.timescale == 48000 && frame.sample_rate == 48000 && frame.channels == 2
+						&& frame.pcm.len == int(event.duration) * frame.channels, 'invalid final AAC PCM length')!
+					write_pcm_slice(mut audio_out, frame.pcm, mut pcm)!
+				} else {
+					write_pcm(mut audio_out, frame, mut pcm)!
+				}
 				audio_count++
 				check(audio_count <= max_probe_audio_units, 'probe AAC unit count exceeded')!
 			}

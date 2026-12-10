@@ -65,12 +65,14 @@ mut:
 	decoded int
 }
 
-fn vod_sample_order(samples []Sample, codec Codec, rate int) ![]VodSampleOrder {
+fn vod_sample_order(samples []Sample, codec Codec, rate int, allow_short_final_aac bool) ![]VodSampleOrder {
 	mut order := []VodSampleOrder{cap: samples.len}
 	for i, sample in samples {
 		if codec == .aac
 			&& u64(sample.duration) * u64(rate) != u64(sample.timescale) * aac_frame_samples {
-			return error('split VOD streaming requires whole AAC access units')
+			if !allow_short_final_aac || i != samples.len - 1 || !vod_short_aac_tail(sample, rate) {
+				return error('split VOD streaming requires whole AAC access units')
+			}
 		}
 		order << VodSampleOrder{i, sample.pts}
 	}
@@ -89,12 +91,25 @@ fn vod_sample_order(samples []Sample, codec Codec, rate int) ![]VodSampleOrder {
 	return order
 }
 
+// A short presentation interval still wraps a complete decodable AAC access unit.
+fn vod_short_aac_tail(sample Sample, rate int) bool {
+	return sample.timescale == u32(rate) && sample.duration > 0 && sample.duration < aac_frame_samples
+}
+
 struct VodQueuedPicture {
 	decode_index int
 	frame        VideoFrame
 }
 
+pub struct SplitVodStreamOptions {
+pub:
+	avc AvcDecoderOptions
+	// For linear playback, present only the declared PCM prefix of a short final AAC unit.
+	allow_short_final_aac bool
+}
+
 pub struct SplitVodStream {
+	allow_short_final_aac bool
 mut:
 	video         SplitVodRendition
 	audio         SplitVodRendition
@@ -123,15 +138,22 @@ pub fn new_split_vod_stream(video SplitVodRendition, audio SplitVodRendition) !S
 // new_split_vod_stream_with_avc_options opens the same bounded stream with an explicit AVC policy.
 pub fn new_split_vod_stream_with_avc_options(video SplitVodRendition, audio SplitVodRendition,
 	options AvcDecoderOptions) !SplitVodStream {
+	return new_split_vod_stream_with_options(video, audio, SplitVodStreamOptions{avc: options})
+}
+
+// new_split_vod_stream_with_options enables explicit streaming policies.
+pub fn new_split_vod_stream_with_options(video SplitVodRendition, audio SplitVodRendition,
+	options SplitVodStreamOptions) !SplitVodStream {
 	if video.index != 0 || audio.index != 0 {
 		return error('split VOD streaming needs two fresh renditions')
 	}
-	avc := new_avc_decoder_with_options(video.track()!, options)!
+	avc := new_avc_decoder_with_options(video.track()!, options.avc)!
 	aac := new_aac_decoder(audio.track()!)!
 	if video.playlist.segments[0].discontinuity_sequence != audio.playlist.segments[0].discontinuity_sequence {
 		return error('split VOD renditions have different discontinuity sequences')
 	}
 	return SplitVodStream{
+		allow_short_final_aac: options.allow_short_final_aac
 		video: video
 		audio: audio
 		avc:   avc
@@ -302,7 +324,7 @@ pub fn (mut s SplitVodStream) supply(need VodStreamNeed, data []u8) ! {
 			cursor.index = s.seek.video_index
 		}
 		samples := cursor.demux_from(data, s.seek.video_pending || cursor.index == 0)!
-		order := vod_sample_order(samples, .avc, 0)!
+		order := vod_sample_order(samples, .avc, 0, false)!
 		if s.seek.video_pending {
 			s.seek.video_start = vod_seek_verify_video(samples, order, s.avc.length_size,
 				s.seek.target)!
@@ -337,7 +359,8 @@ fn (mut s SplitVodStream) supply_audio(data []u8) ! {
 		cursor.index = s.seek.audio_index
 	}
 	samples := cursor.demux_from(data, s.seek.audio_pending || cursor.index == 0)!
-	order := vod_sample_order(samples, .aac, s.aac.config.rate)!
+	allow_tail := s.allow_short_final_aac && s.seek.generation == 0 && cursor.next_segment() == none
+	order := vod_sample_order(samples, .aac, s.aac.config.rate, allow_tail)!
 	mut next := 0
 	if s.seek.audio_pending {
 		next = s.seek_audio_index(samples)!
@@ -428,7 +451,15 @@ fn (mut s SplitVodStream) pull_audio() !VodStreamEvent {
 	}
 	s.audio_decoded++
 	s.advance_audio_chunk()
-	return VodStreamAudio{frame, sample.dts, sample.duration}
+	presented := if s.allow_short_final_aac && vod_short_aac_tail(sample, frame.sample_rate) {
+		AudioFrame{
+			...frame
+			pcm: frame.pcm[..int(sample.duration) * frame.channels]
+		}
+	} else {
+		frame
+	}
+	return VodStreamAudio{presented, sample.dts, sample.duration}
 }
 
 fn (mut s SplitVodStream) advance_audio_chunk() {

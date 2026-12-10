@@ -51,8 +51,13 @@ struct PictureDigest {
 }
 
 fn picture_digest(frame media.VideoFrame) !string {
-	check(frame.width == 640 && frame.height == 360 && frame.y.len == 230400
-		&& frame.cb.len == 57600 && frame.cr.len == 57600, 'unexpected AVC frame format')!
+	return picture_digest_at_size(frame, 640, 360)
+}
+
+fn picture_digest_at_size(frame media.VideoFrame, width int, height int) !string {
+	size := width * height
+	check(frame.width == width && frame.height == height && frame.y.len == size
+		&& frame.cb.len == size / 4 && frame.cr.len == size / 4, 'unexpected AVC frame format')!
 	mut digest := sha256.new()
 	digest.write(frame.y)!
 	digest.write(frame.cb)!
@@ -155,16 +160,19 @@ fn main() {
 		}
 		return
 	}
-	streaming := os.args.len == 4 && os.args[1] == '--stream'
+	mode := if os.args.len == 4 { os.args[1] } else { '' }
+	allow_tail := mode == '--stream-native-480p-tail'
+	native_480p := allow_tail || mode == '--stream-native-480p'
+	streaming := mode == '--stream' || native_480p
 	arg := if streaming { 2 } else { 1 }
 	if os.args.len != arg + 2 || !os.is_dir(os.args[arg]) {
-		eprintln('usage: standard_vod_probe [--stream] /path/to/generated/fixture /path/to/new/output-directory')
+		eprintln('usage: standard_vod_probe [--stream|--stream-native-480p|--stream-native-480p-tail] /path/to/generated/fixture /path/to/new/output-directory')
 		exit(2)
 	}
 	root := os.real_path(os.args[arg])
 	output := os.args[arg + 1]
 	if streaming {
-		run_stream(root, output) or {
+		run_stream(root, output, native_480p, allow_tail) or {
 			eprintln(err.msg())
 			exit(1)
 		}
