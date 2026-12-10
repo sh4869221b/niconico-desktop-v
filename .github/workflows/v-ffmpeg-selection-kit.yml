@@ -1,0 +1,105 @@
+name: V D3D11VA selection encrypted handoff
+
+on:
+  push:
+    branches: [feat/v053-ffmpeg-d3d11va-selection-kit-20261210]
+
+permissions:
+  contents: read
+
+jobs:
+  private-transport:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e38e981b4f602e78fe72450288e105682fbdaf13
+          persist-credentials: false
+      -
+        name: Expose the existing GCC and install the experimental text stack
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $gcc = 'C:\mingw64\bin\gcc.exe'
+          if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected the existing Windows x64 GCC' }
+          & $gcc --version
+          $bash = 'C:\msys64\usr\bin\bash.exe'
+          & $bash -lc 'pacman --noconfirm -Sy --needed mingw-w64-x86_64-pango mingw-w64-x86_64-freetype mingw-w64-x86_64-pkgconf'
+          & $bash -lc 'pacman -Q mingw-w64-x86_64-pango mingw-w64-x86_64-freetype mingw-w64-x86_64-pkgconf'
+          $msys = 'C:\msys64\mingw64'
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value "$msys\bin"
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value 'C:\mingw64\bin'
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PKG_CONFIG_LIBDIR=$msys\lib\pkgconfig;$msys\share\pkgconfig"
+      - name: Build the official GUI D3D11 local player
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne 'e38e981b4f602e78fe72450288e105682fbdaf13') { throw 'Unexpected source revision' }
+          if ((Get-Command gcc).Source -ne 'C:\mingw64\bin\gcc.exe') { throw 'The GCC selection changed' }
+          & 'C:\msys64\mingw64\bin\pkg-config.exe' --modversion freetype2 pango pangoft2 harfbuzz fribidi fontconfig
+          $toolchain = Join-Path $env:RUNNER_TEMP 'v053-gui'
+          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+          $tool = 'tools/toolchain/development.py'
+          python -B $tool --root $toolchain setup --gui-player
+          python -B $tool --root $toolchain v -- -prod -arch amd64 -cc gcc tests/toolchain/windows_abi_test.v
+          python -B $tool --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe
+      - name: Seal the diagnostic executable before upload
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $exe = Join-Path $root 'NiconicoDesktopV.exe'
+          $cert = Join-Path $root 'public-recipient.pem'
+          @'
+          -----BEGIN CERTIFICATE-----
+          MIIEMzCCApugAwIBAgIUU/qCTpC5AU6cKfn+itwQNinLvzkwDQYJKoZIhvcNAQEL
+          BQAwKTEnMCUGA1UEAwweTmljbyBWIHNlbGVjdGlvbiBraXQgdHJhbnNwb3J0MB4X
+          DTI2MTIxMDIwMzIzMFoXDTI2MTIxMTIwMzIzMFowKTEnMCUGA1UEAwweTmljbyBW
+          IHNlbGVjdGlvbiBraXQgdHJhbnNwb3J0MIIBojANBgkqhkiG9w0BAQEFAAOCAY8A
+          MIIBigKCAYEA3Zr5AMVxYmc5v7CHOzu9kVj4eilzBOQjmGyUkiQ7ZqPQ/NFcfJ9E
+          JiJ/AiyJkz+e1hyCRm+KOEirjFgBoTsPtOgS6mvsNdpZouBGTJkLkZstAHVgoPl4
+          p2jkFtUG4U1xkYSJoJQ1Gvpg/5Grb6Xc/4Vc7tFb8zHm4y2astsVdfrEnoTRHS//
+          jyyVeHBN2pRoSYLQUv7u5ITRVWFqLr/f4lqIsun9Arz7Tkp3rHjlKgx/lnmzHeY+
+          W7WhV7hAt7YSmn2xb57EELt3GGXHL/woMGZowX8O4vlCdLzfgTT1XW5E91PQLt8b
+          8nzM3fSc+n6Rfnm6pidG4FipZg9ntDGpstA/761iAZZEVyZLZ3wHKwMPfHCEW8J7
+          0zZv3+St+a1+zPaJ+hzSEOCk8CyuZ54CPzoL/TNWSmB2sBKwJcNLkqRr3mGWNCKW
+          9DfyesQlQZ7tWa6Cd0likdZ0OrYf6jiic8UJ7CxHaEQyVdQ0r8+clTauaMlz6bIE
+          PTFvtFWDsvVvAgMBAAGjUzBRMB0GA1UdDgQWBBQLvBOmfv/3DdaM84NQOzXDY/d1
+          WDAfBgNVHSMEGDAWgBQLvBOmfv/3DdaM84NQOzXDY/d1WDAPBgNVHRMBAf8EBTAD
+          AQH/MA0GCSqGSIb3DQEBCwUAA4IBgQADbsbgrEUyibkWX6c19PColzTp2x79NZnS
+          A4WIJ494MDFt9aspjnwFFSoN+hBZjFJq3cLHhKCVI1Z5g+7oKZW1xQLtnu3KYU4/
+          3MqwEsT6xrn1wkPWEg8I7/IkSGvmRj8mlqbiZwRcmsKf5XhkdgjlBauHqtUSXHVX
+          X5aoVtHfX7TEWy//W9Taim2Ev+8lgMeI6voG6gCp31M8uvuUanDDE9eej/uty2mI
+          KOSq8L9mZ0I3qzHOshBRqkImCGgSq98gO2S5mqjWr/s4Iax4LHGdC6WISQN5+zRZ
+          msl2kVWp0aRR9Z9k5Ro1O+cVXBs3MK1VewM5/APv9y4tRoPchlESc4loiPCN9ueG
+          GlFz5TxKqXcwCvrtisPttdnT338OSyACZ64QOKrr+DxTVbX6IIQcC/vRkG/71omA
+          sfG1lykM4rTzYw+ZeqLFMXocdfH11Ee85IN60Rs+WsHVnfw5kj5cfcNJGXS8pmq1
+          xuENtrCwzH0UJ1tc2I/eZ8kV9fkl4xI=
+          -----END CERTIFICATE-----
+          '@ | Set-Content -LiteralPath $cert -Encoding ascii
+          $crypto = @('C:\Program Files\Git\usr\bin\openssl.exe', 'C:\Program Files\Git\mingw64\bin\openssl.exe', 'C:\msys64\mingw64\bin\openssl.exe') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (!$crypto) { throw 'OpenSSL unavailable' }
+          $out = Join-Path $root 'ffmpeg-selection-kit.cms'
+          & $crypto cms -encrypt -binary -aes-256-gcm -in $exe -outform DER -out $out $cert
+          if (!(Test-Path $out) -or (Get-Item $out).Length -le (Get-Item $exe).Length) { throw 'Missing or invalid encrypted envelope' }
+          $digest = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "Private executable SHA-256: $digest"
+          & 'C:\mingw64\bin\objdump.exe' -p $exe | Select-String 'DLL Name'
+      - name: Upload ciphertext alone
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ffmpeg-selection-kit-sealed
+          path: ${{ runner.temp }}/ffmpeg-selection-kit.cms
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+
+
+      - name: Parse the benchmark sampler in Windows PowerShell
+        run: |
+          $errors = $null
+          $tokens = $null
+          $sampler = (Resolve-Path 'tests/standard_vod/windows_ffmpeg_trial_counters.ps1').Path
+          [System.Management.Automation.Language.Parser]::ParseFile($sampler, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -ne 0) { throw ($errors | Out-String) }
