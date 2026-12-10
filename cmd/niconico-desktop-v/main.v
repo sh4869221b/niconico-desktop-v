@@ -528,6 +528,9 @@ fn (mut desktop Desktop) poll_lookups(window &ui.Window) {
 				desktop.library.panel = .results
 			}
 			desktop.refresh_results(window)
+			if desktop.service_probe {
+				desktop.watch_player.view.log('service-results ${result.videos.len}')
+			}
 		} else {
 			desktop.refresh_search_status(window)
 		}

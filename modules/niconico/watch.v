@@ -154,7 +154,7 @@ fn (c WatchClient) request(method http.Method, target string, body string, extra
 	session string, signed_watch bool) !http.Response {
 	mut header := http.Header{}
 	header.add(.accept_encoding, 'identity')
-	header.add(.accept, 'application/json')
+	header.add(.accept, '*/*')
 	header.add(.referer, watch_origin + '/')
 	header.add_custom('Origin', watch_origin)!
 	header.add_custom('X-Frontend-ID', '6')!

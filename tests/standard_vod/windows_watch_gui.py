@@ -144,10 +144,8 @@ def exercise(app, font, work, port, requests, pairs):
         for ch in 'synthetic':
             desktop.post(hwnd, 0x0102, ord(ch), 1)
         desktop.click(hwnd, sx, sy)
-        check.until(lambda: True if 'search' in requests else None)
-        # Clicking again after publishing results is harmless while the row is not yet present.
-        import time
-        time.sleep(.35)
+        check.until(lambda: True if check.rows('service-results') == [['1']] else None)
+        assert 'search' in requests
         desktop.click(hwnd, lx, ly)
         desktop.click(hwnd, bx, by)
         controls = check.until(lambda: next(iter(check.rows('service-controls')), None))
@@ -160,10 +158,15 @@ def exercise(app, font, work, port, requests, pairs):
         check.until(lambda: check.clock(lambda at, paused, seeking, ended: paused and not ended))
         desktop.click(hwnd, rx + int(rw * .5), ry)
         seek = check.until(lambda: check.clock(lambda at, paused, seeking, ended: 3 < at < 5 and paused and not seeking))
+        last_clock = len(check.rows('mf-clock'))
         desktop.click(hwnd, qx, qy)
-        check.until(lambda: True if len(pairs) >= 2 else None)
-        assert pairs[:2] == [[['v-low', 'a'], ['v-high', 'a']], [['v-low', 'a']]], pairs
-        check.until(lambda: check.clock(lambda at, paused, seeking, ended: paused and not seeking and abs(at - seek) < .3))
+        check.until(lambda: True if len(check.rows('service-open')) == 2 else None)
+        assert pairs == [[['v-low', 'a'], ['v-high', 'a']], [['v-low', 'a']]], pairs
+        def quality_position():
+            if len(check.rows('mf-clock')) <= last_clock:
+                return None
+            return check.clock(lambda at, paused, seeking, ended: paused and not seeking and abs(at - seek) < .3)
+        check.until(quality_position)
         desktop.click(hwnd, px, py)
         final = check.until(lambda: check.clock(lambda at, paused, seeking, ended: ended))
         assert {r for r in requests if r.endswith('.m3u8')} >= {'master.m3u8', 'video.m3u8', 'audio.m3u8'}

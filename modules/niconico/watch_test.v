@@ -17,6 +17,7 @@ const watch_fixture = '{"meta":{"status":200},"data":{
 fn mock_watch(config http.FetchConfig) !http.Response {
 	url := urllib.parse(config.url)!
 	assert url.scheme == 'https' && !config.allow_redirect && config.validate
+	assert (config.header.get(.accept) or { '' }) == '*/*'
 	match url.host {
 		'www.nicovideo.jp' {
 			assert config.method == .get

@@ -241,6 +241,7 @@ fn (mut desktop Desktop) open_service_source(window &ui.Window, source niconico.
 	title.set_text(display_line(source.title, 40))
 	player.view.open_relay()
 	if player.view.session != none {
+		player.view.log('service-open')
 		job := chan danmaku.Timeline{cap: 1}
 		player.comments_job = job
 		spawn request_service_comments(desktop.watch_client, source, job)
