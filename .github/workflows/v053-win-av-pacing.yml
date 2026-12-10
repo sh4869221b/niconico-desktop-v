@@ -13,19 +13,31 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:13-slim
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - name: Install the stock fixture generator
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates ffmpeg git python3
-          ffmpeg -version
-          dpkg-query -W libx264-164
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Reproduce the original bytes and verify the prior Linux manifest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        id: original
+        continue-on-error: true
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48481664171
+          artifact-ids: 16370986610
+          path: ${{ runner.temp }}/av-fixture
+      - name: Reproduce if the original artifact has expired
+        if: steps.original.outcome != 'success'
         run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates ffmpeg python3
+          ffmpeg -version
+          dpkg-query -W libx264-164
           python3 -B tests/standard_vod/native_hd_soak.py "$RUNNER_TEMP/av-fixture" --case 720-2s-motion --case 720-4s-motion
+      - name: Verify the original Linux manifest
+        run: |
           cp tests/standard_vod/pacing-fixtures-ffmpeg715.sha256 "$RUNNER_TEMP/av-fixture/manifest.sha256"
           cd "$RUNNER_TEMP/av-fixture"
           sha256sum -c manifest.sha256
