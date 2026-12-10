@@ -209,6 +209,23 @@ fn print_soak_rss() {
 }
 
 fn main() {
+	$if hd_index_probe ? {
+		if os.args.len == 4 && os.args[1] == '--indexed-checks' {
+			indexed_file_checks(os.real_path(os.args[2]), os.args[3]) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			return
+		}
+		if os.args.len in [4, 5] && os.args[1] in ['--indexed-720p', '--indexed-1080p'] {
+			height := if os.args[1] == '--indexed-720p' { 720 } else { 1080 }
+			indexed_command(os.real_path(os.args[2]), os.args[3], height, os.args[4] or { '' }) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			return
+		}
+	}
 	if os.args.len == 4 && os.args[1] in ['--decode-prefix-720p', '--decode-prefix-1080p',
 		'--decode-prefix-720p-512', '--decode-prefix-1080p-512'] {
 		height := if os.args[1].contains('720p') { 720 } else { 1080 }

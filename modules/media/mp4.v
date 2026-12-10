@@ -410,14 +410,14 @@ struct SampleSpan {
 	end    int
 }
 
-fn parse_run(data []u8, item Box, moof Box, mdats []Box, fields FragmentTrack, mut cursor RunCursor, mut spans []SampleSpan) !RunRange {
+fn parse_run(data []u8, item Box, moof Box, mdats []Box, fields FragmentTrack, mut cursor RunCursor, mut spans []SampleSpan, sample_budget int) !RunRange {
 	mut r := box_bytes(data, item)
 	version, flags := full_box(mut r)!
 	if version > 1 || (flags & ~u32(0x000f05)) != 0 || (flags & 0x404) == 0x404 {
 		return error('unsupported MP4 trun version or flags')
 	}
 	count := r.read_u32()!
-	if count == 0 || count > u32(max_samples - spans.len) {
+	if count == 0 || count > u32(sample_budget - spans.len) {
 		return error('invalid MP4 sample count')
 	}
 	if (flags & 1) != 0 {
@@ -500,47 +500,7 @@ pub fn demux_fragment(init InitSegment, data []u8) ![]Sample {
 		if mdats.len == 0 {
 			return error('MP4 moof has no following mdat')
 		}
-		fragment := boxes(data, moof.body, moof.end)!
-		reject_boxes(fragment, ['pssh', 'senc', 'saiz', 'saio', 'uuid'])!
-		mut header := box_bytes(data, child(fragment, 'mfhd')!)
-		if header.read_u32()! != 0 || header.data.len != 8 {
-			return error('invalid MP4 fragment header')
-		}
-		mut seen := map[u32]bool{}
-		mut ranges := []RunRange{}
-		for item in fragment {
-			if item.kind != 'traf' {
-				continue
-			}
-			fields := boxes(data, item.body, item.end)!
-			reject_boxes(fields, ['senc', 'saiz', 'saio', 'sgpd', 'sbgp', 'uuid'])!
-			track := fragment_track(data, child(fields, 'tfhd')!, init)!
-			if track.track.id in seen || seen.len >= max_tracks {
-				return error('duplicate or excessive MP4 track fragments')
-			}
-			seen[track.track.id] = true
-			mut cursor := RunCursor{
-				dts: base_decode_time(data, child(fields, 'tfdt')!)!
-			}
-			for field in fields {
-				if field.kind == 'trun' {
-					ranges << parse_run(data, field, moof, mdats, track, mut cursor, mut
-						spans)!
-				}
-			}
-			if cursor.offset < 0 {
-				return error('MP4 track fragment has no runs')
-			}
-		}
-		if seen.len == 0 {
-			return error('MP4 fragment has no tracks')
-		}
-		ranges.sort(a.start < b.start)
-		for n in 1 .. ranges.len {
-			if ranges[n].start < ranges[n - 1].end {
-				return error('overlapping MP4 run data')
-			}
-		}
+		index_fragment_moof(data, moof, mdats, init, mut spans, max_samples)!
 	}
 	if spans.len == 0 {
 		return error('missing MP4 media samples')
@@ -554,6 +514,51 @@ pub fn demux_fragment(init InitSegment, data []u8) ![]Sample {
 		}
 	}
 	return samples
+}
+
+// Index one moof against its verified mdat extents without reading payloads.
+fn index_fragment_moof(data []u8, moof Box, mdats []Box, init InitSegment, mut spans []SampleSpan, sample_budget int) ! {
+	fragment := boxes(data, moof.body, moof.end)!
+	reject_boxes(fragment, ['pssh', 'senc', 'saiz', 'saio', 'uuid'])!
+	mut header := box_bytes(data, child(fragment, 'mfhd')!)
+	if header.read_u32()! != 0 || header.data.len != 8 {
+		return error('invalid MP4 fragment header')
+	}
+	mut seen := map[u32]bool{}
+	mut ranges := []RunRange{}
+	for item in fragment {
+		if item.kind != 'traf' {
+			continue
+		}
+		fields := boxes(data, item.body, item.end)!
+		reject_boxes(fields, ['senc', 'saiz', 'saio', 'sgpd', 'sbgp', 'uuid'])!
+		track := fragment_track(data, child(fields, 'tfhd')!, init)!
+		if track.track.id in seen || seen.len >= max_tracks {
+			return error('duplicate or excessive MP4 track fragments')
+		}
+		seen[track.track.id] = true
+		mut cursor := RunCursor{
+			dts: base_decode_time(data, child(fields, 'tfdt')!)!
+		}
+		for field in fields {
+			if field.kind == 'trun' {
+				ranges << parse_run(data, field, moof, mdats, track, mut cursor, mut
+					spans, sample_budget)!
+			}
+		}
+		if cursor.offset < 0 {
+			return error('MP4 track fragment has no runs')
+		}
+	}
+	if seen.len == 0 {
+		return error('MP4 fragment has no tracks')
+	}
+	ranges.sort(a.start < b.start)
+	for n in 1 .. ranges.len {
+		if ranges[n].start < ranges[n - 1].end {
+			return error('overlapping MP4 run data')
+		}
+	}
 }
 
 struct RunRange {
