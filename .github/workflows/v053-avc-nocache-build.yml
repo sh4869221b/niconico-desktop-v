@@ -1,0 +1,37 @@
+name: V 0.5.3 nocache build comparison
+
+on:
+  push:
+    branches: [feat/v053-avc-720p-nocache-20261210]
+    paths: ['.github/workflows/v053-avc-nocache-build.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows-probe:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and exercise the native split VOD probe with both compiler modes
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:Path = "C:\mingw64\bin;$env:Path"
+          if ((& gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
+          gcc --version
+          foreach ($variant in @('cached', 'nocache')) {
+            $root = Join-Path $env:RUNNER_TEMP "v053-$variant"
+            $probe = Join-Path $env:RUNNER_TEMP "probe-$variant.exe"
+            python -B tools/toolchain/development.py --root $root setup
+            $extra = @()
+            if ($variant -eq 'nocache') { $extra += '-nocache' }
+            $timer = [System.Diagnostics.Stopwatch]::StartNew()
+            python -B tools/toolchain/development.py --root $root v -- -prod -arch amd64 -cc gcc -showcc -cflags '-fno-lto' @extra -o $probe tests/standard_vod/probe
+            $timer.Stop()
+            Write-Output ("variant={0} build_wall_s={1:F3} binary_bytes={2}" -f $variant, $timer.Elapsed.TotalSeconds, (Get-Item -LiteralPath $probe).Length)
+            python -B tests/standard_vod/verify.py --stream --native-only $probe
+          }
