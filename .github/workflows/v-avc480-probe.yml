@@ -1,0 +1,46 @@
+name: V 0.5.3 AVC 480p experiment
+
+on:
+  push:
+    branches: [feat/v053-avc480-20261210]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: ${{ matrix.runner }} strict 480p oracle
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare independent FFmpeg oracle on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg
+          python3 tests/standard_vod/avc480/oracle.py > "$RUNNER_TEMP/480p-oracle.txt"
+          diff -u tests/standard_vod/avc480/oracle.txt "$RUNNER_TEMP/480p-oracle.txt"
+      - name: Select Windows x64 GCC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $mingw = 'C:\mingw64\bin'
+          $gcc = Join-Path $mingw 'gcc.exe'
+          if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
+      - name: Decode the fixture with pinned V 0.5.3
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:NICO_AVC_480P_TESTDATA = Join-Path $PWD 'tests/standard_vod/avc480'
+          $fixture = Join-Path $env:NICO_AVC_480P_TESTDATA 'native.mp4'
+          if ((Get-FileHash -Algorithm SHA256 $fixture).Hash -ne 'd4dbb440cef03c278089eb99832e2500dee0140f3303ff549b14537de12325f5') { throw 'Unexpected fixture SHA-256' }
+          python -B tools/toolchain/development.py setup
+          python -B tools/toolchain/development.py v -- -stats -cc gcc test -run-only '*native_480p_medium*' modules/media/avc_access_unit_test.v

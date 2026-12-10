@@ -1,5 +1,6 @@
 module media
 
+import crypto.sha256
 import encoding.binary
 import os
 
@@ -269,6 +270,37 @@ fn test_avc_au_native_b_with_three_stored_pictures() ! {
 	}
 	avc_au_test_three_stored(os.join_path(dir, 'veryfast-6'), 6)!
 	avc_au_test_three_stored(os.join_path(dir, 'veryfast-16'), 16)!
+}
+
+fn test_avc_au_native_480p_medium() ! {
+	dir := os.getenv('NICO_AVC_480P_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'native', 16)!
+	if _ := new_avc_decoder(track) {
+		assert false, 'the default decoder unexpectedly enabled 480p'
+	} else {
+		assert err.msg() == 'High AVC CABAC picture exceeds the supported macroblock dimensions'
+	}
+	rows := os.read_file(os.join_path(dir, 'oracle.txt'))!.split_into_lines()
+	assert rows.len == samples.len
+	mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
+		allow_avc_480p: true
+	})!
+	for index, sample in samples {
+		frame := decoder.decode(sample)!
+		assert frame.width == 854 && frame.height == 480 && frame.timescale == 30
+		assert frame.pts == sample.pts
+		assert frame.y.len == 854 * 480 && frame.cb.len == 427 * 240 && frame.cr.len == 427 * 240
+		mut digest := sha256.new()
+		digest.write(frame.y)!
+		digest.write(frame.cb)!
+		digest.write(frame.cr)!
+		assert '${sample.dts} ${frame.pts} ${digest.sum([]u8{}).hex()}' == rows[index]
+		refs := decoder.reference or { return error('missing AVC reference') }
+		assert refs.count <= 4 && refs.frames[0].width == 864 && refs.frames[0].height == 480
+	}
 }
 
 fn test_avc_au_native_p_uses_four_slots_with_three_stored_pictures() ! {

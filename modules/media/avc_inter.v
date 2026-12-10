@@ -3,7 +3,8 @@ module media
 const max_avc_cabac_mb_width = 40
 const max_avc_cabac_mb_height = 23
 const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_height
-// Four full 4:2:0 references at the High picture limit retain at most 1,413,120 samples.
+// Four full 4:2:0 references retain at most 1,413,120 samples by default,
+// or 2,488,320 samples in the explicit 480p mode.
 const max_avc_cabac_references = 4
 
 // AvcDecoder decodes a single AVC track in decode order. Each successful
@@ -26,6 +27,8 @@ pub:
 	// after validating the terminating bin and stop bit. B is limited to
 	// the observed six alignment bits (000001) in a supported B slice.
 	allow_x264_cabac_padding_bit bool
+	// Enable the bounded 854x480 High CABAC mode for explicit decoder callers.
+	allow_avc_480p bool
 }
 
 struct AvcReference {
@@ -69,8 +72,13 @@ pub fn new_avc_decoder_with_options(track Track, options AvcDecoderOptions) !Avc
 		return error('AVC sequence exceeds the supported short-term reference budget')
 	}
 	if pps.cabac {
-		if sps.mb_width > max_avc_cabac_mb_width || sps.mb_height > max_avc_cabac_mb_height
-			|| sps.mb_width * sps.mb_height > max_avc_cabac_macroblocks {
+		standard := sps.mb_width <= max_avc_cabac_mb_width
+			&& sps.mb_height <= max_avc_cabac_mb_height
+			&& sps.mb_width * sps.mb_height <= max_avc_cabac_macroblocks
+		// 54x30 macroblocks, with the five rightmost chroma samples cropped.
+		experimental := options.allow_avc_480p && sps.mb_width == 54 && sps.mb_height == 30
+			&& sps.crop == AvcCrop{right: 5}
+		if !standard && !experimental {
 			return error('High AVC CABAC picture exceeds the supported macroblock dimensions')
 		}
 	} else if sps.mb_width * sps.mb_height > max_avc_intra_macroblocks {
