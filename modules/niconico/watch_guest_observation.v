@@ -11,11 +11,29 @@ struct GuestObservationMeta {
 	message string
 }
 
-struct GuestObservationEnvelope {
-	meta GuestObservationMeta
+struct GuestObservationRestriction {
+	reason_code string @[json: 'reasonCode']
 }
 
-fn guest_error_class(meta GuestObservationMeta) string {
+struct GuestObservationEnvelope {
+	meta GuestObservationMeta
+	data GuestObservationRestriction
+}
+
+fn guest_error_class(result GuestObservationEnvelope) string {
+	reason := match result.data.reason_code {
+		'HARMFUL_VIDEO' { 'sensitive_video_guest_restricted' }
+		'DOMESTIC_VIDEO', 'HIGH_RISK_COUNTRY_VIDEO' { 'regional_restriction' }
+		'CHANNEL_MEMBER_ONLY' { 'channel_membership_required' }
+		'PPV_VIDEO' { 'pay_per_view_required' }
+		'PREMIUM_ONLY' { 'premium_membership_required' }
+		'HIDDEN_VIDEO' { 'video_not_publicly_watchable' }
+		else { '' }
+	}
+	if reason != '' {
+		return reason
+	}
+	meta := result.meta
 	text := (meta.error_code + ' ' + meta.message).to_lower()
 	if text.contains('login') || text.contains('sign in') || text.contains('ログイン')
 		|| text.contains('unauthenticated') || text.contains('authentication') {
@@ -54,7 +72,7 @@ pub fn observe_guest_watch(id string) {
 				return err
 			}
 			if envelope := json2.decode[GuestObservationEnvelope](res.body) {
-				println('${id} ${stage}: HTTP ${res.status_code}, envelope HTTP ${envelope.meta.status}, ${guest_error_class(envelope.meta)}')
+				println('${id} ${stage}: HTTP ${res.status_code}, envelope HTTP ${envelope.meta.status}, ${guest_error_class(envelope)}')
 			} else {
 				println('${id} ${stage}: HTTP ${res.status_code}, no recognized response envelope')
 			}
