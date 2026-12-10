@@ -99,9 +99,7 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 			qps:          filter_qps
 			transform8x8: filter_transforms
 		}
-		slice.deblock.plane(mut y, picture, 0)
-		slice.deblock.plane(mut cb, picture, pps.chroma_qp_offset)
-		slice.deblock.plane(mut cr, picture, pps.chroma_qp_offset)
+		slice.deblock.planes(mut y, mut cb, mut cr, &picture, pps.chroma_qp_offset)
 	}
 	return AvcDecodedPicture{
 		frame: avc_cabac_frame(sample, y.stride, sps.mb_height * 16, y.pixels, cb.pixels,
@@ -239,9 +237,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			motion_cells: motion_grid.cells
 			p_ref_slots:  reference_slots[..slice.active_refs]
 		}
-		deblock.plane(mut y, picture, 0)
-		deblock.plane(mut cb, picture, pps.chroma_qp_offset)
-		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
+		deblock.planes(mut y, mut cb, mut cr, &picture, pps.chroma_qp_offset)
 	}
 	col_zero := if sps.direct_8x8 && sps.poc_bits != 0 && sps.max_refs >= 2 {
 		avc_colocated_zero_masks(motion_grid, AvcMotionGrid{}, sps.mb_width, sps.mb_height)

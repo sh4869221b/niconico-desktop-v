@@ -753,7 +753,10 @@ fn test_avc_inter_chroma_filter_uses_luma_segments_and_per_side_qps() {
 	chroma.counts[2] = 1 // Chroma-only coefficient on the bottom segment.
 	mut luma_counts := []u8{len: 16}
 	luma_counts[1] = 1 // Adjacent to luma x=8 and rows 0–3.
-	filter.plane(mut chroma, AvcDeblockPicture{
+	mut luma := avc_plane(1, 1, 16)
+	mut red := avc_plane(1, 1, 8)
+	red.pixels = chroma.pixels.clone()
+	filter.planes(mut luma, mut chroma, mut red, &AvcDeblockPicture{
 		width:        1
 		height:       1
 		qps:          [u8(51)]
@@ -762,6 +765,7 @@ fn test_avc_inter_chroma_filter_uses_luma_segments_and_per_side_qps() {
 			ready: true
 		}}
 	}, 0)
+	assert chroma.pixels == red.pixels
 	for y in 0 .. 8 {
 		assert chroma.pixels[y * 8 + 3] == if y < 2 {
 			u8(105)
@@ -783,7 +787,10 @@ fn test_avc_inter_chroma_filter_uses_luma_segments_and_per_side_qps() {
 	mut grid := avc_motion_grid(2, 1)
 	grid.store(avc_p_partition(0, 2, 0, 0), AvcMotion{})
 	grid.store(avc_p_partition(1, 2, 0, 0), AvcMotion{ x: 4 })
-	filter.plane(mut unequal, AvcDeblockPicture{
+	mut wide_luma := avc_plane(2, 1, 16)
+	mut wide_red := avc_plane(2, 1, 8)
+	wide_red.pixels = source.clone()
+	filter.planes(mut wide_luma, mut unequal, mut wide_red, &AvcDeblockPicture{
 		width:        2
 		height:       1
 		qps:          [u8(0), 51]
@@ -791,6 +798,7 @@ fn test_avc_inter_chroma_filter_uses_luma_segments_and_per_side_qps() {
 		motion_cells: grid.cells
 	}, 0)
 	assert unequal.pixels == source
+	assert wide_red.pixels == source
 }
 
 fn inter_partitions_fixture_dir() string {

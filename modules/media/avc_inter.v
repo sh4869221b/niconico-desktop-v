@@ -633,9 +633,7 @@ fn avc_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcReferen
 			luma_counts:  y.counts
 			motion_cells: motion_grid.cells
 		}
-		deblock.plane(mut y, picture, 0)
-		deblock.plane(mut cb, picture, pps.chroma_qp_offset)
-		deblock.plane(mut cr, picture, pps.chroma_qp_offset)
+		deblock.planes(mut y, mut cb, mut cr, &picture, pps.chroma_qp_offset)
 	}
 	return AvcDecodedPicture{
 		frame: VideoFrame{

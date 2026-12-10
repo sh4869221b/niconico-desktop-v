@@ -181,52 +181,61 @@ fn avc_b_filter_motion_changed(p AvcMotionCell, q AvcMotionCell) bool {
 		|| (p_used && (p.ref_idx != q.ref_idx || avc_filter_mv_changed(p.vector, q.vector)))
 }
 
-// 8.7. Process each macroblock in raster order and its vertical edges before
-// its horizontal edges. Each plane uses its own samples. At an outside
-// picture edge skip filtering; at other edges there are four samples per side.
-fn (filter AvcDeblock) plane(mut plane AvcPlane, picture AvcDeblockPicture, chroma_offset int) {
-	size := plane.edge
-	stride := plane.stride
-	chroma := size == 8
-	segment_length := size / 4 // Four luma samples or two 4:2:0 chroma samples.
-	luma_stride := picture.width * 4
+// 8.7. Process macroblocks in raster order, vertical before horizontal.
+// Cb and Cr are independent 4:2:0 planes with the same stride. Their edges
+// at 0 and 4 correspond to luma edges 0 and 8, and share its boundary strengths.
+fn (filter AvcDeblock) planes(mut luma AvcPlane, mut cb AvcPlane, mut cr AvcPlane,
+	picture &AvcDeblockPicture, chroma_offset int) {
+	luma_stride := luma.stride
+	chroma_stride := cb.stride
+	block_stride := picture.width * 4
 	for y in 0 .. picture.height {
 		for x in 0 .. picture.width {
 			mb := y * picture.width + x
-			base := y * size * stride + x * size
-			luma_base := y * 4 * luma_stride + x * 4
+			luma_base := y * 16 * luma_stride + x * 16
+			chroma_base := y * 8 * chroma_stride + x * 8
+			block_base := y * 4 * block_stride + x * 4
 			qpy := int(picture.qps[mb])
-			qp := if chroma { avc_chroma_qp(qpy, chroma_offset) } else { qpy }
-			for vertical in [true, false] {
-				across, along := if vertical { 1, stride } else { stride, 1 }
+			qpc := avc_chroma_qp(qpy, chroma_offset)
+			transform8x8 := picture.transform8x8.len != 0 && picture.transform8x8[mb]
+			for direction in 0 .. 2 {
+				vertical := direction == 0
 				luma_across, luma_along := if vertical { 1, luma_stride } else { luma_stride, 1 }
+				chroma_across, chroma_along := if vertical {
+					1, chroma_stride
+				} else {
+					chroma_stride, 1
+				}
+				block_across, block_along := if vertical {
+					1, block_stride
+				} else {
+					block_stride, 1
+				}
 				mb_across := if vertical { 1 } else { picture.width }
 				neighbor := if vertical { x > 0 } else { y > 0 }
-				first := if neighbor { 0 } else { 4 }
-				for offset := first; offset < size; offset += 4 {
+				first := if neighbor { 0 } else { 1 }
+				for edge in first .. 4 {
+					chroma_edge := edge % 2 == 0
 					// 8.7.1: 8x8 luma transforms have no internal edge at 4 or 12.
-					if !chroma && offset % 8 != 0 && picture.transform8x8.len != 0
-						&& picture.transform8x8[mb] {
+					if !chroma_edge && transform8x8 {
 						continue
 					}
-					mb_p := if offset == 0 { mb - mb_across } else { mb }
-					mut prev_qp := qp
-					if mb_p != mb {
-						prev_qpy := int(picture.qps[mb_p])
-						prev_qp = if chroma {
-							avc_chroma_qp(prev_qpy, chroma_offset)
-						} else {
-							prev_qpy
-						}
-					}
+					mb_p := if edge == 0 { mb - mb_across } else { mb }
+					prev_qpy := if edge == 0 { int(picture.qps[mb_p]) } else { qpy }
+					prev_qpc := if edge == 0 { avc_chroma_qp(prev_qpy, chroma_offset) } else { qpc }
 					for segment in 0 .. 4 {
-						block_q := luma_base + (offset / segment_length) * luma_across +
-							segment * luma_along
-						strength := picture.strength(mb_p, mb, block_q - luma_across,
-							block_q)
-						start := base + offset * across + segment * segment_length * along
-						filter.edge(mut plane.pixels, start, across, along, segment_length,
-							prev_qp, qp, strength, chroma)
+						block_q := block_base + edge * block_across + segment * block_along
+						strength := picture.strength(mb_p, mb, block_q - block_across, block_q)
+						luma_start := luma_base + 4 * (edge * luma_across + segment * luma_along)
+						filter.edge(mut luma.pixels, luma_start, luma_across, luma_along,
+							4, prev_qpy, qpy, strength, false)
+						if chroma_edge {
+							chroma_start := chroma_base + 2 * (edge * chroma_across + segment * chroma_along)
+							filter.edge(mut cb.pixels, chroma_start, chroma_across, chroma_along,
+								2, prev_qpc, qpc, strength, true)
+							filter.edge(mut cr.pixels, chroma_start, chroma_across, chroma_along,
+								2, prev_qpc, qpc, strength, true)
+						}
 					}
 				}
 			}

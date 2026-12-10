@@ -696,9 +696,7 @@ fn avc_cabac_b_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 			motion_cells: motion[0].cells
 			motion_l1:    motion[1].cells
 		}
-		slice.deblock.plane(mut y, picture, 0)
-		slice.deblock.plane(mut cb, picture, pps.chroma_qp_offset)
-		slice.deblock.plane(mut cr, picture, pps.chroma_qp_offset)
+		slice.deblock.planes(mut y, mut cb, mut cr, &picture, pps.chroma_qp_offset)
 	}
 	col_zero := if is_reference && sps.direct_8x8 {
 		avc_colocated_zero_masks(motion[0], motion[1], sps.mb_width, sps.mb_height)

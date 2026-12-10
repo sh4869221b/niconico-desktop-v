@@ -435,9 +435,7 @@ fn avc_idr(nal []u8, sample Sample, sps Sps, pps Pps, short_term_only bool) !Avc
 			qps:    filter_qps
 		}
 		for_chroma := pps.chroma_qp_offset
-		slice.deblock.plane(mut y, picture, 0)
-		slice.deblock.plane(mut cb, picture, for_chroma)
-		slice.deblock.plane(mut cr, picture, for_chroma)
+		slice.deblock.planes(mut y, mut cb, mut cr, &picture, for_chroma)
 	}
 	return AvcDecodedPicture{
 		frame: VideoFrame{

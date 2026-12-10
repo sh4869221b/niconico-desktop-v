@@ -30,6 +30,7 @@ struct IndexedStats {
 mut:
 	read_ns   i64
 	decode_ns i64
+	frame_ns  []i64
 	frames    int
 	peak_moof int
 	peak_au   int
@@ -40,6 +41,12 @@ mut:
 
 fn (s &IndexedStats) report() {
 	println('indexed_frames=${s.frames} indexed_read_ns=${s.read_ns} avc_ns=${s.decode_ns} max_moof=${s.peak_moof} max_au=${s.peak_au} max_read=${s.peak_read}')
+	if s.frame_ns.len != 0 {
+		mut ordered := s.frame_ns.clone()
+		ordered.sort()
+		rank95 := (95 * ordered.len + 99) / 100
+		println('avc_frame_p95_ns=${ordered[rank95 - 1]}')
+	}
 }
 
 fn indexed_decode_fragment(root string, name string, current IndexedRequest, track media.Track, profile ProbeVideo, remaining int, bench bool, mut decoder media.AvcDecoder, mut stats IndexedStats, mut packets os.File, mut output os.File) ! {
@@ -54,7 +61,7 @@ fn indexed_decode_fragment(root string, name string, current IndexedRequest, tra
 	stats.peak_moof = math.max(stats.peak_moof, fragment.moof_bytes)
 	mut pictures := []PictureDigest{}
 	mut matched := []media.Sample{}
-	mut decoded := 0
+	mut times := []i64{cap: math.min(remaining, fragment.spans.len)}
 	mut failure := ''
 	for index in 0 .. math.min(remaining, fragment.spans.len) {
 		sw = time.new_stopwatch()
@@ -66,8 +73,7 @@ fn indexed_decode_fragment(root string, name string, current IndexedRequest, tra
 			failure = 'indexed AVC fragment=${name} au=${index + 1} dts=${sample.dts}: ${err.msg()}'
 			break
 		}
-		decoded++
-		stats.decode_ns += sw.elapsed().nanoseconds()
+		times << sw.elapsed().nanoseconds()
 		check(frame.width == profile.width && frame.height == profile.height && frame.pts == sample.pts
 			&& frame.timescale == sample.timescale, 'unexpected indexed AVC frame geometry or clock')!
 		if !bench {
@@ -78,7 +84,11 @@ fn indexed_decode_fragment(root string, name string, current IndexedRequest, tra
 	}
 	fragment.verify()!
 	stats.peak_read = math.max(stats.peak_read, fragment.peak_read)
-	stats.frames += decoded
+	stats.frame_ns << times
+	stats.frames += times.len
+	for elapsed in times {
+		stats.decode_ns += elapsed
+	}
 	for sample in matched {
 		record_packet(mut packets, 'video', sample)!
 	}
