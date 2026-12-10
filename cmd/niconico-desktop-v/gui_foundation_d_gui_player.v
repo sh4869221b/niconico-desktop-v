@@ -733,12 +733,15 @@ fn gui_foundation_update(_ f32, data voidptr) {
 	}
 	old_state := view.status
 	old_image := player.image
+	software := view.watch != unsafe { nil } && view.watch.ffmpeg
+	backend_name := if software { 'FFmpeg（ソフトウェア復号・試験版）' } else { 'Media Foundation' }
+	backend_trace := if software { 'ffmpeg' } else { 'mf' }
 	mut label := if player.stopped {
-		'Media Foundation • 停止 • 0.00 秒'
+		'${backend_name} • 停止 • 0.00 秒'
 	} else if view.watch != unsafe { nil } {
-		'Media Foundation • ${player.notice}'
+		'${backend_name} • ${player.notice}'
 	} else {
-		'Media Foundation • ローカル MP4 を選択'
+		'${backend_name} • ローカル MP4 を選択'
 	}
 	if mut session := player.session {
 		if view.watch != unsafe { nil } {
@@ -753,7 +756,10 @@ fn gui_foundation_update(_ f32, data voidptr) {
 				status = session.status()
 			}
 		}
-		if status.error_code != 0 {
+		if status.failure != '' {
+			player.failure = status.failure
+			player.clear()
+		} else if status.error_code != 0 {
 			player.failure = 'Media Foundation エラー ${status.error_code} (0x${status.extended_error:08x})'
 			player.clear()
 		} else {
@@ -767,7 +773,7 @@ fn gui_foundation_update(_ f32, data voidptr) {
 					mut context := window.context()
 					context.update_pixel_data(player.texture, player.rgba.data)
 					player.image = !seeking
-					player.log('mf-frame ${tick.pts} ${status.position:.6f} ${int(status.audio)} ${int(status.warp)}')
+					player.log('${backend_trace}-frame ${tick.pts} ${status.position:.6f} ${int(status.audio)} ${int(status.warp)}')
 				}
 			}
 			if status.ready && !seeking {
@@ -794,9 +800,9 @@ fn gui_foundation_update(_ f32, data voidptr) {
 			} else {
 				'音声トラックなし'
 			}
-			label = 'Media Foundation • ${phase} • ${status.position:.2f} / ${status.duration:.2f} 秒 • ${audio}'
+			label = '${backend_name} • ${phase} • ${status.position:.2f} / ${status.duration:.2f} 秒 • ${audio}'
 			if player.trace != none && player.label != label {
-				player.log('mf-clock ${status.position:.6f} ${status.duration:.6f} ${int(status.ready)} ${int(status.paused)} ${int(seeking)} ${int(status.ended)} ${player.comments.position_ms}')
+				player.log('${backend_trace}-clock ${status.position:.6f} ${status.duration:.6f} ${int(status.ready)} ${int(status.paused)} ${int(seeking)} ${int(status.ended)} ${player.comments.position_ms}')
 				if player.image && !seeking && player.comments.frame.active.len > 0 {
 					player.log('mf-overlay ${player.comments.position_ms} ${player.comments.frame.active.len}')
 				}

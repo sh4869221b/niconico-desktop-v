@@ -3,6 +3,7 @@ module main
 import app
 import danmaku
 import gg
+import librarymodel
 import niconico
 import os
 import ui
@@ -35,6 +36,8 @@ mut:
 	resume ?ResumeStream
 	video string
 	stream_title string
+	preference librarymodel.PlaybackPreferences
+	active_preference librarymodel.PlaybackPreferences
 	quality niconico.StreamQuality
 	refreshed bool
 	main_controls_logged bool

@@ -3,6 +3,7 @@ module main
 import app
 import gg
 import gui
+import librarymodel
 import math
 import niconico
 import sokol.sapp
@@ -51,14 +52,22 @@ mut:
 	account_kind      AccountJobKind
 	account_fixture   bool
 	shell_probe       string
+	playback_settings_message string
+	ffmpeg_input string
 }
 
 fn run_gui_catalog(font string, mut desktop Desktop) {
 	desktop.initialize_watch()
 	if service_player_supported() { desktop.watch_player.gui = &GuiWatchHost{} }
+	if store := desktop.library.store {
+		desktop.watch_player.preference = store.playback_preferences() or {
+			librarymodel.PlaybackPreferences{}
+		}
+	}
 	mut state := &GuiCatalog{
 		font:            font
 		desktop:         desktop
+		ffmpeg_input: desktop.watch_player.preference.ffmpeg_path
 		account_fixture: catalog_account_fixture(desktop)
 	}
 	mut window := gui.window(

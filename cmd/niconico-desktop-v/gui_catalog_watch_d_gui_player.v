@@ -9,7 +9,12 @@ fn (mut desktop Desktop) start_catalog_stream(video string, title string, resume
 	if player.gui == unsafe { nil } || !player.gui.launch() {
 		return false
 	}
+	// Hold the selected engine through a same-video quality change or refresh.
+	if !was_open || player.video != video {
+		player.active_preference = player.preference
+	}
 	player.reset_stream()
+	if player.active_preference.ffmpeg && player.quality == .auto { player.quality = .economy }
 	if !was_open { player.view.log('gui-child ${player.gui.process.pid}') }
 	player.video = video
 	player.stream_title = title
@@ -97,7 +102,7 @@ fn (mut desktop Desktop) poll_catalog_stream() bool {
 
 fn (mut desktop Desktop) open_catalog_source(source niconico.AuthorizedStream) {
 	mut player := desktop.watch_player
-	player.view.relay = desktop.watch_client.relay(source) or {
+	player.view.relay = catalog_playback_relay(desktop.watch_client, source, player.active_preference.ffmpeg) or {
 		player.gui.send(GuiWatchCommand{ kind: 'failure', message: '配信のローカル中継を開始できませんでした。' })
 		return
 	}
@@ -107,8 +112,15 @@ fn (mut desktop Desktop) open_catalog_source(source niconico.AuthorizedStream) {
 		title:  display_line(source.title, 40)
 		relay:  player.view.relay.url
 		resume: player.resume
+		ffmpeg: player.active_preference.ffmpeg
+		ffmpeg_path: if player.active_preference.ffmpeg { player.active_preference.ffmpeg_path } else { '' }
 	})
 	player.resume = none
 	player.view.log('service-open ${player.quality}')
 	player.queue_watch_comments(desktop.watch_client, source)
+}
+
+fn catalog_playback_relay(client niconico.WatchClient, source niconico.AuthorizedStream, ffmpeg bool) !&niconico.StreamRelay {
+	if ffmpeg { return client.ffmpeg_relay(source) }
+	return client.relay(source)
 }
