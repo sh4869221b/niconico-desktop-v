@@ -154,11 +154,13 @@ fn gui_desktop_theme() gui.Theme {
 	)
 }
 
-fn gui_mf_button(id string, focus u32, text string, handler fn (&gui.Layout, mut gui.Event, mut gui.Window)) gui.View {
+fn gui_mf_button(id string, focus u32, width f32, text string, handler fn (&gui.Layout, mut gui.Event, mut gui.Window)) gui.View {
 	return gui.button(
 		id:       id
 		id_focus: focus
+		width:    width
 		height:   38
+		sizing:   gui.fixed_fixed
 		on_click: handler
 		content:  [gui_japanese(text, 16, gui.theme().text_style.color)]
 	)
@@ -218,14 +220,14 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 				spacing: 8
 				padding: gui.padding_none
 				content: [
-					gui_mf_button('mf-play', 203, if view.status.ready && !view.status.paused
+					gui_mf_button('mf-play', 203, 92, if view.status.ready && !view.status.paused
 						&& !view.status.ended && !view.player.stopped {
 						'一時停止'
 					} else {
 						'再生'
 					},
 						gui_foundation_toggle),
-					gui_mf_button('mf-stop', 204, '停止', gui_foundation_stop),
+					gui_mf_button('mf-stop', 204, 56, '停止', gui_foundation_stop),
 					gui.range_slider(
 						id:        'mf-seek'
 						id_focus:  gui_seek_focus
@@ -247,8 +249,14 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 							}
 						}
 					),
-					gui_japanese('${gui_playback_clock(at)} / ${gui_playback_clock(view.status.duration)}',
-						14, gui.theme().text_style.color),
+					gui.row(
+						width:   140
+						sizing:  gui.fixed_fit
+						padding: gui.padding_none
+						h_align: .center
+						content: [gui_japanese('${gui_playback_clock(at)} / ${gui_playback_clock(view.status.duration)}',
+							14, gui.theme().text_style.color)]
+					),
 					gui_volume_control(view),
 				]
 			),
@@ -283,7 +291,7 @@ fn gui_foundation_path(view &GuiFoundation) gui.View {
 				}
 				on_enter:        gui_foundation_open
 			),
-			gui_mf_button('mf-open', 202, '開く', gui_foundation_open),
+			gui_mf_button('mf-open', 202, 56, '開く', gui_foundation_open),
 		]
 	)
 }
@@ -306,8 +314,8 @@ fn gui_watch_heading(view &GuiFoundation) gui.View {
 				padding: gui.padding_none
 				content: [gui_japanese(view.watch.title, 18, gui.theme().text_style.color)]
 			),
-			gui_mf_button('service-quality', 201, quality, gui_request_watch_quality),
-			gui_mf_button('service-close', 202, '閉じる', gui_close_watch),
+			gui_mf_button('service-quality', 201, 144, quality, gui_request_watch_quality),
+			gui_mf_button('service-close', 202, 72, '閉じる', gui_close_watch),
 		]
 	)
 }
@@ -318,7 +326,12 @@ fn gui_volume_control(view &GuiFoundation) gui.View {
 		spacing: 5
 		v_align: .middle
 		content: [
-			gui_japanese('音量 ${int(view.volume * 100 + .5)}%', 14, gui.theme().text_style.color),
+			gui.row(
+				width:   78
+				sizing:  gui.fixed_fit
+				padding: gui.padding_none
+				content: [gui_japanese('音量 ${int(view.volume * 100 + .5)}%', 14, gui.theme().text_style.color)]
+			),
 			gui.range_slider(
 				id:        'mf-volume'
 				id_focus:  209
@@ -339,7 +352,7 @@ fn gui_volume_control(view &GuiFoundation) gui.View {
 					state.player.log('mf-volume ${state.volume:.2f}')
 				}
 			),
-			gui_mf_button('mf-mute', 212, if view.muted {
+			gui_mf_button('mf-mute', 212, 120, if view.muted {
 				'ミュート解除'
 			} else {
 				'ミュート'
@@ -470,7 +483,7 @@ fn gui_foundation_comments(mut view GuiFoundation, width f32, height f32, mut wi
 			} else {
 				'コメント一覧'
 			}, 18, gui.theme().text_style.color),
-			gui_mf_button('comments-follow', 206, if comments.model.following() {
+			gui_mf_button('comments-follow', 206, 132, if comments.model.following() {
 				'追従を停止'
 			} else {
 				'再生位置に追従'
@@ -502,12 +515,12 @@ fn gui_foundation_comments(mut view GuiFoundation, width f32, height f32, mut wi
 				spacing: 4
 				padding: gui.padding_none
 				content: [
-					gui_mf_button('comments-seek', 213, '選択時刻へ移動',
+					gui_mf_button('comments-seek', 213, 100, '時刻へ移動',
 						fn (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
 							mut state := w.state[GuiFoundation]()
 							gui_seek_comment(mut state)
 						}),
-					gui_mf_button('comments-block', 208, 'このユーザーをNG', fn (_ &gui.Layout, mut _ gui.Event, mut win gui.Window) {
+					gui_mf_button('comments-block', 208, 122, 'ユーザーをNG', fn (_ &gui.Layout, mut _ gui.Event, mut win gui.Window) {
 						mut state := win.state[GuiFoundation]()
 						mut comments := &state.player.comments
 						if comments.target == '' { return }

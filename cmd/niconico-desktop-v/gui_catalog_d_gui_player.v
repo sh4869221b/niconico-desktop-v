@@ -396,7 +396,7 @@ fn gui_catalog_open_title(mut catalog GuiCatalog, id string, mut w gui.Window) {
 	catalog.search_scroll = w.scroll_vertical_pct(catalog_result_scroll)
 	target_id := if catalog.desktop.fixture { fixture_library_ids[id] or { return } } else { id }
 	target := niconico.Resource{ kind: .video, id: target_id }
-	gui_catalog_open_destination(mut catalog, target, mut w)
+	gui_catalog_open_destination(mut catalog, target)
 	// Space may also deliver a character event after opening the detail.
 	w.set_id_focus(catalog_result_focus)
 }
@@ -487,16 +487,16 @@ fn gui_catalog_card_key(mut catalog GuiCatalog, e &gui.Event, mut w gui.Window) 
 	if catalog.panel != .search || catalog.request.kind == .resource { return }
 	focus := w.id_focus()
 	if focus < catalog_card_focus_base { return }
-	action := int(focus - catalog_card_focus_base)
+	card_focus := int(focus - catalog_card_focus_base)
 	videos := catalog.desktop.session.visible_videos()
-	index := action / 2
+	index := card_focus / 2
 	if index >= videos.len { return }
 	video := videos[index]
 	if e.key_code == .tab {
 		gui_catalog_select(mut catalog, video.id)
 		gui_catalog_reveal_result(video.id, mut w)
 	} else if e.key_code in [.enter, .kp_enter, .space] && !e.key_repeat {
-		if action % 2 == 0 {
+		if card_focus % 2 == 0 {
 			gui_catalog_play_video(mut catalog, video, 'thumbnail-keyboard')
 		} else {
 			gui_catalog_open_title(mut catalog, video.id, mut w)

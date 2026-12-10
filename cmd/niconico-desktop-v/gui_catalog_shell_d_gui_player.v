@@ -319,11 +319,11 @@ fn gui_catalog_activate_library(index int, mut w gui.Window) {
 		gui_catalog_open_saved(mut state, index)
 	} else if state.panel == .links {
 		if index >= state.description_links.len { return }
-		gui_catalog_open_destination(mut state, state.description_links[index], mut w)
+		gui_catalog_open_destination(mut state, state.description_links[index])
 	} else if state.panel == .bookmarks {
 		bookmarks := state.desktop.library.snapshot.bookmarks
 		if index >= bookmarks.len { return }
-		gui_catalog_open_destination(mut state, bookmarks[index].target, mut w)
+		gui_catalog_open_destination(mut state, bookmarks[index].target)
 	}
 	if state.panel == .search {
 		// The Win32 character event for Enter follows the key event.
@@ -331,7 +331,7 @@ fn gui_catalog_activate_library(index int, mut w gui.Window) {
 	}
 }
 
-fn gui_catalog_open_destination(mut catalog GuiCatalog, target niconico.Resource, mut w gui.Window) {
+fn gui_catalog_open_destination(mut catalog GuiCatalog, target niconico.Resource) {
 	mut desktop := catalog.desktop
 	if target.kind != .video && !desktop.fixture {
 		desktop.library.message = 'この登録先の公開一覧には未対応です'
