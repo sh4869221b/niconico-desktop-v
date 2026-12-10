@@ -10,6 +10,21 @@ import time
 from PIL import ImageGrab
 
 
+def check_path_field(env, window, trace, controls):
+    _, path_x, path_y, open_x, open_y, *_ = controls.split()
+    for args in (['windowfocus', window, 'mousemove', '--window', window, path_x, path_y, 'click', '1'],
+                 ['type', '--delay', '120', 'local.mp4'],
+                 ['mousemove', '--window', window, open_x, open_y, 'click', '1']):
+        subprocess.run(['xdotool', *args], env=env, check=True, timeout=4)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        rows = trace.read_text(encoding='utf-8').splitlines()
+        if 'mf-open-request 9' in rows:
+            return
+        time.sleep(.05)
+    raise AssertionError(f'path field and Open button did not process the input: {rows[-12:]}')
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('app', type=Path)
@@ -57,7 +72,9 @@ def main():
                         assert rows.index('mf-gui-first-layout') < controls
                         if args.image:
                             image.save(args.image)
-                        print(f'Linux OpenGL: {gradient} texture pixels, {overlay} yellow overlay pixels')
+                        check_path_field(env, wid, trace, rows[controls])
+                        print(f'Linux OpenGL: {gradient} texture pixels, {overlay} yellow overlay pixels, '
+                              'path field and Open button received input')
                         return
                     time.sleep(.1)
                 raise AssertionError(f'texture or overlay not observed, app exit={app.poll()}')

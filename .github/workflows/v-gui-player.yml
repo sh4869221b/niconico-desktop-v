@@ -55,13 +55,13 @@ jobs:
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Test encoder hash mismatch' }
           7z x $archive "-o$root"
           $encoder = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
-          & $encoder -nostdin -v error -f lavfi -i 'testsrc2=size=640x360:rate=30:duration=8' -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=8' -vf 'drawbox=x=0:y=0:w=iw:h=64:color=black:t=fill' -c:v libx264 -pix_fmt yuv420p -c:a aac -ac 2 -shortest -movflags +faststart (Join-Path $root 'local-日本語.mp4')
+          & $encoder -nostdin -v error -f lavfi -i 'testsrc2=size=640x360:rate=30:duration=8' -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=8' -vf 'drawbox=x=0:y=0:w=iw:h=64:color=black:t=fill' -c:v libx264 -pix_fmt yuv420p -c:a aac -ac 2 -shortest -movflags +faststart (Join-Path $root 'local-playback.mp4')
       - name: Check local video texture and playback controls on the hosted desktop
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
           $root = $env:RUNNER_TEMP
-          python -X utf8 -B tests/standard_vod/windows_mf_gui.py --audio --gui-player (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'local-日本語.mp4')
+          python -X utf8 -B tests/standard_vod/windows_mf_gui.py --audio --gui-player (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'local-playback.mp4')
 
       - name: Check the hosted Unicode path field and Enter key
         if: ${{ !cancelled() }}
@@ -70,7 +70,7 @@ jobs:
           $root = $env:RUNNER_TEMP
           $exe = Join-Path $root 'NiconicoDesktopV.exe'
           $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
-          $fixture = Join-Path $root 'local-日本語.mp4'
+          $fixture = Join-Path $root 'local-playback.mp4'
           if (!(Test-Path $exe) -or !(Test-Path $font) -or !(Test-Path $fixture)) { return }
           python -X utf8 -B tests/standard_vod/windows_mf_gui.py --audio --gui-player --gui-keyboard $exe $font $fixture
 

@@ -162,3 +162,29 @@ index bfa5f47..cfc328b 100644
  }
  
  fn (mut window Window) build_renderers(background_color Color, clip_rect DrawClip) {
+diff --git a/window_event.v b/window_event.v
+index 9e1163e..917af47 100644
+--- a/window_event.v
++++ b/window_event.v
+@@ -68,6 +68,21 @@ fn event_fn(ev &gg.Event, mut w Window) {
+ 		}
+ 		.key_down {
+ 			keydown_handler(layout, mut e, mut w)
++			$if windows {
++				// Sokol's Win32 character callback suppresses control characters.
++				if !e.is_handled && e.modifiers == .none {
++					code := match e.key_code {
++						.enter, .kp_enter { u32(cr_char) }
++						.backspace { u32(bsp_char) }
++						else { u32(0) }
++					}
++					if code != 0 {
++						mut edit := Event{ ...e, typ: .char, char_code: code }
++						char_handler(layout, mut edit, mut w)
++						e.is_handled = edit.is_handled
++					}
++				}
++			}
+ 			if !e.is_handled && e.key_code == .tab && e.modifiers == .shift {
+ 				if shape := layout.previous_focusable(mut w) {
+ 					w.set_id_focus(shape.id_focus)
