@@ -54,6 +54,8 @@ mut:
 	shell_probe       string
 	playback_settings_message string
 	ffmpeg_input string
+	hd_fixture bool
+	hd_fixture_deadline u64
 }
 
 fn run_gui_catalog(font string, mut desktop Desktop) {
@@ -69,6 +71,7 @@ fn run_gui_catalog(font string, mut desktop Desktop) {
 		desktop:         desktop
 		ffmpeg_input: desktop.watch_player.preference.ffmpeg_path
 		account_fixture: catalog_account_fixture(desktop)
+		hd_fixture: gui_hd_catalog_requested(desktop)
 	}
 	mut window := gui.window(
 		title:        'Niconico Desktop V'
@@ -107,7 +110,7 @@ fn gui_catalog_init(mut window gui.Window) {
 	context.config = gg.Config{ ...context.config, update_fn: gui_catalog_update }
 	context.ui_mode = false
 	window.update_view(gui_catalog_layout)
-	gui_catalog_account(mut catalog, .startup)
+	if !catalog.hd_fixture { gui_catalog_account(mut catalog, .startup) }
 }
 
 fn gui_catalog_button(id string, focus u32, text string, enabled bool,
@@ -746,6 +749,12 @@ fn gui_catalog_update(_ f32, ptr voidptr) {
 	mut window := unsafe { &gui.Window(ptr) }
 	mut catalog := window.state[GuiCatalog]()
 	if !catalog.ready { return }
+	$if watch_ui_probe ? {
+		if catalog.hd_fixture {
+			gui_hd_catalog_tick(mut catalog, mut window)
+			return
+		}
+	}
 	mut desktop := catalog.desktop
 	mut refresh := desktop.poll_catalog_stream()
 	had_account_job := desktop.account_job != none

@@ -35,6 +35,7 @@ mut:
 	seek_drag              bool
 	observed_update        bool
 	observed_layout        bool
+	hd_fixture_closed      bool
 	watch                  &GuiWatchChild = unsafe { nil }
 	volume                 f64            = 0.75
 	muted                  bool
@@ -819,6 +820,9 @@ fn gui_foundation_update(_ f32, data voidptr) {
 		window.update_window()
 	} else if view.status != old_state || player.image != old_image {
 		window.update_window()
+	}
+	$if watch_ui_probe && mf_ui_probe ? {
+		if gui_hd_child_finished(mut view) { return }
 	}
 	mut context := window.context()
 	context.ui_mode = player.session == none && view.watch == unsafe { nil }
