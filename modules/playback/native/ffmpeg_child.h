@@ -9,6 +9,7 @@
 typedef struct {
     HANDLE process;
     HANDLE output;
+    HANDLE job;
 } NicoFfmpegChild;
 
 static void nico_ffmpeg_close_handle(HANDLE handle) {
@@ -24,9 +25,16 @@ static int nico_ffmpeg_start(NicoFfmpegChild *child, const wchar_t *exe,
     HANDLE null_io = INVALID_HANDLE_VALUE;
     HANDLE inherited[2];
     SIZE_T size = 0;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     BOOL attributes_ready = FALSE;
     BOOL started = FALSE;
-    child->process = child->output = NULL;
+    child->process = child->output = child->job = NULL;
+    // The parent catalog has a forced-close path for an unresponsive player.
+    // Bind each tool before it runs, so player exit also sweeps the tool tree.
+    child->job = CreateJobObjectW(NULL, NULL);
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!child->job || !SetInformationJobObject(child->job, JobObjectExtendedLimitInformation,
+                                                 &limits, sizeof(limits))) goto done;
 
     if (!CreatePipe(&child->output, &output_write, &security, 0)
             || !SetHandleInformation(child->output, HANDLE_FLAG_INHERIT, 0)) goto done;
@@ -50,7 +58,7 @@ static int nico_ffmpeg_start(NicoFfmpegChild *child, const wchar_t *exe,
     startup.StartupInfo.hStdOutput = output_write;
     startup.StartupInfo.hStdError = null_io;
     started = CreateProcessW(exe, command, NULL, NULL, TRUE,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
             environment, directory, &startup.StartupInfo, &process);
 
 done:
@@ -59,10 +67,19 @@ done:
     nico_ffmpeg_close_handle(output_write);
     nico_ffmpeg_close_handle(null_io);
     if (started) {
-        child->process = process.hProcess;
+        BOOL bound = AssignProcessToJobObject(child->job, process.hProcess);
+        BOOL running = bound && ResumeThread(process.hThread) != (DWORD)-1;
         CloseHandle(process.hThread);
-        return 1;
+        if (running) {
+            child->process = process.hProcess;
+            return 1;
+        }
+        TerminateProcess(process.hProcess, 1);
+        WaitForSingleObject(process.hProcess, INFINITE);
+        CloseHandle(process.hProcess);
     }
+    nico_ffmpeg_close_handle(child->job);
+    child->job = NULL;
     nico_ffmpeg_close_handle(child->output);
     child->output = NULL;
     return 0;
@@ -102,5 +119,6 @@ static void nico_ffmpeg_end(NicoFfmpegChild *child) {
     }
     nico_ffmpeg_close_handle(child->process);
     nico_ffmpeg_close_handle(child->output);
+    nico_ffmpeg_close_handle(child->job);
 }
 #endif
