@@ -1,0 +1,23 @@
+name: V FFmpeg D3D11VA diagnostic contracts
+
+on:
+  push:
+    branches: [feat/v053-ffmpeg-d3d11va-probe-20261210]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-dxgi:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check evidence contracts and native DXGI enumeration
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -B -m unittest discover -s tests/ffmpeg_backend -p test_windows_d3d11va.py
+          python -B tests/ffmpeg_backend/windows_d3d11va.py --list-adapters
