@@ -111,6 +111,14 @@ def clock(probe, test, engine='ffmpeg'):
     return None
 
 
+def audio_error(probe):
+    for row in reversed(probe.rows('mf-state')):
+        label = ' '.join(row)
+        if label.startswith('FFmpeg の実音声デバイスを開けません'):
+            return label
+    return None
+
+
 def child_tools(pid):
     command = "$r=Get-CimInstance Win32_Process -Filter 'ParentProcessId = %d'; $r | %% Name" % pid
     result = subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-Command', command],
@@ -133,48 +141,55 @@ def main():
         with windows(args, desk, port, 'save') as (hwnd, catalog, _):
             config(desk, hwnd, catalog, 'ffmpeg', str(args.ffmpeg))
             assert json.loads(prefs.read_text(encoding='utf-8'))['ffmpeg']
+        audio_failure = None
         with windows(args, desk, port, 'play') as (hwnd, catalog, player):
             window, pid, controls = launch(desk, hwnd, catalog, player)
             px, py, qx, qy, rx, ry, rw, ix, iy, _, _, cx, cy, *_ = controls
             player.until(lambda: ['ffmpeg', 'software', 'waveout'] in player.rows('service-backend') or None)
-            player.until(lambda: clock(player, lambda at, ready, pause, seek, end:
-                                       at > 8 and ready and not pause and not seek), limit=35)
-            assert region_colors(desk, window, ix, iy) >= 5
-            assert any(entry == 'audio.m3u8' for entry in requests)
-            assert 'ffmpeg.exe' in child_tools(pid)
-            desk.click(window, px, py)
-            paused = player.until(lambda: clock(player, lambda at, ready, pause, seek, end: pause and not seek))
-            time.sleep(.25)
-            assert abs(clock(player, lambda *_: True) - paused) < .15
-            before_seek = len(player.rows('ffmpeg-frame'))
-            desk.click(window, rx + int(.55 * rw), ry)
-            target = SECONDS * .55
-            seeked = player.until(lambda: clock(player, lambda at, ready, pause, seek, end:
-                                                ready and pause and not seek and abs(at - target) < .65),
-                                  limit=22)
-            player.until(lambda: True if len(player.rows('ffmpeg-frame')) > before_seek else None)
-            time.sleep(.25)
-            assert len(player.rows('ffmpeg-frame')) == before_seek + 1
-            before_quality = len(player.rows('ffmpeg-frame'))
-            desk.click(window, qx, qy)
-            player.until(lambda: True if len(player.rows('service-open')) >= 2 else None)
-            player.until(lambda: clock(player, lambda at, ready, pause, seek, end:
-                                       ready and pause and not seek and abs(at - seeked) < .65), limit=22)
-            after_quality = player.until(lambda: player.rows('ffmpeg-frame')[before_quality:] or None)
-            assert after_quality and all(int(row[0]) / 10_000_000 >= seeked - .08 for row in after_quality)
-            desk.click(window, px, py)
-            player.until(lambda: clock(player, lambda at, ready, pause, seek, end:
-                                       ready and not pause and not seek and at > seeked + .4))
-            presented = player.rows('ffmpeg-frame')
-            assert len(presented) > 30
-            aligned = [abs(int(pts) / 10_000_000 - float(at)) for pts, at, *_ in presented]
-            assert sum(delta <= .25 for delta in aligned) >= .9 * len(aligned)
-            ended = player.until(lambda: clock(player, lambda at, ready, pause, seek, end: end), limit=25)
-            assert ended > 21.5
+            start = player.until(lambda: (
+                audio_error(player) or clock(player, lambda at, ready, pause, seek, end:
+                                             at > 8 and ready and not pause and not seek)), limit=35)
+            if isinstance(start, str):
+                audio_failure = start
+                print(f'Hosted audio blocked: {audio_failure}', flush=True)
+            else:
+                assert region_colors(desk, window, ix, iy) >= 5
+                assert any(entry == 'audio.m3u8' for entry in requests)
+                assert 'ffmpeg.exe' in child_tools(pid)
+                desk.click(window, px, py)
+                paused = player.until(lambda: clock(player, lambda at, ready, pause, seek, end: pause and not seek))
+                time.sleep(.25)
+                assert abs(clock(player, lambda *_: True) - paused) < .15
+                before_seek = len(player.rows('ffmpeg-frame'))
+                desk.click(window, rx + int(.55 * rw), ry)
+                target = SECONDS * .55
+                seeked = player.until(lambda: clock(player, lambda at, ready, pause, seek, end:
+                                                    ready and pause and not seek and abs(at - target) < .65),
+                                      limit=22)
+                player.until(lambda: True if len(player.rows('ffmpeg-frame')) > before_seek else None)
+                time.sleep(.25)
+                assert len(player.rows('ffmpeg-frame')) == before_seek + 1
+                before_quality = len(player.rows('ffmpeg-frame'))
+                desk.click(window, qx, qy)
+                player.until(lambda: True if len(player.rows('service-open')) >= 2 else None)
+                player.until(lambda: clock(player, lambda at, ready, pause, seek, end:
+                                           ready and pause and not seek and abs(at - seeked) < .65), limit=22)
+                after_quality = player.until(lambda: player.rows('ffmpeg-frame')[before_quality:] or None)
+                assert after_quality and all(int(row[0]) / 10_000_000 >= seeked - .08 for row in after_quality)
+                desk.click(window, px, py)
+                player.until(lambda: clock(player, lambda at, ready, pause, seek, end:
+                                           ready and not pause and not seek and at > seeked + .4))
+                presented = player.rows('ffmpeg-frame')
+                assert len(presented) > 30
+                aligned = [abs(int(pts) / 10_000_000 - float(at)) for pts, at, *_ in presented]
+                assert sum(delta <= .25 for delta in aligned) >= .9 * len(aligned)
+                ended = player.until(lambda: clock(player, lambda at, ready, pause, seek, end: end), limit=25)
+                assert ended > 21.5
             desk.click(window, cx, cy)
             catalog.until(lambda: True if catalog.rows('gui-child-closed') else None)
             assert not ({'ffmpeg.exe', 'ffprobe.exe'} & set(child_tools(pid)))
-            print(f'FFmpeg real output clock passed 8 s, paused seek {seeked:.3f}, EOS {ended:.3f}; child tools closed')
+            if audio_failure is None:
+                print(f'FFmpeg real output clock passed 8 s, paused seek {seeked:.3f}, EOS {ended:.3f}; child tools closed')
             desk.user.SetForegroundWindow(hwnd)
             config(desk, hwnd, catalog, 'media-foundation')
             assert not json.loads(prefs.read_text(encoding='utf-8'))['ffmpeg']
@@ -185,6 +200,8 @@ def main():
             assert ['media-foundation'] in player.rows('service-backend')
             desk.click(window, *controls[11:13])
             print('Media Foundation re-selection persisted after restart')
+        if audio_failure is not None:
+            raise AssertionError(audio_failure)
 
 
 if __name__ == '__main__':
