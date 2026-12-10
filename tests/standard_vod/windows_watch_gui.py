@@ -113,8 +113,11 @@ def upstream(files):
                 if self.headers.get('Cookie') or json.loads(payload)['threadKey'] != 'fixture-thread':
                     return self.send_error(403)
                 requests.append('comments')
+                changed = requests.count('comments') >= 3
                 return self.api({'threads': [{'comments': [
-                    {'vposMs': at, 'body': f'Synthetic comment {i}', 'userId': 'fixture-user',
+                    {'vposMs': at,
+                     'body': 'Changed synthetic comment' if changed and i == len(CUE_TIMES) - 1
+                     else f'Synthetic comment {i}', 'userId': 'fixture-user',
                      'commands': [('ue', 'naka', 'shita')[i // 12 % 3], 'yellow']}
                     for i, at in enumerate(CUE_TIMES)
                 ]}]})
@@ -254,16 +257,54 @@ def exercise(app, font, work, port, requests, pairs, audio_probe=None, pure_v=Fa
         seek = check.until(lambda: check.clock(lambda at, paused, seeking, ended: 3 < at < 5 and paused and not seeking))
         exercise_comment_follow(check, desktop, hwnd, px, py, rx, ry, rw)
         seek = check.until(lambda: check.clock(lambda at, paused, seeking, ended: 3 < at < 5 and paused and not seeking))
-        last_clock = len(check.rows('mf-clock'))
-        desktop.click(hwnd, qx, qy)
-        check.until(lambda: True if len(check.rows('service-open')) == 2 else None)
+        follow_x, follow_y, list_x, list_y = map(
+            int, check.until(lambda: next(iter(check.rows('service-comment-controls')), None)))
+        wheel_down(desktop, hwnd, list_x, list_y)
+        scrolled = check.until(lambda: row if (row := latest_list(check)) and row[0] == 0
+                               and row[3] > 0 else None)
+        desktop.click(hwnd, list_x, list_y)
+        manual = check.until(lambda: row if (row := latest_list(check)) and row[0] == 0
+                             and row[2] >= 0 and row[2] != scrolled[2] else None)
+
+        def switch_quality(open_count, at_before, was_paused):
+            last_clock = len(check.rows('mf-clock'))
+            desktop.click(hwnd, qx, qy)
+            check.until(lambda: True if len(check.rows('service-open')) == open_count
+                        and len(check.rows('service-comments')) == open_count else None)
+
+            def restored_clock():
+                if len(check.rows('mf-clock')) <= last_clock:
+                    return None
+                return check.clock(lambda at, paused, seeking, ended:
+                                   bool(paused) == was_paused and not seeking and not ended
+                                   and abs(at - at_before) < .35)
+
+            return check.until(restored_clock)
+
+        same_at = switch_quality(2, seek, True)
+        preserved = latest_list(check)
+        assert preserved[0] == 0 and preserved[2:4] == manual[2:4], (
+            'QUALITY_RESET_MANUAL_VIEWPORT', manual, preserved)
         assert pairs == [[['v-low', 'a'], ['v-high', 'a']], [['v-low', 'a']]], pairs
-        def quality_position():
-            if len(check.rows('mf-clock')) <= last_clock:
-                return None
-            return check.clock(lambda at, paused, seeking, ended: paused and not seeking and abs(at - seek) < .3)
-        check.until(quality_position)
+
+        changed_at = switch_quality(3, same_at, True)
+        changed = check.until(lambda: row if (row := latest_list(check)) and row[0] == 0
+                              and row[2:4] == [-1, 0] else None)
+        assert pairs[-1] == [['v-high', 'a']], pairs
+
+        desktop.click(hwnd, follow_x, follow_y)
+        check.until(lambda: row if visible_cursor(row := latest_list(check)) else None)
         desktop.click(hwnd, px, py)
+        active_at = check.until(lambda: check.clock(lambda at, paused, seeking, ended:
+                                at >= changed_at + .2 and not paused and not seeking))
+        playing_at = switch_quality(4, active_at, False)
+        followed = check.until(lambda: row if visible_cursor(row := latest_list(check)) else None)
+        assert playing_at >= active_at - .15, (active_at, playing_at)
+        assert pairs[-1] == pairs[0], pairs
+        print(json.dumps(dict(quality_off_before=manual, quality_off_same_batch=preserved,
+                              quality_off_changed_batch=changed, quality_on_playing=followed,
+                              paused_before=seek, paused_after=same_at,
+                              playing_before=active_at, playing_after=playing_at)), flush=True)
         final = check.until(lambda: check.clock(lambda at, paused, seeking, ended: ended))
         assert {r for r in requests if r.endswith('.m3u8')} >= {'master.m3u8', 'video.m3u8', 'audio.m3u8'}
         frames = check.rows('mf-frame')
