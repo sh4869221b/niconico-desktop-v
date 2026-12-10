@@ -148,7 +148,7 @@ struct AvcDeblockPicture {
 
 // 8.7.2.1. Only luma coefficients set bS=2. B admits only disjoint
 // default lists, so each logical index uniquely identifies a picture.
-fn (picture AvcDeblockPicture) strength(mb_p int, mb_q int, block_p int, block_q int) int {
+fn (picture &AvcDeblockPicture) strength(mb_p int, mb_q int, block_p int, block_q int) int {
 	if picture.motion_cells.len == 0
 		|| (picture.intra_mbs.len != 0 && (picture.intra_mbs[mb_p] || picture.intra_mbs[mb_q])) {
 		return if mb_p == mb_q { 3 } else { 4 }
