@@ -41,6 +41,7 @@ jobs:
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
           $tool = 'tools/toolchain/development.py'
           python -B $tool --root $toolchain setup --gui-player
+          python -B $tool --root $toolchain v -- -prod -arch amd64 -cc gcc tests/toolchain/windows_abi_test.v
           python -B $tool --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe
       - name: Generate a local Media Foundation fixture
         run: |

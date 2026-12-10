@@ -91,6 +91,8 @@ def setup(root, archive, gui_player):
         if gui_player:
             git = checkout_module(stage, 'gui', GUI_REVISION)
             checkout_module(stage, 'vglyph', VGLYPH_REVISION)
+            subprocess.run([*git, 'apply', PROJECT / 'tools/toolchain/gui-v053-compat.patch'],
+                           check=True)
             subprocess.run([*git, 'apply', PROJECT / 'tools/toolchain/gui-streaming-image.patch'],
                            check=True)
         for name in ('vcache', 'v3cache', 'tmp'):

@@ -1,0 +1,139 @@
+diff --git a/render_filters.v b/render_filters.v
+index 695ae02..f899d32 100644
+--- a/render_filters.v
++++ b/render_filters.v
+@@ -267,7 +267,7 @@ fn render_filter_content(renderers []Renderer, start_idx int, end_idx int, bbox_
+ 			gfx.destroy_buffer(window.filter_state.content_vbuf)
+ 		}
+ 		window.filter_state.content_vbuf = gfx.make_buffer(gfx.BufferDesc{
+-			size:  usize(buf_size)
++			size:  uint(buf_size)
+ 			usage: .dynamic
+ 			label: c'filter_content_vbuf'
+ 		})
+@@ -275,7 +275,7 @@ fn render_filter_content(renderers []Renderer, start_idx int, end_idx int, bbox_
+ 	}
+ 	gfx.update_buffer(window.filter_state.content_vbuf, gfx.Range{
+ 		ptr:  unsafe { verts.data }
+-		size: usize(buf_size)
++		size: uint(buf_size)
+ 	})
+ 
+ 	// Ortho projection mapping bbox to clip space
+diff --git a/shaders.v b/shaders.v
+index 491e88d..4b3f03e 100644
+--- a/shaders.v
++++ b/shaders.v
+@@ -714,7 +714,7 @@ fn ensure_filter_state(mut window Window) {
+ 	window.filter_state.quad_vbuf = gfx.make_buffer(gfx.BufferDesc{
+ 		data:  gfx.Range{
+ 			ptr:  unsafe { &quad_verts[0] }
+-			size: usize(sizeof(FilterVertex) * 6)
++			size: uint(sizeof(FilterVertex) * 6)
+ 		}
+ 		label: c'filter_quad_vbuf'
+ 	})
+diff --git a/stats.v b/stats.v
+index e2a1226..fd2b8a2 100644
+--- a/stats.v
++++ b/stats.v
+@@ -24,12 +24,12 @@ const stat_sub_div = '----------------------------------'
+ 
+ struct Stats {
+ mut:
+-	container_views usize
+-	text_views      usize
+-	image_views     usize
+-	rtf_views       usize
+-	layouts         usize
+-	max_renderers   usize
++	container_views uint
++	text_views      uint
++	image_views     uint
++	rtf_views       uint
++	layouts         uint
++	max_renderers   uint
+ }
+ 
+ @[if !prod]
+@@ -61,7 +61,7 @@ fn (mut stats Stats) increment_rtf_views() {
+ }
+ 
+ @[if !prod]
+-fn (mut stats Stats) update_max_renderers(count usize) {
++fn (mut stats Stats) update_max_renderers(count uint) {
+ 	$if !prod {
+ 		if count > stats.max_renderers {
+ 			stats.max_renderers = count
+@@ -152,14 +152,14 @@ fn (vs ViewState) view_state_stats() string {
+ 	tx << ''
+ 	tx << 'View State'
+ 	tx << stat_sub_div
+-	tx << 'image_map length         ${cm(usize(vs.image_map.len())):8}'
+-	tx << 'svg_cache length         ${cm(usize(vs.svg_cache.len())):8}'
+-	tx << 'markdown_cache length    ${cm(usize(vs.markdown_cache.len())):8}'
+-	tx << 'tree_state length        ${cm(usize(vs.tree_state.len())):8}'
+-	tx << 'registry namespaces      ${cm(usize(vs.registry.maps.len)):8}'
++	tx << 'image_map length         ${cm(uint(vs.image_map.len())):8}'
++	tx << 'svg_cache length         ${cm(uint(vs.svg_cache.len())):8}'
++	tx << 'markdown_cache length    ${cm(uint(vs.markdown_cache.len())):8}'
++	tx << 'tree_state length        ${cm(uint(vs.tree_state.len())):8}'
++	tx << 'registry namespaces      ${cm(uint(vs.registry.maps.len)):8}'
+ 	for ns, m in vs.registry.meta {
+ 		count := vs.registry.entry_count(ns)
+-		tx << '  ${ns:-25} ${cm(usize(count)):8} [${m.type_tag}]'
++		tx << '  ${ns:-25} ${cm(uint(count)):8} [${m.type_tag}]'
+ 	}
+ 	return tx.join('\n')
+ }
+@@ -175,24 +175,24 @@ fn (window &Window) context_stats() string {
+ 	tx << ''
+ 	tx << 'gg Context'
+ 	tx << stat_sub_div
+-	tx << 'frames drawn ${cm(usize(window.context().frame)):20}'
++	tx << 'frames drawn ${cm(uint(window.context().frame)):20}'
+ 	tx << 'window size  ${win_size:20}'
+ 	tx << 'screen size  ${scr_size:20}'
+ 	tx << 'scale        ${window.ui.scale:20}'
+ 	return tx.join('\n')
+ }
+ 
+-fn cm(num usize) string {
++fn cm(num uint) string {
+ 	if num < 1000 {
+ 		return num.str()
+ 	}
+ 	return cm(num / 1000) + ',${(num % 1000):03u}'
+ }
+ 
+-fn cmkb(num usize) string {
++fn cmkb(num uint) string {
+ 	return cm(num / 1024)
+ }
+ 
+-fn cmmb(num usize) string {
++fn cmmb(num uint) string {
+ 	return cm(num / (1024 * 1024))
+ }
+diff --git a/window_update.v b/window_update.v
+index bfa5f47..cfc328b 100644
+--- a/window_update.v
++++ b/window_update.v
+@@ -99,7 +99,7 @@ fn (mut window Window) update() {
+ 	window.unlock()
+ 	//--------------------------------------------
+ 
+-	window.stats.update_max_renderers(usize(window.renderers.len))
++	window.stats.update_max_renderers(uint(window.renderers.len))
+ }
+ 
+ fn (mut window Window) update_render_only() {
+@@ -112,7 +112,7 @@ fn (mut window Window) update_render_only() {
+ 	window.unlock()
+ 	//--------------------------------------------
+ 
+-	window.stats.update_max_renderers(usize(window.renderers.len))
++	window.stats.update_max_renderers(uint(window.renderers.len))
+ }
+ 
+ fn (mut window Window) build_renderers(background_color Color, clip_rect DrawClip) {
