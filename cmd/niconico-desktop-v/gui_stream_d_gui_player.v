@@ -216,6 +216,7 @@ fn gui_open_watch_session(mut view GuiFoundation) {
 		}
 		session.set_volume(gui_effective_volume(view)) or { player.failure = err.msg() }
 		player.session = session
+		if view.watch.ffmpeg { view.watch.resume = none }
 		player.log(if view.watch.ffmpeg { 'service-backend ffmpeg software waveout' } else { 'service-backend media-foundation' })
 		player.log('service-open ${view.watch.quality}')
 		player.log('service-volume ${gui_effective_volume(view):.2f}')
@@ -267,7 +268,10 @@ fn gui_close_watch(_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {
 
 fn gui_make_watch_session(watch &GuiWatchChild) !playback.Session {
 	$if windows && amd64 {
-		if watch.ffmpeg { return playback.open_ffmpeg_player_relay(watch.relay, watch.ffmpeg_path) }
+		if watch.ffmpeg {
+			resume := watch.resume or { ResumeStream{} }
+			return playback.open_ffmpeg_player_relay(watch.relay, watch.ffmpeg_path, resume.at, resume.paused)
+		}
 		return playback.open_player_relay(watch.relay)
 	} $else {
 		return error('Windows x64 が必要です。')

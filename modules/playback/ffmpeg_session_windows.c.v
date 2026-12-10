@@ -45,11 +45,14 @@ mut:
 
 // This factory is used by the watch player after authenticated IPC supplies a
 // local relay created by its parent specifically for the FFmpeg backend.
-pub fn open_ffmpeg_player_relay(url string, path string) !Session {
+pub fn open_ffmpeg_player_relay(url string, path string, seconds f64, paused bool) !Session {
 	validate_player_relay(url)!
+	if !math.is_finite(seconds) || seconds < 0 || seconds * 1000 > f64(ffmpeg_live_seek_limit_ms) {
+		return error('FFmpeg 試験版の再開位置は先頭180秒までです。')
+	}
 	// The worker validates the installed pair before the device is opened.
-	mut session := &FFmpegSession{url: url, path: path}
-	session.start(0)
+	mut session := &FFmpegSession{url: url, path: path, paused: paused}
+	session.start(i64(math.round(seconds * 1000)))
 	return session
 }
 
@@ -127,6 +130,9 @@ fn (mut session FFmpegSession) set_volume(level f64) ! {
 fn (mut session FFmpegSession) seek(seconds f64) ! {
 	if !math.is_finite(seconds) || seconds < 0 || seconds >= f64(session.duration) / 1000 {
 		return error('FFmpeg のシーク位置が範囲外です。')
+	}
+	if seconds * 1000 > f64(ffmpeg_live_seek_limit_ms) {
+		return error('FFmpeg 試験版のシークは先頭180秒までです。')
 	}
 	if session.device != unsafe { nil } && C.nico_audio_reset(session.device) != 1 {
 		return error('FFmpeg の音声出力をリセットできません。')

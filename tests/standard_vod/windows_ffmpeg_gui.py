@@ -151,10 +151,13 @@ def main():
             seeked = player.until(lambda: clock(player, lambda at, ready, pause, seek, end:
                                                 ready and pause and not seek and abs(at - target) < .65),
                                   limit=22)
+            before_quality = len(player.rows('ffmpeg-frame'))
             desk.click(window, qx, qy)
             player.until(lambda: True if len(player.rows('service-open')) >= 2 else None)
             player.until(lambda: clock(player, lambda at, ready, pause, seek, end:
                                        ready and pause and not seek and abs(at - seeked) < .65), limit=22)
+            after_quality = player.until(lambda: player.rows('ffmpeg-frame')[before_quality:] or None)
+            assert after_quality and all(int(row[0]) / 10_000_000 >= seeked - .08 for row in after_quality)
             desk.click(window, px, py)
             player.until(lambda: clock(player, lambda at, ready, pause, seek, end:
                                        ready and not pause and not seek and at > seeked + .4))

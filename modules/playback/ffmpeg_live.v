@@ -3,6 +3,8 @@ module playback
 import json2
 import time
 
+const ffmpeg_live_seek_limit_ms = i64(180_000)
+
 fn ffmpeg_live_worker(job &FFmpegJob, url string, path string, target_ms i64,
 	out chan FFmpegStreamEvent, done chan bool) {
 	defer { done <- true }
@@ -26,7 +28,7 @@ fn ffmpeg_live_run(job &FFmpegJob, url string, path string, target_ms i64, out c
 		info := json2.decode[FFmpegInputInfo](meta)!
 		origin, _ := ffmpeg_input_span(info)!
 		duration := ffmpeg_source_us(info.format.duration, false)! / 1000
-		if target_ms < 0 || target_ms >= duration { return error('FFmpeg のシーク位置が範囲外です。') }
+		if duration > 14_400_000 || target_ms < 0 || target_ms >= duration { return error('FFmpeg のシーク位置が範囲外です。') }
 		mut audio_start := ffmpeg_max_duration
 		for packet in info.packets {
 			if info.streams.any(it.index == packet.stream_index && it.codec_type == 'audio') {
@@ -44,17 +46,12 @@ fn ffmpeg_live_run(job &FFmpegJob, url string, path string, target_ms i64, out c
 }
 
 fn ffmpeg_stream_args(input []string, url string, origin i64, target_ms i64) []string {
-	mut coarse := []string{}
-	// Leave a bounded priming interval for the decoder around the requested
-	// boundary. This path advertises software decode and never tries a GPU.
-	if target_ms > 6000 {
-		coarse = ['-seek_timestamp', '1', '-noaccurate_seek', '-ss',
-			ffmpeg_seconds(origin + (target_ms - 4000) * 1000)]
-	}
+	// Existing fMP4 HLS demuxers can land inside a fragment on input -ss.
+	// Trimming decoded samples keeps the common timeline and the exact boundary.
 	start := ffmpeg_seconds(origin + target_ms * 1000)
 	shift := ffmpeg_seconds(origin)
 	return ['-nostdin', '-hide_banner', '-v', 'error', '-xerror', '-copyts',
-		'-hwaccel', 'none', ...input, ...coarse, '-threads', '2', '-max_pixels', '8294400', '-i', url,
+		'-hwaccel', 'none', ...input, '-threads', '2', '-max_pixels', '8294400', '-i', url,
 		'-map', '0:v:0', '-map', '0:a:0', '-vf',
 		'trim=start=${start},setpts=PTS-(${shift})/TB,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1',
 		'-af', 'aresample=48000,atrim=start=${start},asetpts=PTS-(${shift})/TB',
