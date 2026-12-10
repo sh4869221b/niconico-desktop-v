@@ -1,0 +1,86 @@
+name: V 0.5.3 Windows paced AVC and AAC
+
+on:
+  push:
+    branches: [feat/v053-win-av-pacing-20261210]
+    paths: ['.github/workflows/v053-win-av-pacing.yml', 'tests/standard_vod/**']
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    container: debian:13-slim
+    timeout-minutes: 15
+    steps:
+      - name: Install the stock fixture generator
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates ffmpeg git python3
+          ffmpeg -version
+          dpkg-query -W libx264-164
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Reproduce the original bytes and verify the prior Linux manifest
+        run: |
+          python3 -B tests/standard_vod/native_hd_soak.py "$RUNNER_TEMP/av-fixture" --case 720-2s-motion --case 720-4s-motion
+          cp tests/standard_vod/pacing-fixtures-ffmpeg715.sha256 "$RUNNER_TEMP/av-fixture/manifest.sha256"
+          cd "$RUNNER_TEMP/av-fixture"
+          sha256sum -c manifest.sha256
+          sha256sum manifest.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: original-synthetic-720p
+          path: ${{ runner.temp }}/av-fixture
+          if-no-files-found: error
+          retention-days: 2
+
+  windows-pacing:
+    needs: fixture
+    runs-on: windows-2022
+    timeout-minutes: 28
+    env:
+      FFMPEG_SHA256: 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: original-synthetic-720p
+          path: ${{ runner.temp }}/av-fixture
+      - name: Build both modes and measure the same immutable fixtures
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:Path = "C:\mingw64\bin;$env:Path"
+          if ((& gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected Windows x64 GCC' }
+          gcc --version
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors | Format-List
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $env:FFMPEG_SHA256) { throw 'FFmpeg hash mismatch' }
+          7z x $archive "-o$env:RUNNER_TEMP" -y
+          $env:Path = "$(Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-essentials_build/bin');$env:Path"
+          foreach ($variant in @('cached', 'nocache')) {
+            $root = Join-Path $env:RUNNER_TEMP "v053-$variant"
+            $probe = Join-Path $env:RUNNER_TEMP "probe-$variant.exe"
+            python -B tools/toolchain/development.py --root $root setup
+            $extra = @()
+            if ($variant -eq 'nocache') { $extra += '-nocache' }
+            $timer = [System.Diagnostics.Stopwatch]::StartNew()
+            python -B tools/toolchain/development.py --root $root v -- -prod -arch amd64 -cc gcc -showcc -cflags '-fno-lto' -d hd_index_probe @extra -o $probe tests/standard_vod/probe
+            $timer.Stop()
+            Write-Output ("variant={0} build_wall_s={1:F3} binary_bytes={2}" -f $variant, $timer.Elapsed.TotalSeconds, (Get-Item -LiteralPath $probe).Length)
+          }
+          $pacingArgs = @('probe-cached.exe', 'probe-nocache.exe', 'av-fixture', 'av-results') | ForEach-Object { Join-Path $env:RUNNER_TEMP $_ }
+          python -u -B tests/standard_vod/native_windows_pacing.py @pacingArgs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-synthetic-pacing-results
+          path: ${{ runner.temp }}/av-results/**/*
+          if-no-files-found: ignore
+          retention-days: 2

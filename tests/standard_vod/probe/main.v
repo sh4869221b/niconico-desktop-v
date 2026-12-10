@@ -210,17 +210,25 @@ fn print_soak_rss() {
 
 fn main() {
 	$if hd_index_probe ? {
+		$if windows {
+			if os.args.len == 2 && os.args[1] == '--pace-cpu-pair' {
+				pace_cpu_pair() or { pace_fail(err) }
+				return
+			}
+		}
 		if os.args.len in [5, 7] && os.args[1] in ['--paced-720p', '--paced-720p-audit',
 			'--profile-720p-avc', '--profile-720p-aac'] {
 			paced_args(os.args) or { pace_fail(err) }
 			return
 		}
+		$if linux {
 		if os.args.len == 4 && os.args[1] == '--indexed-checks' {
 			indexed_file_checks(os.real_path(os.args[2]), os.args[3]) or {
 				eprintln(err.msg())
 				exit(1)
 			}
 			return
+		}
 		}
 		if os.args.len in [4, 5] && os.args[1] in ['--indexed-720p', '--indexed-1080p'] {
 			height := if os.args[1] == '--indexed-720p' { 720 } else { 1080 }

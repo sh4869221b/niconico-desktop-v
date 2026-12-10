@@ -105,7 +105,9 @@ def timing_summary(rows, expected, scale, origin, startup):
         'credit_wait_ms': sum(r['credit_wait_ns'] for r in rows) / 1e6,
         'reorder_pending_at_publish_max': max(r['reorder_pending'] for r in rows),
     }
-    if 'decode_cpu_ns' in rows[0]:
+    if 'decode_wall_ns' in rows[0]:
+        summary['decoder_wall_ms'] = sum(r['decode_wall_ns'] for r in rows) / 1e6
+    if any(r.get('decode_cpu_ns', 0) for r in rows):
         p95_index = (95 * len(rows) + 99) // 100 - 1
         assert all(0 < r['decode_cpu_ns'] <= r['decode_wall_ns'] for r in rows)
         summary.update({
