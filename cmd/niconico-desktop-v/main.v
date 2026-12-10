@@ -100,8 +100,8 @@ fn main() {
 		}
 	}
 	$if windows && amd64 && gui_player && sokol_d3d11 ? {
-		if os.args.len == 2 && os.args[1] == '--gui-watch-child' {
-			run_gui_watch(font_path)
+		if os.args.len == 4 && os.args[1] == '--gui-watch-child' {
+			run_gui_watch(font_path, os.args[2], os.args[3]) or { exit(1) }
 			return
 		}
 	}

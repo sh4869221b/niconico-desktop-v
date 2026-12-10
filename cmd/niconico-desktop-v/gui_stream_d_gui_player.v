@@ -32,14 +32,12 @@ mut:
 	restore_scroll ?f32
 }
 
-fn run_gui_watch(font string) {
-	read_pipe := gui_watch_child_pipe(true)
-	write_pipe := gui_watch_child_pipe(false)
-	defer {
-		close_gui_watch_pipe(read_pipe)
-		close_gui_watch_pipe(write_pipe)
-	}
-	if read_pipe == unsafe { nil } || write_pipe == unsafe { nil } { return }
+fn run_gui_watch(font string, input_arg string, output_arg string) ! {
+	read_pipe := gui_watch_child_pipe(input_arg)!
+	defer { close_gui_watch_pipe(read_pipe) }
+	write_pipe := gui_watch_child_pipe(output_arg)!
+	if write_pipe == read_pipe { return error('invalid player pipes') }
+	defer { close_gui_watch_pipe(write_pipe) }
 	mut view := &GuiFoundation{
 		font: font
 		player: &FoundationView{remote: true, notice: '視聴許可を確認しています'}

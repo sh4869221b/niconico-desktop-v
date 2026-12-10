@@ -1,31 +1,97 @@
 module main
 
 import os
+import strconv
 
-$if windows {
+$if windows && amd64 {
 	#include "@DIR/watch_gui_pipes.h"
+	fn C.nico_gui_start_process(&u16, &u32, &u32) voidptr
+	fn C.nico_gui_process_alive(voidptr) bool
+	fn C.nico_gui_process_read(voidptr, voidptr, u32) i32
+	fn C.nico_gui_process_write(voidptr, voidptr, u32) u32
+	fn C.nico_gui_process_close(voidptr) u32
 	fn C.nico_gui_read_pipe(voidptr, voidptr, u32) i32
 	fn C.nico_gui_close_pipe(voidptr)
-	fn C.nico_gui_duplicate_standard_pipe(u32) voidptr
+	fn C.nico_gui_pipe_from_handle(u64) voidptr
 	fn C.nico_gui_write_pipe(voidptr, voidptr, u32) u32
 }
 
-fn gui_watch_child_pipe(input bool) voidptr {
-	$if windows {
-		return C.nico_gui_duplicate_standard_pipe(if input { u32(C.STD_INPUT_HANDLE) } else { u32(C.STD_OUTPUT_HANDLE) })
+@[heap]
+struct GuiWatchProcess {
+	native voidptr
+	pid u32
+}
+
+fn start_gui_watch_process() !&GuiWatchProcess {
+	$if windows && amd64 {
+		mut pid := u32(0)
+		mut code := u32(0)
+		native := C.nico_gui_start_process(os.executable().to_wide(), &pid, &code)
+		if native == unsafe { nil } { return error_with_code('配信プレイヤーを開けませんでした。', int(code)) }
+		return &GuiWatchProcess{native: native, pid: pid}
 	} $else {
-		return unsafe { nil }
+		return error('player process unavailable')
+	}
+}
+
+fn (p &GuiWatchProcess) alive() bool {
+	$if windows && amd64 {
+		return C.nico_gui_process_alive(p.native)
+	} $else {
+		return false
+	}
+}
+
+fn (p &GuiWatchProcess) write(packet string) u32 {
+	$if windows && amd64 {
+		return C.nico_gui_process_write(p.native, packet.str, u32(packet.len))
+	} $else {
+		return 1
+	}
+}
+
+fn (p &GuiWatchProcess) read() !string {
+	$if windows && amd64 {
+		mut buf := []u8{len: 4096}
+		count := C.nico_gui_process_read(p.native, buf.data, u32(buf.len))
+		if count < 0 { return error('player pipe closed') }
+		return buf[..count].bytestr()
+	} $else {
+		return error('player pipe unavailable')
+	}
+}
+
+fn (p &GuiWatchProcess) close() u32 {
+	$if windows && amd64 {
+		return C.nico_gui_process_close(p.native)
+	} $else {
+		return 1
+	}
+}
+
+fn gui_watch_child_pipe(argument string) !voidptr {
+	$if windows && amd64 {
+		if argument.len == 0 || argument.len > 20 { return error('invalid player pipe') }
+		for digit in argument {
+			if digit < `0` || digit > `9` { return error('invalid player pipe') }
+		}
+		value := strconv.parse_uint(argument, 10, 64)!
+		pipe := C.nico_gui_pipe_from_handle(value)
+		if pipe == unsafe { nil } { return error('invalid player pipe') }
+		return pipe
+	} $else {
+		return error('player pipe unavailable')
 	}
 }
 
 fn close_gui_watch_pipe(pipe voidptr) {
-	$if windows {
+	$if windows && amd64 {
 		if pipe != unsafe { nil } { C.nico_gui_close_pipe(pipe) }
 	}
 }
 
 fn write_gui_watch_report(pipe voidptr, line string) u32 {
-	$if windows {
+	$if windows && amd64 {
 		packet := line + '\n'
 		return C.nico_gui_write_pipe(pipe, packet.str, u32(packet.len))
 	} $else {
@@ -34,52 +100,11 @@ fn write_gui_watch_report(pipe voidptr, line string) u32 {
 }
 
 fn read_gui_watch_pipe(pipe voidptr, mut buf []u8) !int {
-	$if windows {
+	$if windows && amd64 {
 		count := C.nico_gui_read_pipe(pipe, buf.data, u32(buf.len))
-		if count < 0 {
-			return error('player pipe closed')
-		}
+		if count < 0 { return error('player pipe closed') }
 		return int(count)
 	} $else {
 		return error('player pipe unavailable')
-	}
-}
-
-fn read_gui_watch_report(process &os.Process) !string {
-	$if windows {
-		data := unsafe { &os.WProcess(process.wdata) }
-		mut buf := []u8{len: 4096}
-		count := read_gui_watch_pipe(data.child_stdout_read, mut buf)!
-		return buf[..count].bytestr()
-	} $else {
-		return error('player pipe unavailable')
-	}
-}
-
-// V 0.5.3 wait closes the process handles and the child pipe ends. The catalog
-// owns the remaining three ends and releases them here.
-fn close_gui_watch_input(mut process os.Process) {
-	$if windows {
-		mut data := unsafe { &os.WProcess(process.wdata) }
-		if data != unsafe { nil } && data.child_stdin_write != unsafe { nil } {
-			C.nico_gui_close_pipe(data.child_stdin_write)
-			data.child_stdin_write = unsafe { nil }
-		}
-	}
-}
-
-fn close_gui_watch_pipes(mut process os.Process) {
-	close_gui_watch_input(mut process)
-	$if windows {
-		mut data := unsafe { &os.WProcess(process.wdata) }
-		if data == unsafe { nil } { return }
-		if data.child_stdout_read != unsafe { nil } {
-			C.nico_gui_close_pipe(data.child_stdout_read)
-			data.child_stdout_read = unsafe { nil }
-		}
-		if data.child_stderr_read != unsafe { nil } {
-			C.nico_gui_close_pipe(data.child_stderr_read)
-			data.child_stderr_read = unsafe { nil }
-		}
 	}
 }

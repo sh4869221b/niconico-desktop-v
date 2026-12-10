@@ -268,7 +268,7 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 		if player.gui.process == unsafe { nil } {
 			player.video = ''
 			player.reset(window)
-			player.view.log('gui-child-closed ${player.gui.generation}')
+			player.view.log('gui-child-closed ${player.gui.generation} ${player.gui.exit_code}')
 			return
 		}
 		for report in reports {

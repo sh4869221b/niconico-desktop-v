@@ -2,8 +2,6 @@ module main
 
 import danmaku
 import json2
-import os
-import time
 
 // V 0.5.3's Windows os.Process creates a 64 KiB anonymous stdin pipe.
 // An acknowledgement is required before sending the next smaller packet.
@@ -70,7 +68,7 @@ struct GuiWatchReport {
 @[heap]
 struct GuiWatchHost {
 mut:
-	process &os.Process = unsafe { nil }
+	process &GuiWatchProcess = unsafe { nil }
 	generation u64
 	controls []GuiWatchCommand
 	timeline ?GuiWatchCommand
@@ -79,18 +77,14 @@ mut:
 	expect_ack bool
 	input string
 	resume ?ResumeStream
-	closing bool
+	exit_code u32
 }
 
 fn (mut host GuiWatchHost) launch() bool {
 	if host.process != unsafe { nil } {
-		return !host.closing
+		return true
 	}
-	mut process := os.new_process(os.executable())
-	process.set_args(['--gui-watch-child'])
-	process.set_redirect_stdio()
-	process.run()
-	if process.pid <= 0 { return false }
+	process := start_gui_watch_process() or { return false }
 	host.process = process
 	return true
 }
@@ -121,14 +115,16 @@ fn (mut host GuiWatchHost) send(command GuiWatchCommand) {
 }
 
 fn (mut host GuiWatchHost) pump(mut view FoundationView) []GuiWatchReport {
-	mut process := host.process
+	process := host.process
 	if process == unsafe { nil } { return []GuiWatchReport{} }
-	if !process.is_alive() {
-		host.reap()
+	if !process.alive() {
+		host.stop()
 		return []GuiWatchReport{}
 	}
-	_ = process.stderr_read()
-	host.input += read_gui_watch_report(process) or { '' }
+	host.input += process.read() or {
+		host.stop()
+		return []GuiWatchReport{}
+	}
 	if host.input.len > 65_536 {
 		host.stop()
 		return []GuiWatchReport{}
@@ -176,19 +172,22 @@ fn (mut host GuiWatchHost) pump(mut view FoundationView) []GuiWatchReport {
 		}
 		start := if host.offset == 0 { '1' } else { '0' }
 		finish := if end == host.transmit.len { '1' } else { '0' }
-		process.stdin_write(start + finish + host.transmit[host.offset..end] + '\n')
+		code := process.write(start + finish + host.transmit[host.offset..end] + '\n')
+		if code != 0 {
+			view.log('gui-pipe-write-failed ${code}')
+			host.stop()
+			return []GuiWatchReport{}
+		}
 		host.offset = end
 		host.expect_ack = true
 	}
 	return reports
 }
 
-fn (mut host GuiWatchHost) reap() {
-	mut process := host.process
+fn (mut host GuiWatchHost) stop() {
+	process := host.process
 	if process == unsafe { nil } { return }
-	process.wait()
-	close_gui_watch_pipes(mut process)
-	process.close()
+	host.exit_code = process.close()
 	host.process = unsafe { nil }
 	host.controls = []
 	host.timeline = none
@@ -197,19 +196,4 @@ fn (mut host GuiWatchHost) reap() {
 	host.input = ''
 	host.expect_ack = false
 	host.resume = none
-	host.closing = false
-}
-
-fn (mut host GuiWatchHost) stop() {
-	mut process := host.process
-	if process == unsafe { nil } { return }
-	host.closing = true
-	close_gui_watch_input(mut process)
-	// EOF gives the child a chance to release its Media Engine before exiting.
-	clock := time.new_stopwatch()
-	for process.is_alive() && clock.elapsed() < 200 * time.millisecond {
-		time.sleep(10 * time.millisecond)
-	}
-	if process.is_alive() { process.signal_kill() }
-	host.reap()
 }
