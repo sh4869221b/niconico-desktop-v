@@ -140,7 +140,7 @@ fn gui_catalog_saved(catalog &GuiCatalog, mut w gui.Window) gui.View {
 				mut state := window.state[GuiCatalog]()
 				gui_catalog_open_saved(mut state, ids[0].int())
 				if state.panel == .search {
-					window.set_id_focus(101)
+					window.set_id_focus(catalog_result_focus)
 				}
 			}
 		)
@@ -169,7 +169,9 @@ fn gui_catalog_saved_key(_ &gui.Layout, mut e gui.Event, mut w gui.Window) {
 		if !e.key_repeat {
 			gui_catalog_open_saved(mut state, state.saved_cursor)
 			if state.panel == .search {
-				w.set_id_focus(101)
+				// Win32 also emits a character event for Enter after the key event.
+				// Move to the results so it does not submit the restored query again.
+				w.set_id_focus(catalog_result_focus)
 			}
 		}
 	} else if key == .down {

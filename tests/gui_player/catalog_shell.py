@@ -56,7 +56,7 @@ class Controls:
 
     def key(self, name):
         if self.screen is None:
-            vk, scan = {'Escape': (27, 0x01), 'Down': (40, 0x50), 'Return': (13, 0x1c)}[name]
+            vk, scan = {'Escape': (27, 0x01), 'Down': (40, 0x150), 'Return': (13, 0x1c)}[name]
             self.desktop.post(self.window, 0x0100, vk, scan << 16 | 1)
             self.desktop.post(self.window, 0x0101, vk, 0xc0000000 | scan << 16 | 1)
         else:
