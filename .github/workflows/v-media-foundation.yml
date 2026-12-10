@@ -27,6 +27,7 @@ jobs:
           python -B tools/toolchain/development.py setup
 
       - name: Build and verify backend selection
+        id: validation
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $tool = 'tools/toolchain/development.py'
@@ -48,9 +49,14 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
-          python -X utf8 -c "import subprocess,sys; [subprocess.run([sys.argv[1], '--synthetic-profile-' + mode], timeout=38, check=True) for mode in ('write', 'read')]; print('Persisted isolated synthetic WebView2 value across two app and browser processes; probe profile removed')" $exe
+          foreach ($mode in @('write', 'read')) {
+            $result = Join-Path $env:RUNNER_TEMP "profile-$mode.txt"
+            python -X utf8 -c "import subprocess,sys; from pathlib import Path; r=subprocess.run([sys.argv[1], '--synthetic-profile-' + sys.argv[2], sys.argv[3]], timeout=38); p=Path(sys.argv[3]); print(sys.argv[2] + ': ' + (p.read_text(encoding='utf-8') if p.exists() else 'no WebView2 status')); sys.exit(r.returncode)" $exe $mode $result
+          }
+          Write-Output 'Persisted isolated synthetic WebView2 value across two app and browser processes; probe profile removed'
 
       - name: Generate independent normal MP4 controls
+        id: fixtures
         if: always()
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -84,6 +90,7 @@ jobs:
           python -B tests/standard_vod/windows_mf_gui.py --audio (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'with-audio.mp4')
 
       - name: Compile optional process-scoped WASAPI probe
+        if: always() && steps.validation.outcome == 'success'
         continue-on-error: true
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -105,7 +112,7 @@ jobs:
           python -B tests/standard_vod/windows_watch_gui.py (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'service-watch') --audio-probe (Join-Path $root 'process-audio.exe')
 
       - name: Try the direct anonymous watch and HLS grant
-        if: github.ref_name == 'feat/v053-official-login-20261209'
+        if: always() && github.ref_name == 'feat/v053-official-login-20261209' && steps.validation.outcome == 'success'
         run: |
           python -B tools/toolchain/development.py v -- -cc gcc -o (Join-Path $env:RUNNER_TEMP 'guest-probe.exe') tests/standard_vod/windows_guest_probe.v
           if ($LASTEXITCODE -ne 0) { throw 'Guest probe compilation failed' }
@@ -117,7 +124,8 @@ jobs:
           }
 
       - name: Build and once launch the ordinary Windows package
-        if: github.ref_name == 'feat/v053-official-login-20261209'
+        id: ordinary
+        if: always() && github.ref_name == 'feat/v053-official-login-20261209' && steps.validation.outcome == 'success' && steps.fixtures.outcome == 'success'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $stage = Join-Path $env:RUNNER_TEMP 'portable-v'
@@ -144,7 +152,7 @@ jobs:
           Write-Output "Ordinary executable SHA-256 $((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant())"
 
       - name: Publish exact-source Windows verification package
-        if: github.ref_name == 'feat/v053-official-login-20261209'
+        if: always() && steps.ordinary.outcome == 'success'
         id: portable
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -153,7 +161,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Report package digest
-        if: github.ref_name == 'feat/v053-official-login-20261209'
+        if: always() && steps.portable.outcome == 'success'
         run: |
           "Windows portable package: ${{ steps.portable.outputs.artifact-url }}" >> $env:GITHUB_STEP_SUMMARY
           "Artifact SHA-256: ${{ steps.portable.outputs.artifact-digest }}" >> $env:GITHUB_STEP_SUMMARY

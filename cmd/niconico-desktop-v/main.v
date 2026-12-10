@@ -67,11 +67,12 @@ fn main() {
 			return
 		}
 		$if official_signin_probe ? {
-			if os.args.len == 2 && os.args[1] in ['--synthetic-profile-write', '--synthetic-profile-read'] {
+			if os.args.len == 3 && os.args[1] in ['--synthetic-profile-write', '--synthetic-profile-read'] {
 				officiallogin.check_profile(os.args[1] == '--synthetic-profile-read') or {
-					eprintln(err.msg())
+					os.write_file(os.args[2], err.msg()) or {}
 					exit(1)
 				}
+				os.write_file(os.args[2], 'OK') or { exit(1) }
 				return
 			}
 			if os.args.len == 3 && os.args[1] == '--official-login-check' {

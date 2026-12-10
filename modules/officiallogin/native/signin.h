@@ -204,13 +204,15 @@ static HRESULT STDMETHODCALLTYPE login_cookies_invoke(ICoreWebView2GetCookiesCom
     if (SUCCEEDED(hr) && login_profile_probe()) {
         ICoreWebView2Cookie *cookie = NULL;
         LPWSTR name = NULL, value = NULL;
-        if (count != 1) hr = E_FAIL;
+        BOOL session = TRUE;
+        if (count != 1) hr = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         if (SUCCEEDED(hr)) hr = ICoreWebView2CookieList_GetValueAtIndex(list, 0, &cookie);
         if (SUCCEEDED(hr) && !cookie) hr = E_POINTER;
         if (SUCCEEDED(hr)) hr = ICoreWebView2Cookie_get_Name(cookie, &name);
         if (SUCCEEDED(hr)) hr = ICoreWebView2Cookie_get_Value(cookie, &value);
-        if (SUCCEEDED(hr) && (!name || !value || wcscmp(name, L"v_profile_probe") ||
-                             wcscmp(value, L"synthetic-persisted"))) hr = E_FAIL;
+        if (SUCCEEDED(hr)) hr = ICoreWebView2Cookie_get_IsSession(cookie, &session);
+        if (SUCCEEDED(hr) && (session || !name || !value || wcscmp(name, L"v_profile_probe") ||
+                             wcscmp(value, L"synthetic-persisted"))) hr = E_INVALIDARG;
         CoTaskMemFree(name);
         CoTaskMemFree(value);
         if (cookie) ICoreWebView2Cookie_Release(cookie);
@@ -242,18 +244,18 @@ static HRESULT login_read_cookie(ICoreWebView2 *web) {
         if (login_mode == 4) {
             ICoreWebView2Cookie *cookie = NULL;
             hr = ICoreWebView2CookieManager_CreateCookie(manager, L"v_profile_probe", L"synthetic-persisted",
-                L"niconico-v-profile.invalid", L"/", &cookie);
+                L".niconico-v-profile.test", L"/", &cookie);
             if (SUCCEEDED(hr) && !cookie) hr = E_POINTER;
             if (SUCCEEDED(hr)) hr = ICoreWebView2Cookie_put_IsSecure(cookie, TRUE);
             if (SUCCEEDED(hr)) hr = ICoreWebView2Cookie_put_Expires(cookie, (double)time(NULL) + 3600);
             if (SUCCEEDED(hr)) hr = ICoreWebView2CookieManager_AddOrUpdateCookie(manager, cookie);
             if (cookie) ICoreWebView2Cookie_Release(cookie);
-            if (SUCCEEDED(hr)) PostMessageW(login_window, WM_CLOSE, 0, 0);
-        } else
+        }
 #endif
-        {
+        if (SUCCEEDED(hr)) {
             login_pending = TRUE;
-            const wchar_t *url = login_profile_probe() ? L"https://niconico-v-profile.invalid/" :
+            // Acknowledge the update from the browser before closing the write process.
+            const wchar_t *url = login_profile_probe() ? L"https://niconico-v-profile.test/" :
                 L"https://www.nicovideo.jp/";
             hr = ICoreWebView2CookieManager_GetCookies(manager, url, &login_cookies);
         }
