@@ -274,16 +274,22 @@ fn gui_catalog_result_key(_ &gui.Layout, mut e gui.Event, mut w gui.Window) {
 			break
 		}
 	}
-	next := match e.key_code {
-		.up { math.max(index - 1, 0) }
-		.down { math.min(index + 1, videos.len - 1) }
-		.home { 0 }
-		.end { videos.len - 1 }
-		.enter, .kp_enter, .space {
+	key := e.key_code
+	mut next := index
+	if key == .up {
+		next = math.max(0, index - 1)
+	} else if key == .down {
+		next = math.min(index + 1, videos.len - 1)
+	} else if key == .home {
+		next = 0
+	} else if key == .end {
+		next = videos.len - 1
+	} else if key in [.enter, .kp_enter, .space] {
+		if !e.key_repeat {
 			gui_catalog_play(mut state, 'keyboard')
-			index
 		}
-		else { return }
+	} else {
+		return
 	}
 	if next != index {
 		id := videos[next].id
