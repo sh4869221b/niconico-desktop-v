@@ -91,6 +91,52 @@ jobs:
           python -X utf8 -B tests/gui_player/catalog_shell.py `
             (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf')
 
+      - name: Exercise bookmarks, description links, and previous visit
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          python -X utf8 -B tests/gui_player/catalog_library.py `
+            (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf')
+
+      - name: Build and launch the extracted GUI verification ZIP
+        if: github.ref_name == 'feat/v-gui-stream-playback-20261210'
+        id: bundle
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected source revision' }
+          $root = $env:RUNNER_TEMP
+          $stage = (New-Item -ItemType Directory (Join-Path $root 'gui-package')).FullName
+          $toolchain = Join-Path $root 'v053-gui'
+          $exe = Join-Path $stage 'NiconicoDesktopV-GUI.exe'
+          $zip = Join-Path $root "NiconicoDesktopV-GUI-win-x64-$env:GITHUB_SHA.zip"
+          $ofl = Join-Path $root 'Noto-OFL.txt'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/LICENSE' -OutFile $ofl
+          if ((Get-FileHash $ofl -Algorithm SHA256).Hash -ine '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2') { throw 'Unexpected font license' }
+          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm
+          python -B tools/toolchain/package_windows_gui.py --stage $stage --toolchain $toolchain `
+            --msys 'C:\msys64' --objdump 'C:\mingw64\bin\objdump.exe' `
+            --font (Join-Path $root 'NotoSansCJKjp-Regular.otf') --font-license $ofl `
+            --launcher tools/toolchain/gui-zip --zip $zip --commit $env:GITHUB_SHA
+          python -X utf8 -B tests/standard_vod/windows_gui_zip.py $zip $env:GITHUB_SHA
+          "path=$zip" >> $env:GITHUB_OUTPUT
+          "sha256=$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - name: Upload the verified GUI ZIP
+        if: steps.bundle.outcome == 'success'
+        id: gui_zip
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          path: ${{ steps.bundle.outputs.path }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Report the GUI ZIP and file digest
+        if: steps.gui_zip.outcome == 'success'
+        run: |
+          "Download: ${{ steps.gui_zip.outputs.artifact-url }}" >> $env:GITHUB_STEP_SUMMARY
+          "ZIP SHA-256: ${{ steps.bundle.outputs.sha256 }}" >> $env:GITHUB_STEP_SUMMARY
+
       - name: Collect the offline startup backtrace on a screen failure
         if: failure() && (steps.local-video.outcome == 'failure' || steps.local-keyboard.outcome == 'failure')
         run: |
@@ -138,3 +184,6 @@ jobs:
       - name: Exercise opt-in settings and persisted saved search
         run: |
           /usr/bin/python3 -B tests/gui_player/catalog_shell.py "$RUNNER_TEMP/NiconicoDesktopV" "$RUNNER_TEMP/NotoSansCJKjp-Regular.otf"
+      - name: Exercise bookmarks, description links, and previous visit
+        run: |
+          /usr/bin/python3 -B tests/gui_player/catalog_library.py "$RUNNER_TEMP/NiconicoDesktopV" "$RUNNER_TEMP/NotoSansCJKjp-Regular.otf"

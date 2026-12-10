@@ -15,21 +15,24 @@ const catalog_result_scroll = u32(111)
 struct GuiCatalog {
 	font string
 mut:
-	desktop         &Desktop
-	input           string
-	request         LookupRequest
-	next_offset     ?int
-	offset          int
-	art             CatalogArt
-	status          app.LookupStatus
-	account_error   bool
-	ready           bool
-	logged_controls bool
-	panel           CatalogPanel
-	saved_cursor    int
-	account_kind    AccountJobKind
-	account_fixture bool
-	shell_probe     string
+	desktop           &Desktop
+	input             string
+	request           LookupRequest
+	next_offset       ?int
+	offset            int
+	art               CatalogArt
+	status            app.LookupStatus
+	account_error     bool
+	ready             bool
+	logged_controls   bool
+	panel             CatalogPanel
+	library_cursor    int
+	bookmark_input    string
+	description_links []niconico.Resource
+	previous_search   ?CatalogSearchView
+	account_kind      AccountJobKind
+	account_fixture   bool
+	shell_probe       string
 }
 
 fn run_gui_catalog(font string, mut desktop Desktop) {
@@ -92,9 +95,9 @@ fn gui_catalog_layout(win &gui.Window) gui.View {
 	mut contents := [gui_catalog_header(catalog)]
 	if catalog.panel == .settings {
 		contents << gui_catalog_settings(catalog)
-	} else if catalog.panel == .saved {
+	} else if catalog.panel != .search {
 		mut window := unsafe { &gui.Window(win) }
-		contents << gui_catalog_saved(catalog, mut window)
+		contents << gui_catalog_library(catalog, mut window)
 	} else {
 		contents << gui_catalog_search_content(catalog, w)
 	}
@@ -128,6 +131,7 @@ fn gui_catalog_header(catalog &GuiCatalog) gui.View {
 		gui_japanese('Niconico Desktop V', 27, gui.theme().text_style.color),
 		gui_catalog_panel_button(catalog, .search, 115, '検索', 'catalog-back'),
 		gui_catalog_panel_button(catalog, .saved, 116, '保存検索', 'catalog-saved'),
+		gui_catalog_panel_button(catalog, .bookmarks, 125, '登録一覧', 'catalog-bookmarks'),
 		gui_catalog_panel_button(catalog, .settings, 117, '設定', 'catalog-settings'),
 		gui.row(sizing: gui.fill_fit, padding: gui.padding_none),
 		gui_japanese(gui_catalog_account_text(catalog), 14, gui.Color{70, 88, 114, 255}),
@@ -384,6 +388,24 @@ fn gui_catalog_detail(catalog &GuiCatalog) gui.View {
 		contents << gui_japanese('タグ  ' + display_line(video.tags.join(' / '), 155), 15,
 			gui.theme().text_style.color)
 	}
+	contents << gui.row(
+		padding: gui.padding_none
+		spacing: 10
+		v_align: .middle
+		content: [
+			gui_japanese(catalog.desktop.last_viewed_text(video), 14, gui.Color{70, 88, 114, 255}),
+			gui_catalog_button('catalog-links', 126, '概要欄リンク',
+				description_destinations(video.description).len > 0,
+				fn (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
+					mut state := w.state[GuiCatalog]()
+					if current := state.desktop.session.selected_video() {
+						state.description_links = description_destinations(current.description)
+						state.desktop.library.message = ''
+						gui_catalog_show_library(mut state, .links, mut w)
+					}
+				}),
+		]
+	)
 	if video.description != '' {
 		contents << gui.text(
 			text:       display_description(video.description)
@@ -409,7 +431,7 @@ fn gui_catalog_status(catalog &GuiCatalog) string {
 		.empty { return '該当する動画がありません' }
 		.ready {
 			count := catalog.desktop.session.visible_videos().len
-			if catalog.request.kind == .resource { return '動画詳細' }
+			if catalog.request.kind == .resource { return resource_label(catalog.request.target) }
 			mode := if catalog.request.query.mode == .exact_tag {
 				'タグ検索'
 			} else {
@@ -422,6 +444,7 @@ fn gui_catalog_status(catalog &GuiCatalog) string {
 }
 
 fn gui_catalog_search(mut catalog GuiCatalog, mode app.SearchMode) {
+	catalog.previous_search = none
 	input := catalog.input.trim(' \t\r\n　')
 	if mode == .keyword {
 		if target := niconico.parse_resource(input) {
@@ -468,11 +491,15 @@ fn gui_catalog_submit(mut catalog GuiCatalog, req LookupRequest) {
 	desktop.search_lookup.cancel()
 	mode := if req.query.mode == .exact_tag { app.SearchMode.tag } else { .keyword }
 	if desktop.fixture {
-		desktop.session.search(req.query.text, mode)
-		ordered := ordered_fixture_videos(desktop.session.visible_videos(), desktop.library.sort_index, req.query.direction)
-		desktop.session.set_search_results(req.query.text, mode, ordered)
-		desktop.total = ordered.len
-		catalog.status = if ordered.len > 0 { .ready } else { .empty }
+		if req.kind == .resource {
+			desktop.session.set_resource_results(fixture_resource(req.target))
+		} else {
+			desktop.session.search(req.query.text, mode)
+			ordered := ordered_fixture_videos(desktop.session.visible_videos(), desktop.library.sort_index, req.query.direction)
+			desktop.session.set_search_results(req.query.text, mode, ordered)
+		}
+		desktop.total = desktop.session.visible_videos().len
+		catalog.status = if desktop.total > 0 { .ready } else { .empty }
 	} else {
 		desktop.session.set_search_results(req.query.text, mode, [])
 		catalog.status = .idle

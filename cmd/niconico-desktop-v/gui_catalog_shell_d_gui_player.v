@@ -1,5 +1,6 @@
 module main
 
+import app
 import gui
 import librarymodel
 import math
@@ -10,29 +11,79 @@ import time
 enum CatalogPanel {
 	search
 	saved
+	bookmarks
+	links
 	settings
 }
 
-const catalog_saved_focus = u32(123)
+const catalog_library_focus = u32(123)
+const catalog_library_scroll = u32(124)
+
+struct CatalogSearchView {
+	session     app.Session
+	input       string
+	request     LookupRequest
+	status      app.LookupStatus
+	offset      int
+	next_offset ?int
+	total       i64
+	sort_index  int
+	direction   niconico.SortDirection
+}
 
 fn gui_catalog_panel_button(catalog &GuiCatalog, panel CatalogPanel, focus u32, text string,
 	id string) gui.View {
-	return gui_catalog_button(id, focus, text, catalog.panel != panel,
+	enabled := catalog.panel != panel || (panel == .search && catalog.previous_search != none)
+	return gui_catalog_button(id, focus, text, enabled,
 		fn [panel, focus] (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
 			mut state := w.state[GuiCatalog]()
-			state.panel = panel
-			if panel == .saved && state.desktop.library.snapshot.searches.len > 0 {
-				state.saved_cursor = 0
-				w.scroll_vertical_to(124, 0)
-				w.set_id_focus(catalog_saved_focus)
-			} else if panel == .settings && gui_catalog_has_account(state) {
-				w.set_id_focus(120)
-			} else if panel == .search {
-				w.set_id_focus(101)
+			if panel in [.saved, .bookmarks] {
+				state.desktop.library.message = ''
+				gui_catalog_show_library(mut state, panel, mut w)
 			} else {
-				w.set_id_focus(focus)
+				state.panel = panel
+				if panel == .search {
+					gui_catalog_restore_search(mut state)
+					w.set_id_focus(101)
+				} else if gui_catalog_has_account(state) {
+					w.set_id_focus(120)
+				} else {
+					w.set_id_focus(focus)
+				}
 			}
 		})
+}
+
+fn gui_catalog_show_library(mut catalog GuiCatalog, panel CatalogPanel, mut w gui.Window) {
+	catalog.panel = panel
+	catalog.library_cursor = 0
+	w.scroll_vertical_to(catalog_library_scroll, 0)
+	w.set_id_focus(catalog_library_focus)
+}
+
+fn gui_catalog_restore_search(mut catalog GuiCatalog) {
+	if search := catalog.previous_search {
+		catalog.previous_search = none
+		mut desktop := catalog.desktop
+		desktop.search_lookup.cancel()
+		desktop.library.message = ''
+		catalog.input = search.input
+		desktop.library.sort_index = search.sort_index
+		desktop.library.direction = search.direction
+		if search.status == .loading {
+			gui_catalog_submit(mut catalog, search.request)
+			return
+		}
+		desktop.session = search.session
+		desktop.total = search.total
+		desktop.search_lookup.state.status = search.status
+		desktop.player_error = false
+		catalog.request = search.request
+		catalog.next_offset = search.next_offset
+		catalog.offset = search.offset
+		catalog.status = search.status
+		gui_catalog_update_art(mut catalog)
+	}
 }
 
 fn gui_catalog_shell_key(e &gui.Event, mut w gui.Window) {
@@ -110,48 +161,106 @@ fn gui_catalog_save(mut catalog GuiCatalog) {
 	})
 }
 
-fn gui_catalog_saved(catalog &GuiCatalog, mut w gui.Window) gui.View {
-	searches := catalog.desktop.library.snapshot.searches
-	color := gui.theme().text_style.color
-	mut contents := [gui_japanese('保存検索', 24, color)]
-	if searches.len == 0 {
-		message := if catalog.desktop.library.store == none {
-			catalog.desktop.library.message
-		} else {
-			'保存した検索条件はありません'
+fn gui_catalog_library_rows(catalog &GuiCatalog) []gui.ListBoxOption {
+	mut rows := []gui.ListBoxOption{}
+	if catalog.panel == .saved {
+		for i, entry in catalog.desktop.library.snapshot.searches {
+			rows << gui.list_box_option(i.str(), saved_search_label(entry.key, 48), '')
 		}
-		contents << gui_japanese(message, 16, color)
+	} else if catalog.panel == .bookmarks {
+		for i, entry in catalog.desktop.library.snapshot.bookmarks {
+			rows << gui.list_box_option(i.str(), bookmark_label(entry), '')
+		}
 	} else {
-		_, height := w.window_size()
-		mut data := []gui.ListBoxOption{cap: searches.len}
-		for i, entry in searches {
-			data << gui.list_box_option(i.str(), saved_search_label(entry.key, 48), '')
+		for i, target in catalog.description_links {
+			rows << gui.list_box_option(i.str(), resource_label(target), '')
 		}
+	}
+	return rows
+}
+
+fn gui_catalog_bookmark_input(catalog &GuiCatalog) gui.View {
+	return gui.row(
+		sizing:  gui.fill_fit
+		spacing: 8
+		padding: gui.padding_none
+		content: [
+			gui.input(
+				id:              'catalog-bookmark-url'
+				id_focus:        127
+				sizing:          gui.fill_fixed
+				height:          37
+				text:            catalog.bookmark_input
+				placeholder:     'マイリスト・投稿者・シリーズの公式 URL'
+				read_text:       fn (w &gui.Window) string {
+					return w.state[GuiCatalog]().bookmark_input
+				}
+				on_text_changed: fn (_ &gui.Layout, text string, mut w gui.Window) {
+					mut state := w.state[GuiCatalog]()
+					state.bookmark_input = text
+				}
+			),
+			gui_catalog_button('catalog-bookmark-save', 128, '登録',
+				catalog.desktop.library.store != none,
+				fn (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
+					mut state := w.state[GuiCatalog]()
+					if state.desktop.library.remember_bookmark(state.bookmark_input) {
+						state.bookmark_input = ''
+						gui_catalog_show_library(mut state, .bookmarks, mut w)
+					}
+				}),
+		]
+	)
+}
+
+fn gui_catalog_library(catalog &GuiCatalog, mut w gui.Window) gui.View {
+	data := gui_catalog_library_rows(catalog)
+	color := gui.theme().text_style.color
+	title := if catalog.panel == .saved {
+		'保存検索'
+	} else if catalog.panel == .bookmarks {
+		'登録一覧'
+	} else {
+		'概要欄リンク'
+	}
+	mut contents := [gui_japanese(title, 24, color)]
+	if catalog.panel == .bookmarks {
+		contents << gui_catalog_bookmark_input(catalog)
+	}
+	notice := catalog.desktop.library.message
+	if data.len == 0 && notice == '' {
+		contents << gui_japanese('表示する項目がありません', 16, color)
+	}
+	if notice != '' {
+		contents << gui_japanese(notice, 16, color)
+	}
+	if data.len > 0 {
+		_, height := w.window_size()
 		contents << w.list_box(
-			id:           'catalog-saved-rows'
-			id_scroll:    124
-			height:       height - 154
+			id:           'catalog-library-rows'
+			id_scroll:    catalog_library_scroll
+			height:       height - if catalog.panel == .bookmarks { f32(216) } else { f32(154) }
 			sizing:       gui.fill_fill
 			text_style:   gui.TextStyle{ family: 'Noto Sans CJK JP', size: 16 }
-			selected_ids: [catalog.saved_cursor.str()]
+			selected_ids: [catalog.library_cursor.str()]
 			data:         data
 			on_select:    fn (ids []string, mut _ gui.Event, mut window gui.Window) {
-				if ids.len == 0 { return }
-				mut state := window.state[GuiCatalog]()
-				gui_catalog_open_saved(mut state, ids[0].int())
-				if state.panel == .search {
-					window.set_id_focus(catalog_result_focus)
+				if ids.len > 0 {
+					gui_catalog_activate_library(ids[0].int(), mut window)
 				}
 			}
 		)
-		if catalog.desktop.library.message != '' {
-			contents << gui_japanese(catalog.desktop.library.message, 16, color)
-		}
 	}
 	return gui.column(
-		id:         'catalog-saved-panel'
-		id_focus:   catalog_saved_focus
-		on_keydown: gui_catalog_saved_key
+		id:         if catalog.panel == .saved {
+			'catalog-saved-panel'
+		} else if catalog.panel == .bookmarks {
+			'catalog-bookmarks-panel'
+		} else {
+			'catalog-links-panel'
+		}
+		id_focus:   catalog_library_focus
+		on_keydown: gui_catalog_library_key
 		sizing:     gui.fill_fill
 		spacing:    10
 		padding:    gui.Padding{10, 10, 10, 10}
@@ -160,35 +269,77 @@ fn gui_catalog_saved(catalog &GuiCatalog, mut w gui.Window) gui.View {
 }
 
 // Keep keyboard selection on the enclosing panel as the list recycles its rows.
-fn gui_catalog_saved_key(_ &gui.Layout, mut e gui.Event, mut w gui.Window) {
+fn gui_catalog_library_key(_ &gui.Layout, mut e gui.Event, mut w gui.Window) {
 	mut state := w.state[GuiCatalog]()
-	last := state.desktop.library.snapshot.searches.len - 1
+	last := if state.panel == .saved {
+		state.desktop.library.snapshot.searches.len - 1
+	} else if state.panel == .bookmarks {
+		state.desktop.library.snapshot.bookmarks.len - 1
+	} else {
+		state.description_links.len - 1
+	}
 	if last < 0 { return }
 	key := e.key_code
 	if key == .enter || key == .kp_enter || key == .space {
-		if !e.key_repeat {
-			gui_catalog_open_saved(mut state, state.saved_cursor)
-			if state.panel == .search {
-				// Win32 also emits a character event for Enter after the key event.
-				// Move to the results so it does not submit the restored query again.
-				w.set_id_focus(catalog_result_focus)
-			}
-		}
+		if !e.key_repeat { gui_catalog_activate_library(state.library_cursor, mut w) }
 	} else if key == .down {
-		state.saved_cursor = math.min(last, state.saved_cursor + 1)
+		state.library_cursor = math.min(last, state.library_cursor + 1)
 	} else if key == .up {
-		state.saved_cursor = math.max(0, state.saved_cursor - 1)
+		state.library_cursor = math.max(0, state.library_cursor - 1)
 	} else if key == .home {
-		state.saved_cursor = 0
+		state.library_cursor = 0
 	} else if key == .end {
-		state.saved_cursor = last
+		state.library_cursor = last
 	} else {
 		return
 	}
-	if state.panel == .saved && last > 0 {
-		w.scroll_vertical_to_pct(124, f32(state.saved_cursor) / f32(last))
+	if state.panel != .search && last > 0 {
+		w.scroll_vertical_to_pct(catalog_library_scroll, f32(state.library_cursor) / f32(last))
 	}
 	e.is_handled = true
+}
+
+fn gui_catalog_activate_library(index int, mut w gui.Window) {
+	mut state := w.state[GuiCatalog]()
+	if index < 0 { return }
+	if state.panel == .saved {
+		gui_catalog_open_saved(mut state, index)
+	} else if state.panel == .links {
+		if index >= state.description_links.len { return }
+		gui_catalog_open_destination(mut state, state.description_links[index])
+	} else if state.panel == .bookmarks {
+		bookmarks := state.desktop.library.snapshot.bookmarks
+		if index >= bookmarks.len { return }
+		gui_catalog_open_destination(mut state, bookmarks[index].target)
+	}
+	if state.panel == .search {
+		// The Win32 character event for Enter follows the key event.
+		w.set_id_focus(catalog_result_focus)
+	}
+}
+
+fn gui_catalog_open_destination(mut catalog GuiCatalog, target niconico.Resource) {
+	mut desktop := catalog.desktop
+	if target.kind != .video && !desktop.fixture {
+		desktop.library.message = 'この登録先の公開一覧には未対応です'
+		return
+	}
+	if catalog.previous_search == none {
+		catalog.previous_search = CatalogSearchView{
+			session:     desktop.session
+			input:       catalog.input
+			request:     catalog.request
+			status:      catalog.status
+			offset:      catalog.offset
+			next_offset: catalog.next_offset
+			total:       desktop.total
+			sort_index:  desktop.library.sort_index
+			direction:   desktop.library.direction
+		}
+	}
+	catalog.panel = .search
+	desktop.library.message = ''
+	gui_catalog_submit(mut catalog, LookupRequest{ kind: .resource, target: target })
 }
 
 fn gui_catalog_open_saved(mut catalog GuiCatalog, index int) {
@@ -205,6 +356,7 @@ fn gui_catalog_open_saved(mut catalog GuiCatalog, index int) {
 		return
 	}
 	catalog.input = key.text
+	catalog.previous_search = none
 	desktop.library.sort_index = sort
 	desktop.library.direction = key.direction
 	desktop.library.message = ''
@@ -248,7 +400,9 @@ fn gui_catalog_shell_probe(mut catalog GuiCatalog, w &gui.Window) {
 		if !catalog.desktop.service_probe || player.view.trace == none { return }
 		mut lines := []string{}
 		for id in ['catalog-back', 'catalog-saved', 'catalog-settings', 'catalog-save', 'catalog-signin',
-			'catalog-account', 'catalog-recheck', 'catalog-saved-panel'] {
+			'catalog-account', 'catalog-recheck', 'catalog-saved-panel', 'catalog-bookmarks',
+			'catalog-bookmarks-panel', 'catalog-bookmark-url', 'catalog-bookmark-save', 'catalog-links',
+			'catalog-links-panel'] {
 			if layout := w.find_layout_by_id(id) {
 				shape := layout.shape
 				x := int(shape.x + shape.width / 2)
@@ -260,6 +414,10 @@ fn gui_catalog_shell_probe(mut catalog GuiCatalog, w &gui.Window) {
 				lines << 'catalog-shell-control ${id} ${x} ${y}'
 			}
 		}
+		if video := catalog.desktop.session.selected_video() {
+			lines << 'catalog-library-video ${video.id} ${catalog.desktop.last_viewed_text(video)}'
+		}
+		lines << 'catalog-library-state ${catalog.desktop.library.snapshot.bookmarks.len} ${catalog.desktop.library.message}'
 		lines << 'catalog-shell ${catalog.panel} ${catalog.desktop.account.status} ${catalog.desktop.account_job != none} ${catalog.desktop.library.snapshot.searches.len} ${catalog.desktop.backend}'
 		probe := lines.join('\n')
 		if probe != catalog.shell_probe {

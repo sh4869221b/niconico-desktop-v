@@ -48,11 +48,14 @@ class Controls:
     def edit_query(self, query):
         coords = self.probe.until(lambda: next(iter(self.probe.rows('catalog-controls')), None))
         self.click(*coords[:2])
+        self.type_text(query)
+
+    def type_text(self, text):
         if self.screen is None:
-            for ch in query:
+            for ch in text:
                 self.desktop.post(self.window, 0x0102, ord(ch), 1)
         else:
-            self.xdo('type', '--clearmodifiers', query)
+            self.xdo('type', '--clearmodifiers', text)
 
     def key(self, name):
         if self.screen is None:

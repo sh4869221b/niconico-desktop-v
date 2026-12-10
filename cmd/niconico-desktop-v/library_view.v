@@ -172,28 +172,36 @@ fn saved_search_label(key librarymodel.SearchKey, length int) string {
 
 fn (mut desktop Desktop) register_resource(button &ui.Button) {
 	window := button.ui.window
-	store := desktop.library.store or { return }
 	mut input := window.get_or_panic[ui.TextBox]('bookmark-url')
-	target := librarymodel.parse_destination(input.get_text()) or {
-		desktop.library.message = '公式の登録先を確認してください'
-		desktop.refresh_library_controls(window)
-		return
-	}
-	if target.kind !in [.mylist, .publisher, .series] {
-		desktop.library.message = '登録できるのはマイリスト・投稿者・シリーズです'
-		desktop.refresh_library_controls(window)
-		return
-	}
-	if snapshot := store.save_bookmark(librarymodel.Bookmark{ target: target }) {
-		desktop.library.snapshot = snapshot
-		desktop.library.message = '登録しました'
+	if desktop.library.remember_bookmark(input.get_text()) {
 		input.set_text('')
 		desktop.library.panel = .bookmarks
 		desktop.refresh_results(window)
-	} else {
-		desktop.library.message = '登録できませんでした'
 	}
 	desktop.refresh_library_controls(window)
+}
+
+fn (mut library DesktopLibrary) remember_bookmark(input string) bool {
+	store := library.store or { return false }
+	target := librarymodel.parse_destination(input) or {
+		library.message = '公式の登録先を確認してください'
+		return false
+	}
+	if target.kind !in [.mylist, .publisher, .series] {
+		library.message = '登録できるのはマイリスト・投稿者・シリーズです'
+		return false
+	}
+	library.snapshot = store.save_bookmark(librarymodel.Bookmark{ target: target }) or {
+		library.message = '登録できませんでした'
+		return false
+	}
+	library.message = '登録しました'
+	return true
+}
+
+fn bookmark_label(entry librarymodel.Bookmark) string {
+	name := if entry.name == '' { resource_label(entry.target) } else { entry.name }
+	return display_line(name, 48)
 }
 
 fn (mut desktop Desktop) show_saved_searches(button &ui.Button) {
@@ -230,8 +238,7 @@ fn (desktop &Desktop) add_library_rows(mut list ui.ListBox) {
 		}
 		.bookmarks {
 			for i, entry in desktop.library.snapshot.bookmarks {
-				name := if entry.name == '' { resource_label(entry.target) } else { entry.name }
-				list.add_item(i.str(), display_line(name, 48))
+				list.add_item(i.str(), bookmark_label(entry))
 			}
 		}
 		.links {

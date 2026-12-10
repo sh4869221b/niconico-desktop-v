@@ -39,6 +39,7 @@ def catalog_thumbnail():
 def catalog_snapshot(query):
     term = query.get('q', [''])[0]
     targets = query.get('targets', [''])[0]
+    exact = query.get('filters[contentId][0]', [''])[0]
     offset = int(query.get('_offset', ['0'])[0])
     if term == 'limited':
         return 429, 0, []
@@ -47,15 +48,18 @@ def catalog_snapshot(query):
     if term == 'synthetic' and targets == 'title,description,tags':
         total = 33
     elif (term in ('"synthetic"', '"合成タグ"') and targets == 'tagsExact'
-          or term == '' and query.get('filters[contentId][0]') == [VIDEO_ID]):
+          or term == '' and exact in (VIDEO_ID, 'sm987650033')):
         total = 1
     else:
         return 400, 0, []
     limit = int(query.get('_limit', ['1'])[0])
     data = []
     for row in range(offset, min(total, offset + limit)):
-        data.append({'contentId': f'sm{987650001 + row}', 'title': TITLE if row == 0 else f'Example {row + 1}',
-                     'description': 'Synthetic metadata and media', 'tags': 'synthetic media',
+        video_id = exact if exact else f'sm{987650001 + row}'
+        description = ('Synthetic metadata and media sm987650033 mylist/987650001 '
+                       'https://example.invalid/watch/sm987650099') if video_id == VIDEO_ID else ''
+        data.append({'contentId': video_id, 'title': TITLE if video_id == VIDEO_ID else f'Example {video_id}',
+                     'description': description, 'tags': 'synthetic media',
                      'startTime': '2025-01-02T03:04:05+09:00', 'lengthSeconds': 8,
                      'thumbnailUrl': f'https://{ART_HOST}{ART_PATH}'})
     return 200, total, data
