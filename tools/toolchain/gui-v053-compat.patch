@@ -115,6 +115,31 @@ index e2a1226..fd2b8a2 100644
 +fn cmmb(num uint) string {
  	return cm(num / (1024 * 1024))
  }
+diff --git a/titlebar.c.v b/titlebar.c.v
+index a8a7a31..ee7724e 100644
+--- a/titlebar.c.v
++++ b/titlebar.c.v
+@@ -16,8 +16,8 @@ $if windows {
+ 	#flag -ldwmapi
+ }
+ 
+-// HRESULT DwmSetWindowAttribute(HWND handle, int attr, int* isDarkMode, int size);
+-fn C.DwmSetWindowAttribute(voidptr, u32, &u8, u32)
++// The SDK accepts a pointer to bytes. Attribute 20 requires a Win32 BOOL.
++fn C.DwmSetWindowAttribute(voidptr, u32, voidptr, u32)
+ 
+ // titlebar_dark set the window titlebar to be dark or light, api is from dwmapi.h, windows 10+ only
+ pub fn titlebar_dark(dark bool) {
+@@ -25,7 +25,8 @@ pub fn titlebar_dark(dark bool) {
+ 		// set_theme() can run before sapp.run(); win32_get_hwnd() then
+ 		// aborts on `_sapp.valid`. Guard with isvalid().
+ 		if sapp.isvalid() {
+-			C.DwmSetWindowAttribute(sapp.win32_get_hwnd(), 20, &dark, sizeof(dark))
++			enabled := if dark { i32(1) } else { i32(0) }
++			C.DwmSetWindowAttribute(sapp.win32_get_hwnd(), 20, &enabled, sizeof(enabled))
+ 		}
+ 	}
+ }
 diff --git a/window_update.v b/window_update.v
 index bfa5f47..cfc328b 100644
 --- a/window_update.v

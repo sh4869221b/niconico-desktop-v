@@ -205,13 +205,11 @@ def exercise_comment_follow(check, desktop, hwnd, px, py, rx, ry, rw):
                           forward_overlay=forward_overlay, backward_overlay=backward_overlay)), flush=True)
 
 
-def exercise(app, font, work, port, requests, pairs, audio_probe=None, pure_v=False):
+def exercise(app, font, work, port, requests, pairs, audio_probe=None):
     trace = work / 'trace.txt'
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_WATCH_UI_TRACE=str(trace))
     desktop = Desktop()
     args = [app, '--watch-ui-fixture', str(port)]
-    if pure_v:
-        args.append('--backend=pure-v')
     process = subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     check = Probe(trace, process)
     hwnd = None
@@ -229,11 +227,6 @@ def exercise(app, font, work, port, requests, pairs, audio_probe=None, pure_v=Fa
         assert 'search' in requests
         desktop.click(hwnd, lx, ly)
         desktop.click(hwnd, bx, by)
-        if pure_v:
-            check.until(lambda: check.rows('service-backend-unavailable'))
-            assert requests == ['search'] and not pairs
-            print('Normal search explicitly rejected pure-v before requesting a stream', flush=True)
-            return
         controls = check.until(lambda: next(iter(check.rows('service-controls')), None))
         px, py, qx, qy, rx, ry, rw, ix, iy = map(int, controls)
         first = check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= .5 and not paused))
@@ -345,10 +338,15 @@ def main():
     files = media(args.ffmpeg.resolve(), media_root.resolve())
     with upstream(files) as (port, requests, pairs):
         exercise(args.app, args.font, args.work, port, requests, pairs, audio_probe=args.audio_probe)
-    rejected = args.work / 'pure-v'
-    rejected.mkdir()
     with upstream(files) as (port, requests, pairs):
-        exercise(args.app, args.font, rejected, port, requests, pairs, pure_v=True)
+        result = subprocess.run(
+            [args.app, '--watch-ui-fixture', str(port), '--backend=pure-v'],
+            env=dict(os.environ, NICONICO_UI_FONT=str(args.font)),
+            capture_output=True, text=True, encoding='utf-8', timeout=8,
+        )
+        assert result.returncode == 1 and 'media-foundation' in result.stderr, result
+        assert requests == [] and pairs == [], (requests, pairs)
+        print('The removed decoder is rejected at startup before any fixture requests', flush=True)
 
 
 if __name__ == '__main__':

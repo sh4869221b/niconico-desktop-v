@@ -410,7 +410,7 @@ fn gui_foundation_update(_ f32, data voidptr) {
 				gui_comment_tick(mut player.comments, i64(status.position * 1000))
 				after := player.comments.frame.list_cursor or { -1 }
 				if after != before && after >= 0 && player.comments.model.following() {
-					window.scroll_to_view('player-comments-option-${after}')
+					window.scroll_to_view('lb_player-comments_${after}')
 				}
 			}
 			phase := if status.ended {

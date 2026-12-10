@@ -1,4 +1,7 @@
 #include <windows.h>
+#include <dwmapi.h>
+#include <stdint.h>
+#include <string.h>
 #ifndef SOKOL_GFX_INCLUDED
 #include <sokol_gfx.h>
 #endif
@@ -11,6 +14,16 @@ _Static_assert(sizeof(LRESULT) == sizeof(void *) && (LRESULT)-1 < (LRESULT)0, "L
 typedef LRESULT (WINAPI *nico_send_message_abi)(HWND, UINT, WPARAM, LPARAM);
 _Static_assert(__builtin_types_compatible_p(__typeof__(&SendMessageW), nico_send_message_abi),
                "SendMessageW SDK signature");
+typedef HRESULT (WINAPI *nico_dwm_attr_abi)(HWND, DWORD, LPCVOID, DWORD);
+_Static_assert(__builtin_types_compatible_p(__typeof__(&DwmSetWindowAttribute), nico_dwm_attr_abi),
+               "DwmSetWindowAttribute SDK signature");
+_Static_assert(sizeof(BOOL) == sizeof(int32_t), "Win32 title bar BOOL width");
+
+static inline BOOL nico_abi_dark_flag(const void *data, DWORD length) {
+    BOOL flag = -1;
+    if (length == sizeof(flag)) memcpy(&flag, data, sizeof(flag));
+    return flag;
+}
 
 static inline size_t nico_abi_range_size(const sg_range *range) {
     return range->size;
