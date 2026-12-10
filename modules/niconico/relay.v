@@ -20,6 +20,7 @@ pub struct StreamRelay {
 	source AuthorizedStream
 	mutex &sync.Mutex
 	slots chan bool
+	ffmpeg bool
 mut:
 	closed u64
 	failure_code u64
@@ -32,6 +33,22 @@ pub:
 // The decoder sees only short-lived loopback routes. Upstream URLs and grants
 // remain private to this relay and are never embedded in URLs or headers it sends.
 pub fn (c WatchClient) relay(source AuthorizedStream) !&StreamRelay {
+	return c.open_relay(source, false)
+}
+
+// The same bounded broker, with the playlist grammar narrowed for the CLI.
+pub fn (c WatchClient) ffmpeg_relay(source AuthorizedStream) !&StreamRelay {
+	return c.open_relay(source, true)
+}
+
+pub fn (relay &StreamRelay) ffmpeg_input() !string {
+	if !relay.ffmpeg || !relay.alive() {
+		return error('FFmpeg 用のローカル配信中継を確認できません。')
+	}
+	return relay.url
+}
+
+fn (c WatchClient) open_relay(source AuthorizedStream, ffmpeg bool) !&StreamRelay {
 	permitted_delivery(source.playlist)!
 	prefix := rand.bytes(24)!.hex()
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
@@ -43,6 +60,7 @@ pub fn (c WatchClient) relay(source AuthorizedStream) !&StreamRelay {
 	path := '/${prefix}/0.m3u8'
 	relay := &StreamRelay{
 		address: address
+		ffmpeg: ffmpeg
 		prefix: '/${prefix}/'
 		client: c
 		source: source
@@ -217,7 +235,7 @@ fn (relay &StreamRelay) fetch_segment(request RelayRequest) !RelayedResource {
 		return RelayedResource{
 			status: 200
 			mime: 'application/vnd.apple.mpegurl'
-			body: relay_ptr.rewrite_playlist(out.body, base)!
+			body: if relay.ffmpeg { relay_ptr.rewrite_ffmpeg_playlist(out.body, base)! } else { relay_ptr.rewrite_playlist(out.body, base)! }
 		}
 	}
 	mime := if is_playlist { 'application/vnd.apple.mpegurl' } else { media_type(base.path) }

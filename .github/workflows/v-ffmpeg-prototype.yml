@@ -1,0 +1,45 @@
+name: V installed FFmpeg prototype
+
+on:
+  push:
+    branches: [feat/v053-ffmpeg-backend-20261210]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-fixture:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up the pinned V 0.5.3 toolchain
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value 'C:\mingw64\bin'
+          python -B tools/toolchain/development.py setup
+
+      - name: Obtain the existing CI FFmpeg reference pair
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb1b922c') { throw 'Unexpected reference archive hash' }
+          7z x $archive "-o$env:RUNNER_TEMP" -y
+
+      - name: Verify the backend and ordinary synthetic HLS
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PYTHONUTF8 = '1'
+          $tool = 'tools/toolchain/development.py'
+          $probe = Join-Path $env:RUNNER_TEMP 'ffmpeg-probe.exe'
+          $pair = Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
+          python -B $tool v -- -cc gcc test modules/playback modules/niconico/watch_test.v
+          python -B $tool v -- -cc gcc -d watch_ui_probe -o $probe tests/ffmpeg_backend/probe.v
+          python -B tests/ffmpeg_backend/fixture.py $probe $pair (Join-Path $env:RUNNER_TEMP 'ffmpeg-fixture')

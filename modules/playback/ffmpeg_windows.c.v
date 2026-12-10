@@ -1,0 +1,91 @@
+module playback
+
+import os
+import strings
+import time
+
+#flag windows -I @VMODROOT/modules/playback/native
+#include "ffmpeg_child.h"
+
+@[typedef]
+struct C.NicoFfmpegChild {}
+
+fn C.nico_ffmpeg_start(&C.NicoFfmpegChild, &u16, &u16, &u16, &u16) int
+fn C.nico_ffmpeg_read(&C.NicoFfmpegChild, &u8, int) int
+fn C.nico_ffmpeg_status(&C.NicoFfmpegChild) int
+fn C.nico_ffmpeg_success(&C.NicoFfmpegChild) int
+fn C.nico_ffmpeg_end(&C.NicoFfmpegChild)
+
+fn ffmpeg_win_arg(value string) string {
+	mut out := strings.new_builder(value.len + 2)
+	out.write_u8(`"`)
+	mut slashes := 0
+	for ch in value.bytes() {
+		if ch == `\\` {
+			slashes++
+			continue
+		}
+		for _ in 0 .. (if ch == `"` { 2 * slashes + 1 } else { slashes }) {
+			out.write_u8(`\\`)
+		}
+		out.write_u8(ch)
+		slashes = 0
+	}
+	for _ in 0 .. 2 * slashes { out.write_u8(`\\`) }
+	out.write_u8(`"`)
+	return out.str()
+}
+
+fn run_ffmpeg_platform(job &FFmpegJob, executable string, args []string, cap int,
+	timeout time.Duration) !string {
+	job.check()!
+	mut command := ffmpeg_win_arg(executable)
+	for arg in args { command += ' ' + ffmpeg_win_arg(arg) }
+	mut environment := 'SystemRoot=' + os.getenv('SystemRoot')
+	// to_wide stops at an embedded NUL so build the double-NUL terminator explicitly.
+	mut block := []u16{}
+	wide := environment.to_wide()
+	unsafe {
+		for i := 0; wide[i] != 0; i++ { block << wide[i] }
+	}
+	block << [u16(0), 0]
+	mut child := C.NicoFfmpegChild{}
+	if C.nico_ffmpeg_start(&child, executable.to_wide(), command.to_wide(),
+		os.dir(executable).to_wide(), block.data) != 1 {
+		return error('FFmpeg の子プロセスを起動できません。')
+	}
+	defer { C.nico_ffmpeg_end(&child) }
+	start := time.sys_mono_now()
+	mut output := []u8{cap: 4096}
+	mut chunk := []u8{len: 16 * 1024}
+	for {
+		job.check()!
+		if time.sys_mono_now() - start >= u64(timeout) {
+			return error('FFmpeg の子プロセスがタイムアウトしました。')
+		}
+		read := C.nico_ffmpeg_read(&child, chunk.data, chunk.len)
+		if read < 0 || read > chunk.len || read > cap - output.len {
+			return error('FFmpeg の出力を上限内で取得できません。')
+		}
+		output << chunk[..read]
+		if read == 0 {
+			status := C.nico_ffmpeg_status(&child)
+			if status < 0 { return error('FFmpeg の終了を確認できません。') }
+			if status == 0 {
+				// After the process exits, the next read sees any final pipe bytes.
+				last := C.nico_ffmpeg_read(&child, chunk.data, chunk.len)
+				if last < 0 || last > chunk.len || last > cap - output.len {
+					return error('FFmpeg の出力を上限内で取得できません。')
+				}
+				if last == 0 { break }
+				output << chunk[..last]
+			} else {
+				time.sleep(5 * time.millisecond)
+			}
+		}
+	}
+	if C.nico_ffmpeg_success(&child) == 0 {
+		return error('FFmpeg の子プロセスが異常終了しました。')
+	}
+	return output.bytestr()
+}
