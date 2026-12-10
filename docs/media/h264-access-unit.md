@@ -20,7 +20,7 @@ FFmpeg 7.1.5とlibx264 r3108（`31e19f9`）で、合成 `testsrc2` 640×360・30
 
 ## CABAC末尾の明示オプション
 
-`new_avc_decoder` は厳格なCABAC末尾検証を使用します。`new_avc_decoder_with_options` で `AvcDecoderOptions{allow_x264_cabac_padding_bit: true}` を指定すると、圧縮CABAC IDR・P・対応範囲内のBで、最後のマクロブロックの終端ビンと停止ビットを検証した後、RBSP 最終バイトの最下位ビット1個を許容します。IDR/P の整列条件は従来どおり `00…01`、B は実測した6ビットの `000001` に限ります。追加のRBSPバイトがある場合は例外を適用しません。I_PCMの再始動後は厳格に検証します。SEIの内容による自動切り替えはありません。 [ITU-T H.264 V15 §§7.3.2.10、9.3.3.2.4](https://www.itu.int/rec/T-REC-H.264-202408-S/en)・[x264 r3108のflush処理](https://github.com/mirror/x264/blob/31e19f9/common/cabac.c#L154-L165)
+`new_avc_decoder` は厳格なCABAC末尾検証を使用します。`new_avc_decoder_with_options` で `AvcDecoderOptions{allow_x264_cabac_padding_bit: true}` を指定すると、圧縮CABAC IDR・P・対応範囲内のBで、最後のマクロブロックの終端ビンと停止ビットを検証した後、RBSP 最終バイトの最下位ビット1個を許容します。IDR・P・Bで許容する整列の形は、幅1〜7ビットの `00…01` です。追加のRBSPバイトがある場合は例外を適用しません。I_PCMの再始動後は厳格に検証します。SEIの内容による自動切り替えはありません。 [ITU-T H.264 V15 §§7.3.2.10、9.3.3.2.4](https://www.itu.int/rec/T-REC-H.264-202408-S/en)・[x264 r3108のflush処理](https://github.com/mirror/x264/blob/31e19f9/common/cabac.c#L154-L165)
 
 Astraは既定x264 IDRで終端時のrangeとoffsetが315、RBSPの停止ビットが58722（0始まり）、後続が `00001` であることを確認しました。最終バイト `0x61` の1ビットだけを診断用コピーで `0x60` に変更した厳格モード対照でも、FFmpegの同じIDR画素に一致しました。実際の互換モードの試験は元のMP4を使います。従来の固定QP 18系列のP末尾 `0xe1` も、明示オプションで全3画像の画素を照合しました。 [Pスライスの独立末尾照合](h264-cabac-tail.md)
 

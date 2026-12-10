@@ -17,7 +17,7 @@
 
 ## 今回の範囲
 
-ローカル分離HLSに限り、`--local-split-vod --x264-tail-compat` を指定すると、純Vデコーダーに既存の `allow_x264_cabac_padding_bit` を渡します。復号器の既定は厳格のままです。既存オプションが許すのは、終端ビンと停止ビットを検査した後、後続データのない最終バイトの最下位1ビットです。Bは既存の6整列ビット条件に限ります。その位置だけが反転した破損も区別できないため、利用者がローカル素材に対して明示する設定です。サイズ、参照数、NAL数、CABACビン枠、パスと保護指定の検査は従来どおりです。 [x264整列ビットの独立検証](https://github.com/sh4869221b/niconico-desktop-v/blob/c11682d42fcb498dfdcd823327bb00f4f79fd7f2/docs/media/h264-x264-verification.md)
+ローカル分離HLSに限り、`--local-split-vod --x264-tail-compat` を指定すると、純Vデコーダーに既存の `allow_x264_cabac_padding_bit` を渡します。復号器の既定は厳格のままです。既存オプションが許すのは、終端ビンと停止ビットを検査した後、後続データのない最終バイトの最下位1ビットです。当時の実装ではBを6整列ビットに限定していました。[480pを含む後続の照合](v053-avc480-x264-tail.md)では、その制限を検証し直しています。その位置だけが反転した破損も区別できないため、利用者がローカル素材に対して明示する設定です。サイズ、参照数、NAL数、CABACビン枠、パスと保護指定の検査は従来どおりです。 [x264整列ビットの独立検証](https://github.com/sh4869221b/niconico-desktop-v/blob/c11682d42fcb498dfdcd823327bb00f4f79fd7f2/docs/media/h264-x264-verification.md)
 
 追加で生成したmedium・`bframes=0:ref=1` の低遅延向けI/P 2系列は、固定対照・新しい既定経路とも最初の画像を拒否しました。明示オプションでは、動く `testsrc2` と `testsrc` の各16画像が最後まで再生され、RGBA・PTS・表示順がFFmpeg参照と一致しました。各30,720フレームのステレオPCMは1 LSB以内です。元のパケットとHLS内のDTS・PTSの相対時刻もFFprobeで照合しました。
 

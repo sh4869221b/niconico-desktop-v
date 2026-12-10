@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   native:
-    name: ${{ matrix.runner }} strict 480p oracle
+    name: ${{ matrix.runner }} 480p oracle
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -29,7 +29,7 @@ jobs:
           diff -u tests/standard_vod/avc480/oracle.txt "$RUNNER_TEMP/480p-oracle.txt"
           python3 tests/standard_vod/avc480/oracle.py tests/standard_vod/avc480/veryfast.mp4 > "$RUNNER_TEMP/480p-veryfast-oracle.txt"
           diff -u tests/standard_vod/avc480/veryfast-oracle.txt "$RUNNER_TEMP/480p-veryfast-oracle.txt"
-          for fixture in veryfast-flat medium-flat; do
+          for fixture in veryfast-flat medium-flat veryfast-default-stock veryfast-flat-stock fast-default-stock fast-flat-stock medium-default-stock medium-flat-stock; do
             python3 tests/standard_vod/avc480/oracle.py "tests/standard_vod/avc480/$fixture.mp4" > "$RUNNER_TEMP/$fixture.txt"
             diff -u "tests/standard_vod/avc480/$fixture-oracle.txt" "$RUNNER_TEMP/$fixture.txt"
           done
@@ -41,7 +41,7 @@ jobs:
           $gcc = Join-Path $mingw 'gcc.exe'
           if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
-      - name: Decode the fixture with pinned V 0.5.3
+      - name: Decode the fixtures with pinned V 0.5.3
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -50,13 +50,20 @@ jobs:
           if ((Get-FileHash -Algorithm SHA256 $fixture).Hash -ne 'd4dbb440cef03c278089eb99832e2500dee0140f3303ff549b14537de12325f5') { throw 'Unexpected fixture SHA-256' }
           $veryfast = Join-Path $env:NICO_AVC_480P_TESTDATA 'veryfast.mp4'
           if ((Get-FileHash -Algorithm SHA256 $veryfast).Hash -ne 'b99ecb8574c84f9eb279bc9ef9362e67d6f862789c506967a062e370248c0730') { throw 'Unexpected veryfast fixture SHA-256' }
-          $flatHashes = @{
+          $fixtureHashes = @{
             'veryfast-flat.mp4' = '6801004bc7897fe98e33a84d753189d3a9265a219120c06442aaa40d76788d79'
             'medium-flat.mp4' = '6af176d6404a0be1281fd31d9eae7a8ad3f8b101e42cb48ca88290bc2adeae41'
+            'fast-default-stock.mp4' = 'b1c5c8f145bb764dbe8bfb923f3ed68c56648d942a86dc271428482860838232'
+            'fast-flat-stock.mp4' = '3863d254afdf5ef095ce842517df3aaa8a14bbff71b32c170d1db5b59f873406'
+            'medium-default-stock.mp4' = '750040054d6a533a52d251963d95664b4e0a13906b0cbfb6bc67c015ff272a9e'
+            'medium-flat-stock.mp4' = 'de9c42331666179056e9b1a5b9ead114c6c18ca46eb209fc1915a7e78ca45010'
+            'veryfast-default-stock.mp4' = 'b9d82033679232379ebc3b6f0a1df34c4423a44568dc7201773267b555c887f8'
+            'veryfast-flat-stock.mp4' = '452995a569dd85a1d0271f94634fa9795b0fd00daf8a9c9e51bd8d5cc9549146'
           }
-          foreach ($name in $flatHashes.Keys) {
-            $flat = Join-Path $env:NICO_AVC_480P_TESTDATA $name
-            if ((Get-FileHash -Algorithm SHA256 $flat).Hash -ne $flatHashes[$name]) { throw "Unexpected fixture SHA-256 for $name" }
+          foreach ($name in $fixtureHashes.Keys) {
+            $checkedFixture = Join-Path $env:NICO_AVC_480P_TESTDATA $name
+            if ((Get-FileHash -Algorithm SHA256 $checkedFixture).Hash -ne $fixtureHashes[$name]) { throw "Unexpected fixture SHA-256 for $name" }
           }
           python -B tools/toolchain/development.py setup
           python -B tools/toolchain/development.py v -- -stats -cc gcc test -run-only '*native_480p_*' modules/media/avc_access_unit_test.v
+          python -B tools/toolchain/development.py v -- -stats -cc gcc test -run-only '*cabac_x264_final_alignment_bit*' modules/media/avc_cabac_test.v

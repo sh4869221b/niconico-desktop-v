@@ -292,8 +292,9 @@ fn test_avc_au_native_480p_veryfast() ! {
 }
 
 fn avc_au_test_native_480p(dir string, fixture string) ! {
-	flat := fixture.ends_with('-flat')
-	track, samples := avc_au_test_load(dir, fixture, if flat { 32 } else { 16 })!
+	stock := fixture.ends_with('-stock')
+	flat := fixture.ends_with('-flat') || fixture.ends_with('-flat-stock')
+	track, samples := avc_au_test_load(dir, fixture, if flat || stock { 32 } else { 16 })!
 	if _ := new_avc_decoder(track) {
 		assert false, 'the default decoder unexpectedly enabled 480p'
 	} else {
@@ -302,8 +303,15 @@ fn avc_au_test_native_480p(dir string, fixture string) ! {
 	oracle := if fixture == 'native' { 'oracle.txt' } else { fixture + '-oracle.txt' }
 	rows := os.read_file(os.join_path(dir, oracle))!.split_into_lines()
 	assert rows.len == samples.len
+	if stock {
+		mut strict := new_avc_decoder_with_options(track, AvcDecoderOptions{
+			allow_avc_480p: true
+		})!
+		avc_au_test_decode_reject(mut strict, samples[0], 'nonzero codec alignment padding')
+	}
 	mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
 		allow_avc_480p: true
+		allow_x264_cabac_padding_bit: stock
 	})!
 	mut max_flat := 0
 	for index, sample in samples {
@@ -360,6 +368,18 @@ fn avc_au_test_native_480p(dir string, fixture string) ! {
 	}
 	if flat {
 		assert max_flat == 3
+	}
+}
+
+fn test_avc_au_native_480p_stock_x264() ! {
+	dir := os.getenv('NICO_AVC_480P_TESTDATA')
+	if dir == '' {
+		return
+	}
+	for preset in ['veryfast', 'fast', 'medium'] {
+		for layout in ['default', 'flat'] {
+			avc_au_test_native_480p(dir, '${preset}-${layout}-stock')!
+		}
 	}
 }
 
@@ -1620,7 +1640,7 @@ fn test_cabac_b_native_explicit_list0_list1() ! {
 			allow_x264_cabac_padding_bit: true
 		}
 	}
-	avc_au_test_decode_reject(mut compatibility, bad_tail, 'nonzero codec alignment padding')
+	avc_au_test_b_picture(mut compatibility, bad_tail, visible[size..2 * size], coded[full_size..2 * full_size])!
 	avc_b_test_excluded_headers(decoder, before, vcl)!
 	mut no_b := decoder
 	mut uni_only := avc_b_test_far_anchor(decoder)!

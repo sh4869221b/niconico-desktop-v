@@ -27,8 +27,7 @@ mut:
 pub struct AvcDecoderOptions {
 pub:
 	// Allow the x264 flush bit only at the last bit of a compressed CABAC RBSP,
-	// after validating the terminating bin and stop bit. B is limited to
-	// the observed six alignment bits (000001) in a supported B slice.
+	// after validating the terminating bin and stop bit.
 	allow_x264_cabac_padding_bit bool
 	// Enable the bounded 854x480 High CABAC mode for explicit decoder callers.
 	allow_avc_480p bool

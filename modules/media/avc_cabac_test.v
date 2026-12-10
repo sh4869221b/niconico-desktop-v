@@ -394,6 +394,43 @@ fn test_cabac_reads_real_libx264_p_and_b_skip_and_termination() ! {
 	}
 }
 
+fn test_cabac_x264_final_alignment_bit() ! {
+	for padding in 1 .. 8 {
+		stop := u8(1 << padding)
+		mut cases := [
+			AvcCabacTailCase{[stop | 1], .strict, 'nonzero codec alignment padding'},
+			AvcCabacTailCase{[stop | 1], .x264, ''},
+			AvcCabacTailCase{[stop | 1, 0, 0], .x264, 'nonzero codec alignment padding'},
+			AvcCabacTailCase{[stop, 0, 0], .x264, ''},
+			AvcCabacTailCase{[stop, 0], .x264, 'invalid AVC CABAC trailing zero words'},
+		]
+		if padding > 1 {
+			cases << AvcCabacTailCase{[stop | 2], .x264, 'nonzero codec alignment padding'}
+		}
+		for tc in cases {
+			cabac := AvcCabac{
+				bits:           Bits{
+					data: tc.data
+					pos:  8 - padding
+				}
+				terminated:     true
+				padding_policy: tc.policy
+			}
+			if _ := cabac.finish_slice() {
+				assert tc.message == ''
+			} else {
+				assert err.msg() == tc.message
+			}
+		}
+	}
+}
+
+struct AvcCabacTailCase {
+	data    []u8
+	policy  AvcCabacPaddingPolicy
+	message string
+}
+
 fn test_cabac_benchmark() ! {
 	$if cabac_bench ? {
 		bins := 1_000_000

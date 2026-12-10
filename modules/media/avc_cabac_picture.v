@@ -45,7 +45,7 @@ fn avc_cabac_idr(nal []u8, sample Sample, sps Sps, pps Pps, options AvcDecoderOp
 	blocks := sps.mb_width * sps.mb_height
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
 	if options.allow_x264_cabac_padding_bit {
-		a.padding_policy = .x264_ip
+		a.padding_policy = .x264
 	}
 	mut models := avc_cabac_i_models(slice.qp)
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
@@ -156,7 +156,7 @@ fn avc_cabac_p_picture(nal []u8, sample Sample, sps Sps, pps Pps, reference AvcR
 	blocks := sps.mb_width * sps.mb_height
 	mut a := avc_cabac_start(header, avc_cabac_single_slice_budget(nal.len, blocks)!)!
 	if options.allow_x264_cabac_padding_bit {
-		a.padding_policy = .x264_ip
+		a.padding_policy = .x264
 	}
 	mut models := avc_cabac_p_models(slice.qp)
 	mut y := avc_plane(sps.mb_width, sps.mb_height, 16)
