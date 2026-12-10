@@ -29,7 +29,9 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-essentials_build.7z'
-          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          curl.exe --fail --silent --show-error --location --retry 2 --output $archive 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z'
+          Write-Output (Get-Item $archive).Length
+          Get-FileHash $archive -Algorithm SHA256
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb1b922c') { throw 'Unexpected reference archive hash' }
           7z x $archive "-o$env:RUNNER_TEMP" -y
 
