@@ -450,6 +450,41 @@ fn test_avc_inter_six_tap_matches_clipped_reference() {
 	}
 }
 
+fn test_avc_inter_chroma_block_matches_clipped_bilinear() ! {
+	width, height := 23, 19
+	plane := AvcReferencePlane{
+		samples: []u8{len: width * height, init: u8((index * index + 23 * index + 91) % 256)}
+		width:   width
+		height:  height
+	}
+	for y in [-1, 0, 5, height - 5, height - 4] {
+		for x in [-1, 0, 4, width - 5, width - 4] {
+			part := AvcPartition{ x: x + 1, y: y + 1, width: 4, height: 4 }
+			for fy in 0 .. 8 {
+				for fx in 0 .. 8 {
+					mut actual := []u8{len: 31, init: 0xa5}
+					mut expected := actual.clone()
+					for row in 0 .. part.height {
+						for col in 0 .. part.width {
+							expected[3 + row * 7 + col] = u8(plane.chroma(x + col, y + row, fx, fy))
+						}
+					}
+					avc_predict_plane_into(plane, part, AvcMotion{ x: fx - 8, y: fy - 8 },
+						true, true, 3, 7, mut actual)!
+					assert actual == expected
+				}
+			}
+		}
+	}
+	part := AvcPartition{ x: width - 4, y: height - 4, width: 4, height: 4 }
+	mut output := []u8{len: 16, init: 0xa5}
+	if _ := avc_predict_plane_into(plane, part, AvcMotion{ x: 1 }, true, false, 0, 4,
+		mut output) {
+		assert false, 'accepted a forbidden chroma tap'
+	}
+	assert output == []u8{len: 16, init: 0xa5}
+}
+
 fn residual_fixture_dir() string {
 	configured := os.getenv('NICO_AVC_RESIDUAL_TESTDATA')
 	return if configured == '' {

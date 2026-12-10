@@ -197,6 +197,39 @@ fn avc_predict_plane_into(plane AvcReferencePlane, part AvcPartition, motion Avc
 		}
 		return
 	}
+	// The existing footprint check covers every tap with nonzero weight.
+	if chroma && in_picture {
+		if frac_x == 0 || frac_y == 0 {
+			phase := frac_x + frac_y
+			inverse := 8 - phase
+			step := if frac_x == 0 { plane.width } else { 1 }
+			for row in 0 .. part.height {
+				dst := start + row * stride
+				src := (y + row) * plane.width + x
+				for col in 0 .. part.width {
+					tap := src + col
+					sum := inverse * int(plane.samples[tap]) + phase * int(plane.samples[tap + step])
+					output[dst + col] = u8((sum + 4) >> 3)
+				}
+			}
+		} else {
+			left := 8 - frac_x
+			top := 8 - frac_y
+			w00, w10 := left * top, frac_x * top
+			w01, w11 := left * frac_y, frac_x * frac_y
+			for row in 0 .. part.height {
+				dst := start + row * stride
+				src := (y + row) * plane.width + x
+				below := src + plane.width
+				for col in 0 .. part.width {
+					sum := w00 * int(plane.samples[src + col]) + w10 * int(plane.samples[src + col + 1]) +
+						w01 * int(plane.samples[below + col]) + w11 * int(plane.samples[below + col + 1])
+					output[dst + col] = u8((sum + 32) >> 6)
+				}
+			}
+		}
+		return
+	}
 	for row in 0 .. part.height {
 		dst := start + row * stride
 		for col in 0 .. part.width {
