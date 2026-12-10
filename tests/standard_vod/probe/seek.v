@@ -4,7 +4,8 @@ import media
 import os
 import strconv
 
-fn seek_command(args []string, edited bool) ! {
+fn seek_command(args []string, profile ProbeVideo) ! {
+	edited := profile.height != 360
 	check(args.len == 6 && os.is_dir(args[0]),
 		'usage: standard_vod_probe --seek|--seek-linear-edits fixture output ticks timescale video_index audio_index')!
 	ticks := strconv.parse_int(args[2], 10, 64)!
@@ -23,37 +24,34 @@ fn seek_command(args []string, edited bool) ! {
 		audio_segment: audio_index
 		generation:    2
 	}
-	mut stream := probe_seek(video, audio, point, edited)!
-	old_requests := previous_seek_requests(root, video, audio, point, edited)!
-	run_seek(root, args[1], mut stream, old_requests, point.generation, edited)!
+	mut stream := probe_seek(video, audio, point, profile)!
+	old_requests := previous_seek_requests(root, video, audio, point, profile)!
+	run_seek(root, args[1], mut stream, old_requests, point.generation, profile)!
 }
 
 fn probe_seek(video media.SplitVodRendition, audio media.SplitVodRendition, point media.VodSeekPoint,
-	edited bool) !media.SplitVodStream {
-	if edited {
+	profile ProbeVideo) !media.SplitVodStream {
+	if profile.height != 360 {
 		return media.new_split_vod_seek_with_linear_edits(video, audio, point, media.SplitVodStreamOptions{
-			avc: media.AvcDecoderOptions{
-				allow_avc_480p: true
-				allow_x264_cabac_padding_bit: true
-			}
-			allow_short_final_aac: true
+			avc: profile.avc
+			allow_short_final_aac: profile.height == 480
 		})
 	}
 	return media.new_split_vod_seek(video, audio, point)
 }
 
 fn previous_seek_requests(root string, video media.SplitVodRendition, audio media.SplitVodRendition,
-	point media.VodSeekPoint, edited bool) ![]media.VodStreamNeed {
+	point media.VodSeekPoint, profile ProbeVideo) ![]media.VodStreamNeed {
 	mut previous := probe_seek(video, audio, media.VodSeekPoint{
 		...point
 		generation: point.generation - 1
-	}, edited)!
+	}, profile)!
 	event := previous.pull(media.split_vod_video_budget)!
 	if event !is media.VodStreamNeed || event.codec != .avc {
 		return error('expected an old-generation video request')
 	}
 	mut requests := [event as media.VodStreamNeed]
-	if edited {
+	if profile.height != 360 {
 		data := read_resource(root, event.segment.uri, '.m4s', max_segment_bytes)!
 		// For a rejected target, let the actual experiment report its own
 		// validation error after exercising stale video delivery.
@@ -79,7 +77,7 @@ fn check_rejected_delivery(mut stream media.SplitVodStream, pending media.VodStr
 }
 
 fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
-	old_requests []media.VodStreamNeed, generation u64, edited bool) ! {
+	old_requests []media.VodStreamNeed, generation u64, profile ProbeVideo) ! {
 	check(!os.exists(output_dir) && !os.is_link(output_dir), 'output directory must be new')!
 	os.mkdir(output_dir, mode: 0o700)!
 	mut packets := os.create(os.join_path(output_dir, 'packets.csv'))!
@@ -145,7 +143,7 @@ fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
 					}
 				}
 				stream.supply(current, data)!
-				if edited {
+				if profile.height != 360 {
 					// The stream owns only its copied samples after supply.
 					for i in 0 .. data.len {
 						data[i] = 0
@@ -169,8 +167,7 @@ fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
 				sink << event.frame
 				budget = media.split_vod_video_budget - sink.len
 				packets.writeln('video,${event.dts},${event.frame.pts},${event.duration}')!
-				width, height := if edited { 854, 480 } else { 640, 360 }
-				pictures.writeln('${event.frame.pts} ${picture_digest_at_size(event.frame, width, height)!}')!
+				pictures.writeln('${event.frame.pts} ${picture_digest_at_size(event.frame, profile.width, profile.height)!}')!
 				video_count++
 				check(video_count <= max_probe_video_pictures, 'probe seek picture count exceeded')!
 			}

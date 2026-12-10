@@ -3,6 +3,10 @@ module media
 const max_avc_cabac_mb_width = 40
 const max_avc_cabac_mb_height = 23
 const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_height
+const avc_720p_mb_width = 80
+const avc_720p_mb_height = 45
+const avc_1080p_mb_width = 120
+const avc_1080p_mb_height = 68
 const default_avc_cabac_references = 4
 // Storage ceiling. Five coded 864x480 4:2:0 references retain 3,110,400 pixel bytes.
 const max_avc_cabac_references = 5
@@ -31,6 +35,10 @@ pub:
 	allow_x264_cabac_padding_bit bool
 	// Enable the bounded 854x480 High CABAC mode for explicit decoder callers.
 	allow_avc_480p bool
+	// Admit the diagnostic, uncropped 1280x720 High CABAC mode at level 3.1.
+	allow_cabac_720p bool
+	// Admit the diagnostic level-4.0 mode with the bottom cropped to 1080p.
+	allow_cabac_1080p_probe bool
 	// Allow five short-term pictures for the explicit 480p, High Level 3.1
 	// POC type 2 I/P mode with no picture reordering or weighted prediction.
 	allow_avc_480p_five_references bool
@@ -91,7 +99,11 @@ pub fn new_avc_decoder_with_options(track Track, options AvcDecoderOptions) !Avc
 		standard := sps.mb_width <= max_avc_cabac_mb_width
 			&& sps.mb_height <= max_avc_cabac_mb_height
 			&& sps.mb_width * sps.mb_height <= max_avc_cabac_macroblocks
-		if !standard && !experimental {
+		admitted_720p := options.allow_cabac_720p && sps.mb_width == avc_720p_mb_width
+			&& sps.mb_height == avc_720p_mb_height && sps.crop == AvcCrop{} && sps.level == 31
+		admitted_1080p := options.allow_cabac_1080p_probe && sps.mb_width == avc_1080p_mb_width
+			&& sps.mb_height == avc_1080p_mb_height && sps.crop == AvcCrop{bottom: 4} && sps.level == 40
+		if !standard && !experimental && !admitted_720p && !admitted_1080p {
 			return error('High AVC CABAC picture exceeds the supported macroblock dimensions')
 		}
 	} else if sps.mb_width * sps.mb_height > max_avc_intra_macroblocks {

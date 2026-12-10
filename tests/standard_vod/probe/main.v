@@ -159,28 +159,70 @@ fn run(root string, output_dir string) ! {
 		'${span.end.ticks}/${span.end.timescale}')
 }
 
+struct ProbeVideo {
+	width int = 640
+	height int = 360
+	avc media.AvcDecoderOptions
+}
+
+fn native_probe_video(height int, compat bool) ProbeVideo {
+	width := match height {
+		480 { 854 }
+		720 { 1280 }
+		else { 1920 }
+	}
+	return ProbeVideo{
+		width: width
+		height: height
+		avc: media.AvcDecoderOptions{
+			allow_avc_480p: height == 480
+			allow_cabac_720p: height == 720
+			allow_cabac_1080p_probe: height == 1080
+			allow_x264_cabac_padding_bit: compat
+		}
+	}
+}
+
 fn main() {
-	if os.args.len > 1 && os.args[1] in ['--seek', '--seek-linear-edits'] {
-		seek_command(os.args[2..], os.args[1] == '--seek-linear-edits') or {
+	if os.args.len > 1 && os.args[1] in ['--seek', '--seek-linear-edits',
+		'--seek-linear-edits-720p', '--seek-linear-edits-1080p'] {
+		profile := match os.args[1] {
+			'--seek-linear-edits' { native_probe_video(480, true) }
+			'--seek-linear-edits-720p' { native_probe_video(720, true) }
+			'--seek-linear-edits-1080p' { native_probe_video(1080, true) }
+			else { ProbeVideo{} }
+		}
+		seek_command(os.args[2..], profile) or {
 			eprintln(err.msg())
 			exit(1)
 		}
 		return
 	}
 	mode := if os.args.len == 4 { os.args[1] } else { '' }
-	linear_edit := mode == '--stream-native-480p-linear-edit'
-	allow_tail := mode == '--stream-native-480p-tail' || linear_edit
-	native_480p := allow_tail || mode == '--stream-native-480p'
-	streaming := mode == '--stream' || native_480p
+	hd_height := match mode {
+		'--stream-native-720p', '--stream-native-720p-strict' { 720 }
+		'--stream-native-1080p', '--stream-native-1080p-strict' { 1080 }
+		else { 0 }
+	}
+	linear_edit := mode == '--stream-native-480p-linear-edit' || hd_height != 0
+	allow_tail := mode == '--stream-native-480p-tail' || mode == '--stream-native-480p-linear-edit'
+	profile := if hd_height != 0 {
+		native_probe_video(hd_height, !mode.ends_with('-strict'))
+	} else if allow_tail || mode == '--stream-native-480p' {
+		native_probe_video(480, true)
+	} else {
+		ProbeVideo{}
+	}
+	streaming := mode == '--stream' || profile.height != 360
 	arg := if streaming { 2 } else { 1 }
 	if os.args.len != arg + 2 || !os.is_dir(os.args[arg]) {
-		eprintln('usage: standard_vod_probe [--stream|--stream-native-480p|--stream-native-480p-tail|--stream-native-480p-linear-edit] /path/to/generated/fixture /path/to/new/output-directory')
+		eprintln('usage: standard_vod_probe [--stream|--stream-native-480p|--stream-native-480p-tail|--stream-native-480p-linear-edit|--stream-native-720p[-strict]|--stream-native-1080p[-strict]] /path/to/generated/fixture /path/to/new/output-directory')
 		exit(2)
 	}
 	root := os.real_path(os.args[arg])
 	output := os.args[arg + 1]
 	if streaming {
-		run_stream(root, output, native_480p, allow_tail, linear_edit) or {
+		run_stream(root, output, profile, allow_tail, linear_edit) or {
 			eprintln(err.msg())
 			exit(1)
 		}

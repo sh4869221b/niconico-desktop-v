@@ -3,17 +3,14 @@ module main
 import media
 import os
 
-fn run_stream(root string, output_dir string, native_480p bool, allow_tail bool, linear_edit bool) ! {
+fn run_stream(root string, output_dir string, profile ProbeVideo, allow_tail bool, linear_edit bool) ! {
 	master := read_playlist(root, 'master.m3u8')!
-	name := if native_480p { 'audio_1' } else { 'Tone' }
+	name := if profile.height != 360 { 'audio_1' } else { 'Tone' }
 	selection := media.select_split_vod(master, 0, name)!
 	video := open_lane_for_mode(root, selection.video_uri, .avc, linear_edit)!
 	audio := open_lane_for_mode(root, selection.audio_uri, .aac, linear_edit)!
 	mut stream := media.new_split_vod_stream_with_options(video, audio, media.SplitVodStreamOptions{
-		avc: media.AvcDecoderOptions{
-			allow_avc_480p: native_480p
-			allow_x264_cabac_padding_bit: native_480p
-		}
+		avc: profile.avc
 		allow_short_final_aac: allow_tail
 	})!
 	check(!os.exists(output_dir) && !os.is_link(output_dir), 'output directory must be new')!
@@ -106,8 +103,7 @@ fn run_stream(root string, output_dir string, native_480p bool, allow_tail bool,
 				check(combined_peak <= media.split_vod_video_budget,
 					'combined picture budget exceeded')!
 				packets.writeln('video,${event.dts},${frame.pts},${event.duration}')!
-				width, height := if native_480p { 854, 480 } else { 640, 360 }
-				pictures.writeln('${frame.pts} ${picture_digest_at_size(frame, width, height)!}')!
+				pictures.writeln('${frame.pts} ${picture_digest_at_size(frame, profile.width, profile.height)!}')!
 				video_count++
 				check(video_count <= max_probe_video_pictures, 'probe picture count exceeded')!
 			}
