@@ -7,6 +7,7 @@ pub:
 	ready bool
 	paused bool
 	seeking bool
+	seek_pending bool
 	ended bool
 	audio bool
 	video bool

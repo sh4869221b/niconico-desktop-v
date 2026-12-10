@@ -215,7 +215,8 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 	if mut session := view.session {
 		mut state := session.status()
 		mut slider := window.get_or_panic[ui.Slider]('mf-seek')
-		if !slider.dragging {
+		// Serialize seek submissions so the completion belongs to this request.
+		if !slider.dragging && !state.seeking && !state.seek_pending {
 			if seconds := view.seek_to {
 				session.seek(seconds) or { view.failure = err.msg() }
 				view.seek_to = none
@@ -246,7 +247,13 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 					}
 				}
 			}
-			comments := view.comments.tick_comments(window, i64(state.position * 1e9))
+			seeking_comments := state.seeking || state.seek_pending || view.seek_to != none
+			settled := state.ready && !seeking_comments
+			comments := if settled {
+				view.comments.tick_comments(window, i64(state.position * 1e9))
+			} else {
+				view.comments.comments.frame
+			}
 			if view.image && !state.seeking && state.width > 0 && state.height > 0 {
 				canvas := window.get_or_panic[ui.Canvas]('mf-video')
 				width := min_int(canvas.width, canvas.height * state.width / state.height)
@@ -258,13 +265,26 @@ fn (mut view FoundationView) draw(window &ui.Window) {
 					height: f32(height)
 				}
 				window.get_ui().gg.draw_image_by_id(rect.x, rect.y, rect.width, rect.height, view.texture)
-				draw_danmaku(window, rect, comments.active)
+				if settled {
+					draw_danmaku(window, rect, comments.active)
+					$if watch_ui_probe ? {
+						if view.trace != none && view.remote {
+							mut latest := i64(-1)
+							for entry in comments.active {
+								if entry.comment.position_ms > latest {
+									latest = entry.comment.position_ms
+								}
+							}
+							view.log('service-overlay ${comments.position_ms} ${latest}')
+						}
+					}
+				}
 			}
-			phase := if state.ended { '再生完了' } else if state.seeking { 'シーク中' } else if !state.ready { '読み込み中' } else if state.paused { '一時停止' } else { '再生中' }
+			phase := if state.ended { '再生完了' } else if seeking_comments { 'シーク中' } else if !state.ready { '読み込み中' } else if state.paused { '一時停止' } else { '再生中' }
 			audio := if state.audio { '音声トラックあり' } else { '音声トラックなし' }
 			message = 'Media Foundation • ${phase} • ${state.position:.2f} / ${state.duration:.2f} 秒 • ${audio}'
 			if view.trace != none && view.label != message {
-				view.log('mf-clock ${state.position:.6f} ${state.duration:.6f} ${int(state.ready)} ${int(state.paused)} ${int(state.seeking)} ${int(state.ended)} ${view.comments.comments.position_ms}')
+				view.log('mf-clock ${state.position:.6f} ${state.duration:.6f} ${int(state.ready)} ${int(state.paused)} ${int(seeking_comments)} ${int(state.ended)} ${view.comments.comments.position_ms}')
 			}
 		}
 	}

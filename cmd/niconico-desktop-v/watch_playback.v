@@ -240,7 +240,7 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 					session.pause() or { player.view.failure = err.msg() }
 				}
 				if resume.at > 0 && resume.at < state.duration {
-					session.seek(resume.at) or { player.view.failure = err.msg() }
+					player.view.seek_to = resume.at
 				}
 			}
 		}
@@ -329,7 +329,7 @@ fn (mut desktop Desktop) log_watch_probe_controls(window &ui.Window) {
 			row := comments.frame.list_cursor or { -1 }
 			follow := window.get_or_panic[ui.Button]('comments-follow')
 			viewport := scroll.height - if scroll.active_x { ui.scrollbar_size } else { 0 }
-			state := '${int(comments.model.following())} ${row} ${list.selection} ${scroll.offset_y} ${viewport} ${list.item_height} ${int(scroll.active_y)} ${int(follow.text == "追従 ON")}'
+			state := '${int(comments.model.following())} ${row} ${list.selection} ${scroll.offset_y} ${viewport} ${list.item_height} ${int(scroll.active_y)} ${int(follow.text == "追従 ON")} ${int(follow.text == "再生位置に追従")}'
 			if state != player.last_list_probe {
 				player.view.log('service-list ${state}')
 				player.last_list_probe = state

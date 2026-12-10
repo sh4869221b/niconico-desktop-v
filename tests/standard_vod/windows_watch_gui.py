@@ -2,6 +2,8 @@
 
 from argparse import ArgumentParser
 from contextlib import contextmanager
+import ctypes as c
+from ctypes import wintypes as w
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -113,7 +115,8 @@ def upstream(files):
                 requests.append('comments')
                 return self.api({'threads': [{'comments': [
                     {'vposMs': at, 'body': f'Synthetic comment {i}', 'userId': 'fixture-user',
-                     'commands': ['ue', 'yellow']} for i, at in enumerate(CUE_TIMES)
+                     'commands': [('ue', 'naka', 'shita')[i // 12 % 3], 'yellow']}
+                    for i, at in enumerate(CUE_TIMES)
                 ]}]})
             self.send_error(404)
 
@@ -140,6 +143,24 @@ def visible_cursor(state):
             and offset <= row * row_height and (row + 1) * row_height <= offset + viewport)
 
 
+def overlay_cue(check, after, before, group_start):
+    rows = check.rows('service-overlay')
+    if not rows:
+        return None
+    position, cue = map(int, rows[-1])
+    if after <= position <= before and group_start <= cue <= group_start + 132:
+        return [position, cue]
+    return None
+
+
+def wheel_down(desktop, hwnd, x, y):
+    point = w.POINT(x, y)
+    assert desktop.user.ClientToScreen(hwnd, c.byref(point))
+    desktop.post(hwnd, 0x0200, 0, (y << 16) | x)
+    desktop.post(hwnd, 0x020A, ((-120 & 0xffff) << 16),
+                 ((point.y & 0xffff) << 16) | (point.x & 0xffff))
+
+
 def exercise_comment_follow(check, desktop, hwnd, px, py, rx, ry, rw):
     follow_x, follow_y, list_x, list_y = map(
         int, check.until(lambda: next(iter(check.rows('service-comment-controls')), None)))
@@ -148,15 +169,19 @@ def exercise_comment_follow(check, desktop, hwnd, px, py, rx, ry, rw):
     assert after_seek[3] > 0 and after_seek[7] == 1
     assert check.rows('service-comment-title') == [['コメント']], 'Wrong provider comment heading'
 
-    desktop.click(hwnd, follow_x, follow_y)
-    check.until(lambda: row if (row := latest_list(check)) and row[0] == 0 else None)
-    assert latest_list(check)[7] == 0
+    forward_overlay = check.until(lambda: overlay_cue(check, 3950, 4500, 3750))
+    wheel_down(desktop, hwnd, list_x, list_y)
+    scrolled = check.until(lambda: row if (row := latest_list(check)) and row[0] == 0
+                           and row[3] > after_seek[3] and row[7:] == [0, 1] else None)
+    assert scrolled[2] == after_seek[2]
     desktop.click(hwnd, list_x, list_y)
     manual = check.until(lambda: row if (row := latest_list(check)) and row[0] == 0
                          and row[2] >= 0 and row[2] != after_seek[2] else None)
     desktop.click(hwnd, rx + int(rw * .15), ry)
     check.until(lambda: check.clock(lambda at, paused, seeking, ended: 1 < at < 1.6 and paused and not seeking))
+    backward_overlay = check.until(lambda: overlay_cue(check, 1000, 1600, 100))
     assert latest_list(check)[2:4] == manual[2:4], (manual, latest_list(check))
+    assert manual[3] == scrolled[3]
     desktop.click(hwnd, px, py)
     check.until(lambda: check.clock(lambda at, paused, seeking, ended: 2.7 < at < 3.3 and not paused))
     assert latest_list(check)[2:4] == manual[2:4], (manual, latest_list(check))
@@ -172,8 +197,9 @@ def exercise_comment_follow(check, desktop, hwnd, px, py, rx, ry, rw):
                             and row[1] == 35 and visible_cursor(row) else None)
     assert advanced[3] > resumed[3]
     desktop.click(hwnd, px, py)
-    print(json.dumps(dict(comment_seek=after_seek, follow_off=manual, follow_reenabled=resumed,
-                          followed_during_playback=advanced)), flush=True)
+    print(json.dumps(dict(comment_seek=after_seek, manually_scrolled=scrolled, follow_off=manual,
+                          follow_reenabled=resumed, followed_during_playback=advanced,
+                          forward_overlay=forward_overlay, backward_overlay=backward_overlay)), flush=True)
 
 
 def exercise(app, font, work, port, requests, pairs, audio_probe=None, pure_v=False):
@@ -250,6 +276,8 @@ def exercise(app, font, work, port, requests, pairs, audio_probe=None, pure_v=Fa
         if trace.exists():
             tail = trace.read_text(encoding='utf-8', errors='replace')[-6000:]
             print(tail.encode('ascii', 'backslashreplace').decode('ascii'), flush=True)
+        print('Comment list states:', check.rows('service-list')[-15:], flush=True)
+        print('Overlay states:', check.rows('service-overlay')[-4:], flush=True)
         print('Fixture request categories:', sorted(set(requests)), flush=True)
         raise
     finally:

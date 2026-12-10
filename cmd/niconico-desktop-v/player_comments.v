@@ -14,9 +14,19 @@ mut:
 	cursor        int = -2
 	dirty         bool
 	right_release bool
+	setting_scroll bool
+	recenter_follow bool
 }
 
 fn (view &PlayerView) comment_panel(synthetic bool) &ui.Stack {
+	mut list := ui.listbox(
+		id:          'player-comments'
+		item_height: 23
+		text_size:   14
+		scrollview:  true
+		on_change:   view.select_comment
+	)
+	list.on_scroll_change = view.comment_list_scrolled
 	return ui.column(
 		spacing:  6
 		widths:   ui.stretch
@@ -25,13 +35,7 @@ fn (view &PlayerView) comment_panel(synthetic bool) &ui.Stack {
 			ui.label(id: 'comments-heading', text: if synthetic { '合成コメント' } else { 'コメント' },
 				text_size: 18, justify: ui.center_left),
 			ui.button(id: 'comments-follow', text: '追従 ON', on_click: view.toggle_comment_follow),
-			ui.listbox(
-				id:          'player-comments'
-				item_height: 23
-				text_size:   14
-				scrollview:  true
-				on_change:   view.select_comment
-			),
+			list,
 			ui.label(id: 'comments-target', clipping: true, text_size: 13),
 			ui.button(
 				id:       'comments-block'
@@ -99,7 +103,7 @@ fn (mut view PlayerView) refresh_comments(window &ui.Window, reset_scroll bool) 
 	list.adj_height = list.items.len * list.item_height
 	window.update_layout()
 	ui.scrollview_update(list)
-	list.scrollview.set(offset, .btn_y)
+	view.set_comment_scroll(mut list, offset)
 	if !view.comments.model.following() {
 		list.selection = view.comments.model.frame().list_cursor or { -1 }
 	}
@@ -107,11 +111,28 @@ fn (mut view PlayerView) refresh_comments(window &ui.Window, reset_scroll bool) 
 	view.comments.dirty = false
 }
 
+fn (mut view PlayerView) set_comment_scroll(mut list ui.ListBox, offset int) {
+	view.comments.setting_scroll = true
+	list.scrollview.set(offset, .btn_y)
+	view.comments.setting_scroll = false
+}
+
+fn (mut view PlayerView) comment_list_scrolled(widget ui.ScrollableWidget) {
+	if view.comments.setting_scroll || !view.comments.model.following() {
+		return
+	}
+	view.comments.model.set_follow(false)
+	if widget is ui.ListBox {
+		view.comments.model.select_list_row(widget.selection) or {}
+	}
+}
+
 fn (mut view PlayerView) toggle_comment_follow(_ &ui.Button) {
 	if view.comments.right_release {
 		return
 	}
-	view.comments.model.set_follow(!view.comments.model.following())
+	view.comments.recenter_follow = !view.comments.model.following()
+	view.comments.model.set_follow(view.comments.recenter_follow)
 	view.comments.cursor = -2
 	view.comments.position_ms = -1
 }
@@ -170,24 +191,23 @@ fn (mut view PlayerView) tick_comments(window &ui.Window, now_ns i64) danmaku.Fr
 	// Follow OFF leaves the toolkit selection and scroll offset to the user.
 	if view.comments.model.following() {
 		row := frame.list_cursor or { -1 }
-		if row != view.comments.cursor {
+		if row != view.comments.cursor || view.comments.recenter_follow {
 			mut list := window.get_or_panic[ui.ListBox]('player-comments')
 			if list.scrollview.dragging != 0 {
 				return frame
 			}
 			view.comments.cursor = row
 			list.selection = row
-			if row >= 0 {
-				top := row * list.item_height
-				bottom := top + list.item_height
-				scroll := list.scrollview
-				viewport := scroll.height - if scroll.active_x { ui.scrollbar_size } else { 0 }
-				if top < scroll.offset_y {
-					list.scrollview.set(top, .btn_y)
-				} else if bottom > scroll.offset_y + viewport {
-					list.scrollview.set(bottom - viewport, .btn_y)
-				}
+			scroll := list.scrollview
+			top := if row < 0 { 0 } else { row * list.item_height }
+			bottom := top + list.item_height
+			viewport := scroll.height - if scroll.active_x { ui.scrollbar_size } else { 0 }
+			if view.comments.recenter_follow || top < scroll.offset_y {
+				view.set_comment_scroll(mut list, top)
+			} else if row >= 0 && bottom > scroll.offset_y + viewport {
+				view.set_comment_scroll(mut list, bottom - viewport)
 			}
+			view.comments.recenter_follow = false
 		}
 	}
 	return frame
@@ -196,9 +216,13 @@ fn (mut view PlayerView) tick_comments(window &ui.Window, now_ns i64) danmaku.Fr
 fn (view &PlayerView) show_comment_controls(window &ui.Window) {
 	mut follow := window.get_or_panic[ui.Button]('comments-follow')
 	follow.disabled = view.comments.model.list_count() == 0
-	label := if view.comments.model.following() { '追従 ON' } else { '追従 OFF' }
+	label := if view.comments.model.following() { '追従 ON' } else { '再生位置に追従' }
 	if follow.text != label {
+		// set_text remeasures the button to its text. Keep its layout allocation.
+		width, height := follow.width, follow.height
 		follow.set_text(label)
+		follow.width = width
+		follow.height = height
 	}
 	mut block := window.get_or_panic[ui.Button]('comments-block')
 	block.disabled = view.comments.target == ''

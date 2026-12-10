@@ -22,6 +22,7 @@ typedef HRESULT (WINAPI *NicoMFCreateByteStream)(IUnknown *, IMFByteStream **);
 typedef struct NicoNotify {
     IMFMediaEngineNotify iface;
     LONG refs;
+    LONG seek_pending;
 } NicoNotify;
 
 static HRESULT STDMETHODCALLTYPE nico_mf_query(IMFMediaEngineNotify *self, REFIID iid, void **out) {
@@ -41,7 +42,9 @@ static ULONG STDMETHODCALLTYPE nico_mf_release(IMFMediaEngineNotify *self) {
     return (ULONG)count;
 }
 static HRESULT STDMETHODCALLTYPE nico_mf_event(IMFMediaEngineNotify *self, DWORD event, DWORD_PTR p, DWORD q) {
-    (void)self; (void)event; (void)p; (void)q;
+    (void)p; (void)q;
+    if (event == MF_MEDIA_ENGINE_EVENT_SEEKED)
+        InterlockedExchange(&((NicoNotify *)self)->seek_pending, 0);
     return S_OK;
 }
 static IMFMediaEngineNotifyVtbl nico_mf_notify = {
@@ -50,6 +53,7 @@ static IMFMediaEngineNotifyVtbl nico_mf_notify = {
 
 typedef struct NicoMf {
     IMFMediaEngine *engine;
+    NicoNotify *notify;
     IMFByteStream *bytes;
     ID3D11Device *device;
     ID3D11DeviceContext *context;
@@ -67,6 +71,7 @@ static void nico_mf_close(NicoMf *player) {
         IMFMediaEngine_Shutdown(player->engine);
         IMFMediaEngine_Release(player->engine);
     }
+    if (player->notify) IMFMediaEngineNotify_Release(&player->notify->iface);
     if (player->bytes) IMFByteStream_Release(player->bytes);
     if (player->staging) ID3D11Texture2D_Release(player->staging);
     if (player->target) ID3D11Texture2D_Release(player->target);
@@ -131,6 +136,7 @@ static HRESULT nico_mf_open(const BYTE *data, UINT size, const wchar_t *relay_ur
     if (!notify) { hr = E_OUTOFMEMORY; goto finish; }
     notify->iface.lpVtbl = &nico_mf_notify;
     notify->refs = 1;
+    p->notify = notify;
     if (FAILED(hr = IMFAttributes_SetUnknown(attrs, &MF_MEDIA_ENGINE_CALLBACK, (IUnknown *)&notify->iface))
         || FAILED(hr = IMFAttributes_SetUnknown(attrs, &MF_MEDIA_ENGINE_DXGI_MANAGER, (IUnknown *)p->manager))
         || FAILED(hr = IMFAttributes_SetUINT32(attrs, &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM))) goto finish;
@@ -158,7 +164,6 @@ finish:
     if (stream) IStream_Release(stream);
     if (factory) IMFMediaEngineClassFactory_Release(factory);
     if (attrs) IMFAttributes_Release(attrs);
-    if (notify) IMFMediaEngineNotify_Release(&notify->iface);
     if (SUCCEEDED(hr)) *out = p;
     else nico_mf_close(p);
     return hr;
@@ -166,17 +171,19 @@ finish:
 
 typedef struct NicoMfState {
     double position, duration;
-    int ready, paused, seeking, ended, audio, video, warp, error, extended;
+    int ready, paused, seeking, seek_pending, ended, audio, video, warp, error, extended;
     DWORD width, height;
 } NicoMfState;
 
 static void nico_mf_state(NicoMf *p, NicoMfState *state) {
     IMFMediaEngine *e = p->engine;
+    LONG pending = InterlockedCompareExchange(&p->notify->seek_pending, 0, 0);
     state->position = IMFMediaEngine_GetCurrentTime(e);
     state->duration = IMFMediaEngine_GetDuration(e);
     state->ready = IMFMediaEngine_GetReadyState(e) >= 2 /* HAVE_CURRENT_DATA */;
     state->paused = IMFMediaEngine_IsPaused(e);
     state->seeking = IMFMediaEngine_IsSeeking(e);
+    state->seek_pending = pending || InterlockedCompareExchange(&p->notify->seek_pending, 0, 0);
     state->ended = IMFMediaEngine_IsEnded(e);
     state->audio = IMFMediaEngine_HasAudio(e);
     state->video = IMFMediaEngine_HasVideo(e);
@@ -192,7 +199,13 @@ static void nico_mf_state(NicoMf *p, NicoMfState *state) {
 
 static HRESULT nico_mf_play(NicoMf *p) { return IMFMediaEngine_Play(p->engine); }
 static HRESULT nico_mf_pause(NicoMf *p) { return IMFMediaEngine_Pause(p->engine); }
-static HRESULT nico_mf_seek(NicoMf *p, double at) { return IMFMediaEngine_SetCurrentTime(p->engine, at); }
+static HRESULT nico_mf_seek(NicoMf *p, double at) {
+    if (at == IMFMediaEngine_GetCurrentTime(p->engine)) return S_OK;
+    InterlockedExchange(&p->notify->seek_pending, 1);
+    HRESULT hr = IMFMediaEngine_SetCurrentTime(p->engine, at);
+    if (FAILED(hr)) InterlockedExchange(&p->notify->seek_pending, 0);
+    return hr;
+}
 
 static HRESULT nico_mf_frame(NicoMf *p, BYTE *rgba, int width, int height, LONGLONG *pts) {
     HRESULT hr = IMFMediaEngine_OnVideoStreamTick(p->engine, pts);

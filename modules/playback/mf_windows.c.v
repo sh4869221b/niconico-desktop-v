@@ -26,6 +26,7 @@ struct C.NicoMfState {
 	ready int
 	paused int
 	seeking int
+	seek_pending int
 	ended int
 	audio int
 	video int
@@ -92,6 +93,7 @@ fn (session &FoundationSession) status() Status {
 		ready: state.ready != 0
 		paused: state.paused != 0
 		seeking: state.seeking != 0
+		seek_pending: state.seek_pending != 0
 		ended: state.ended != 0
 		audio: state.audio != 0
 		video: state.video != 0
