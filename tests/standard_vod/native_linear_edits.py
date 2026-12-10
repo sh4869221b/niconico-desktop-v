@@ -1,11 +1,13 @@
 """Measure stock fragmented MP4 edits and independent AAC priming."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import struct
 import subprocess
 import tempfile
+from zipfile import ZipFile
 
 from native_aac_tail import generate, invoke, lane_bytes, short_tail_duration, verify
 from verify import item, oracle
@@ -71,14 +73,21 @@ def confirm_aac_priming(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('probe', type=Path)
+    parser.add_argument('--use-ffmpeg715-fixture', action='store_true')
     args = parser.parse_args()
     probe = args.probe.resolve()
     with tempfile.TemporaryDirectory(prefix='nico-native-linear-edit-') as directory:
         root = Path(directory)
         edited = root / 'edits'
         control = root / 'no-edits'
-        generate(edited, edit_lists=True, pad=False, pns=False)
-        generate(control, edit_lists=False, pad=False, pns=False)
+        if args.use_ffmpeg715_fixture:
+            archive = Path(__file__).with_name('linear-edits-ffmpeg715.zip')
+            assert hashlib.sha256(archive.read_bytes()).hexdigest() == 'c6a94397672c90e377f3b6b691a62c5cf48a719234d807f553935b0ae9706e5c'
+            with ZipFile(archive) as fixtures:
+                fixtures.extractall(root)
+        else:
+            generate(edited, edit_lists=True, pad=False, pns=False)
+            generate(control, edit_lists=False, pad=False, pns=False)
         assert edit_entries(edited / 'init-0.mp4') == [(66, -1, 0x10000), (0, 1024, 0x10000)]
         assert edit_entries(edited / 'init-Tone.mp4') == [(45, -1, 0x10000), (0, 0, 0x10000)]
         video, raw_video = shifted_lane(edited, control, '0', 'video', 15360, -10)
@@ -86,7 +95,8 @@ def main():
         assert (video[:2], raw_video[:2]) == ((-10, 1014), (0, 1024))
         assert (audio[:2], raw_audio[:2]) == ((2160, 2160), (0, 0))
         print('Native HLS first DTS/PTS video: 0/1024 → -10/1014; audio: 0/0 → 2160/2160.')
-        confirm_aac_priming(root)
+        if not args.use_ffmpeg715_fixture:
+            confirm_aac_priming(root)
         invoke(probe, edited, root / 'strict-report', tail=True,
                expected_error='unsupported MP4 box: edts')
         report = root / 'edited-report'

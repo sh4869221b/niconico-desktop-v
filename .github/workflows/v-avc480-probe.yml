@@ -137,7 +137,7 @@ jobs:
           python -B tests/standard_vod/verify.py --stream $probe
           python -B tests/standard_vod/verify_seek.py $probe
           if ($env:GITHUB_REF_NAME -eq 'feat/v053-split-vod-linear-edits-20261210') {
-            python -B tests/standard_vod/native_linear_edits.py $probe
+            python -B tests/standard_vod/native_linear_edits.py $probe --use-ffmpeg715-fixture
             python -B tests/standard_vod/verify_formats.py $probe
             python -B tools/toolchain/development.py v -- -stats -arch amd64 -cc gcc test modules/media/mp4_linear_edit_test.v modules/media/vod_seek_test.v
           }
