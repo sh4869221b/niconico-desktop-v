@@ -12,6 +12,8 @@ pub:
 	audio bool
 	video bool
 	warp bool
+	gpu_probe_readback bool
+	gpu_probe_requested bool
 	width int
 	height int
 	error_code int

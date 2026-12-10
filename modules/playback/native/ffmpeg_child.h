@@ -13,6 +13,7 @@ typedef struct {
     HANDLE process;
     HANDLE output;
     HANDLE job;
+    HANDLE diagnostics;
     OVERLAPPED read;
     unsigned char *read_buffer;
     BOOL read_pending;
@@ -74,13 +75,14 @@ static void nico_ffmpeg_close_reader(NicoFfmpegChild *child) {
 }
 
 static int nico_ffmpeg_start(NicoFfmpegChild *child, const wchar_t *exe,
-        wchar_t *command, const wchar_t *directory, wchar_t *environment, int event_driven) {
+        wchar_t *command, const wchar_t *directory, wchar_t *environment, int event_driven, int capture_diagnostics) {
     SECURITY_ATTRIBUTES security = { sizeof(security), NULL, TRUE };
     STARTUPINFOEXW startup = {0};
     PROCESS_INFORMATION process = {0};
     HANDLE output_write = NULL;
     HANDLE null_io = INVALID_HANDLE_VALUE;
-    HANDLE inherited[2];
+    HANDLE diagnostics_write = NULL;
+    HANDLE inherited[3];
     SIZE_T size = 0;
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     BOOL attributes_ready = FALSE;
@@ -100,6 +102,9 @@ static int nico_ffmpeg_start(NicoFfmpegChild *child, const wchar_t *exe,
     null_io = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                          &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (null_io == INVALID_HANDLE_VALUE) goto done;
+    if (capture_diagnostics
+            && (!CreatePipe(&child->diagnostics, &diagnostics_write, &security, 16 * 1024)
+                || !SetHandleInformation(child->diagnostics, HANDLE_FLAG_INHERIT, 0))) goto done;
 
     InitializeProcThreadAttributeList(NULL, 1, 0, &size);
     if (!size) goto done;
@@ -109,13 +114,15 @@ static int nico_ffmpeg_start(NicoFfmpegChild *child, const wchar_t *exe,
     attributes_ready = TRUE;
     inherited[0] = output_write;
     inherited[1] = null_io;
+    inherited[2] = diagnostics_write;
     if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                  inherited, sizeof(inherited), NULL, NULL)) goto done;
+                                  inherited, (capture_diagnostics ? 3 : 2) * sizeof(HANDLE),
+                                  NULL, NULL)) goto done;
     startup.StartupInfo.cb = sizeof(startup);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.StartupInfo.hStdInput = null_io;
     startup.StartupInfo.hStdOutput = output_write;
-    startup.StartupInfo.hStdError = null_io;
+    startup.StartupInfo.hStdError = capture_diagnostics ? diagnostics_write : null_io;
     started = CreateProcessW(exe, command, NULL, NULL, TRUE,
             EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
             environment, directory, &startup.StartupInfo, &process);
@@ -125,6 +132,7 @@ done:
     if (startup.lpAttributeList) HeapFree(GetProcessHeap(), 0, startup.lpAttributeList);
     nico_ffmpeg_close_handle(output_write);
     nico_ffmpeg_close_handle(null_io);
+    nico_ffmpeg_close_handle(diagnostics_write);
     if (started) {
         BOOL bound = AssignProcessToJobObject(child->job, process.hProcess);
         BOOL running = bound && ResumeThread(process.hThread) != (DWORD)-1;
@@ -140,19 +148,28 @@ done:
     nico_ffmpeg_close_handle(child->job);
     child->job = NULL;
     nico_ffmpeg_close_reader(child);
+    nico_ffmpeg_close_handle(child->diagnostics);
+    child->diagnostics = NULL;
     return 0;
 }
 
 /* Return bytes available immediately, 0 while idle, or -1 on a read failure. */
-static int nico_ffmpeg_read(NicoFfmpegChild *child, unsigned char *out, int capacity) {
+static int nico_ffmpeg_poll_pipe(HANDLE pipe, unsigned char *out, int capacity) {
     DWORD available = 0, read = 0;
-    if (!PeekNamedPipe(child->output, NULL, 0, NULL, &available, NULL))
+    if (!PeekNamedPipe(pipe, NULL, 0, NULL, &available, NULL))
         return GetLastError() == ERROR_BROKEN_PIPE ? 0 : -1;
     if (!available) return 0;
-    if (!ReadFile(child->output, out, available < (DWORD)capacity ? available : (DWORD)capacity,
-                  &read, NULL))
+    if (!ReadFile(pipe, out, available < (DWORD)capacity ? available : (DWORD)capacity, &read, NULL))
         return GetLastError() == ERROR_BROKEN_PIPE ? 0 : -1;
     return (int)read;
+}
+
+static int nico_ffmpeg_read(NicoFfmpegChild *child, unsigned char *out, int capacity) {
+    return nico_ffmpeg_poll_pipe(child->output, out, capacity);
+}
+
+static int nico_ffmpeg_read_diagnostics(NicoFfmpegChild *child, unsigned char *out, int capacity) {
+    return nico_ffmpeg_poll_pipe(child->diagnostics, out, capacity);
 }
 
 static int nico_ffmpeg_read_error(DWORD error) {
@@ -212,6 +229,7 @@ static void nico_ffmpeg_end(NicoFfmpegChild *child) {
     nico_ffmpeg_close_reader(child);
     nico_ffmpeg_close_handle(child->process);
     nico_ffmpeg_close_handle(child->job);
-    child->process = child->job = NULL;
+    nico_ffmpeg_close_handle(child->diagnostics);
+    child->process = child->job = child->diagnostics = NULL;
 }
 #endif

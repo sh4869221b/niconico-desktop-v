@@ -36,6 +36,7 @@ mut:
 	observed_update        bool
 	observed_layout        bool
 	hd_fixture_closed      bool
+	hd_gpu_proven           bool
 	watch                  &GuiWatchChild = unsafe { nil }
 	volume                 f64            = 0.75
 	muted                  bool
@@ -735,7 +736,8 @@ fn gui_foundation_update(_ f32, data voidptr) {
 	old_state := view.status
 	old_image := player.image
 	software := view.watch != unsafe { nil } && view.watch.ffmpeg
-	backend_name := if software { 'FFmpeg（ソフトウェア復号・試験版）' } else { 'Media Foundation' }
+	backend_name := if view.status.gpu_probe_requested { 'FFmpeg（D3D11VA・CPU 読み戻し）' }
+		else if software { 'FFmpeg（ソフトウェア復号・試験版）' } else { 'Media Foundation' }
 	backend_trace := if software { 'ffmpeg' } else { 'mf' }
 	mut label := if player.stopped {
 		'${backend_name} • 停止 • 0.00 秒'
@@ -775,6 +777,12 @@ fn gui_foundation_update(_ f32, data voidptr) {
 					context.update_pixel_data(player.texture, player.rgba.data)
 					player.image = !seeking
 					player.log('${backend_trace}-frame ${tick.pts} ${status.position:.6f} ${int(status.audio)} ${int(status.warp)}')
+					$if watch_ui_probe && mf_ui_probe ? {
+						if !view.hd_gpu_proven && session.status().gpu_probe_readback {
+							view.hd_gpu_proven = true
+							player.log('hd-d3d11va verified cpu-readback')
+						}
+					}
 				}
 			}
 			if status.ready && !seeking {

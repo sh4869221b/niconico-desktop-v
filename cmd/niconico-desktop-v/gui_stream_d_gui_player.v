@@ -3,6 +3,7 @@ module main
 import danmaku
 import gui
 import json2
+import os
 import playback
 import sokol.sapp
 import strings
@@ -217,7 +218,9 @@ fn gui_open_watch_session(mut view GuiFoundation) {
 		session.set_volume(gui_effective_volume(view)) or { player.failure = err.msg() }
 		player.session = session
 		if view.watch.ffmpeg { view.watch.resume = none }
-		player.log(if view.watch.ffmpeg { 'service-backend ffmpeg software waveout' } else { 'service-backend media-foundation' })
+		player.log(if session.status().gpu_probe_requested {
+			'service-backend ffmpeg d3d11va waveout'
+		} else if view.watch.ffmpeg { 'service-backend ffmpeg software waveout' } else { 'service-backend media-foundation' })
 		player.log('service-open ${view.watch.quality}')
 		player.log('service-volume ${gui_effective_volume(view):.2f}')
 	}
@@ -270,6 +273,16 @@ fn gui_make_watch_session(watch &GuiWatchChild) !playback.Session {
 	$if windows && amd64 {
 		if watch.ffmpeg {
 			resume := watch.resume or { ResumeStream{} }
+			$if watch_ui_probe && mf_ui_probe ? {
+				if watch.video == gui_hd_fixture_video && os.getenv('NICO_GUI_HD_AUTOPLAY') == '1'
+					&& os.is_abs_path(os.getenv('NICONICO_FIXTURE_LIBRARY_DIR'))
+					&& os.getenv('NICO_GUI_HD_GPU') != '' {
+					choice := playback.ffmpeg_gpu_probe(os.getenv('NICO_GUI_HD_GPU'),
+						os.getenv('NICO_GUI_HD_PCI'))!
+					return playback.open_ffmpeg_gpu_probe_relay(watch.relay, watch.ffmpeg_path,
+						resume.at, resume.paused, choice)
+				}
+			}
 			return playback.open_ffmpeg_player_relay(watch.relay, watch.ffmpeg_path, resume.at, resume.paused)
 		}
 		return playback.open_player_relay(watch.relay)

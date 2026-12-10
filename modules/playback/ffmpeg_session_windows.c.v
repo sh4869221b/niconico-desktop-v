@@ -22,6 +22,7 @@ const ffmpeg_event_queue = 8
 struct FFmpegSession {
 	url string
 	path string
+	gpu ?FFmpegGPUProbe
 mut:
 	device &C.NicoFfmpegAudio = unsafe { nil }
 	job ?&FFmpegJob
@@ -47,12 +48,25 @@ mut:
 // This factory is used by the watch player after authenticated IPC supplies a
 // local relay created by its parent specifically for the FFmpeg backend.
 pub fn open_ffmpeg_player_relay(url string, path string, seconds f64, paused bool) !Session {
+	return open_ffmpeg_chosen_relay(url, path, seconds, paused, none)
+}
+
+pub fn open_ffmpeg_gpu_probe_relay(url string, path string, seconds f64, paused bool,
+	choice FFmpegGPUProbe) !Session {
+	$if watch_ui_probe && mf_ui_probe ? {
+		return open_ffmpeg_chosen_relay(url, path, seconds, paused, choice)
+	}
+	return error('D3D11VA requires the isolated GUI probe build.')
+}
+
+fn open_ffmpeg_chosen_relay(url string, path string, seconds f64, paused bool,
+	gpu ?FFmpegGPUProbe) !Session {
 	validate_player_relay(url)!
 	if !math.is_finite(seconds) || seconds < 0 || seconds * 1000 > f64(ffmpeg_live_seek_limit_ms) {
 		return error('FFmpeg 試験版の再開位置は先頭180秒までです。')
 	}
 	// The worker validates the installed pair before the device is opened.
-	mut session := &FFmpegSession{url: url, path: path, paused: paused}
+	mut session := &FFmpegSession{url: url, path: path, paused: paused, gpu: gpu}
 	session.start(i64(math.round(seconds * 1000)))
 	return session
 }
@@ -83,7 +97,7 @@ fn (mut session FFmpegSession) start(target i64) {
 	session.failure = ''
 	job := &FFmpegJob{}
 	session.job = job
-	spawn ffmpeg_live_worker(job, session.url, session.path, target, session.inbox, session.done)
+	spawn ffmpeg_live_worker(job, session.url, session.path, target, session.gpu, session.inbox, session.done)
 }
 
 fn (session &FFmpegSession) played() i64 {
@@ -103,6 +117,8 @@ fn (session &FFmpegSession) status() Status {
 		seeking: session.seeking
 		ended: session.ended
 		audio: session.device != unsafe { nil }
+		gpu_probe_readback: session.gpu != none && session.presented
+		gpu_probe_requested: session.gpu != none
 		video: true
 		width: preview_width
 		height: preview_height

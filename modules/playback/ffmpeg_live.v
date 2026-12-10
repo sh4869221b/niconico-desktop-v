@@ -5,11 +5,11 @@ import time
 
 const ffmpeg_live_seek_limit_ms = i64(180_000)
 
-fn ffmpeg_live_worker(job &FFmpegJob, url string, path string, target_ms i64,
+fn ffmpeg_live_worker(job &FFmpegJob, url string, path string, target_ms i64, gpu ?FFmpegGPUProbe,
 	out chan FFmpegStreamEvent, done chan bool) {
 	defer { done <- true }
 	$if windows && amd64 {
-		ffmpeg_live_run(job, url, path, target_ms, out) or {
+		ffmpeg_live_run(job, url, path, target_ms, gpu, out) or {
 			ffmpeg_emit(job, out, FFmpegStreamEvent{failure: err.msg()}) or {}
 			return
 		}
@@ -17,7 +17,7 @@ fn ffmpeg_live_worker(job &FFmpegJob, url string, path string, target_ms i64,
 	}
 }
 
-fn ffmpeg_live_run(job &FFmpegJob, url string, path string, target_ms i64, out chan FFmpegStreamEvent) ! {
+fn ffmpeg_live_run(job &FFmpegJob, url string, path string, target_ms i64, gpu ?FFmpegGPUProbe, out chan FFmpegStreamEvent) ! {
 	$if windows && amd64 {
 		tools := ffmpeg_tools(job, path)!
 		input := ffmpeg_source_args()
@@ -41,19 +41,27 @@ fn ffmpeg_live_run(job &FFmpegJob, url string, path string, target_ms i64, out c
 			duration_ms: duration
 			sample: FFmpegSample{ms: (audio_start - origin) / 1000}
 		})!
-		ffmpeg_stream_platform(job, tools.ffmpeg, ffmpeg_stream_args(input, url, origin, target_ms), out)!
+		ffmpeg_stream_platform(job, tools.ffmpeg, ffmpeg_stream_args(input, url, origin, target_ms, gpu), gpu, out)!
 	}
 }
 
-fn ffmpeg_stream_args(input []string, url string, origin i64, target_ms i64) []string {
+fn ffmpeg_stream_args(input []string, url string, origin i64, target_ms i64, gpu ?FFmpegGPUProbe) []string {
 	// Existing fMP4 HLS demuxers can land inside a fragment on input -ss.
 	// Trimming decoded samples keeps the common timeline and the exact boundary.
 	start := ffmpeg_seconds(origin + target_ms * 1000)
 	shift := ffmpeg_seconds(origin)
-	return ['-nostdin', '-hide_banner', '-v', 'error', '-xerror', '-copyts',
-		'-hwaccel', 'none', ...input, '-threads', '2', '-max_pixels', '8294400', '-i', url,
-		'-map', '0:v:0', '-map', '0:a:0', '-vf',
-		'trim=start=${start},setpts=PTS-(${shift})/TB,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1',
+	scale := 'trim=start=${start},setpts=PTS-(${shift})/TB,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1'
+	mut device := ['-hwaccel', 'none']
+	mut verbosity := 'error'
+	mut filters := scale
+	if choice := gpu {
+		verbosity = 'verbose'
+		device = ['-nostats', '-noauto_conversion_filters', ...choice.input_args()]
+		filters = '${ffmpeg_d3d11_readback},${scale},format=bgra'
+	}
+	return ['-nostdin', '-hide_banner', '-v', verbosity, '-xerror', '-copyts',
+		...device, ...input, '-threads', '2', '-max_pixels', '8294400', '-i', url,
+		'-map', '0:v:0', '-map', '0:a:0', '-vf', filters,
 		'-af', 'aresample=48000,atrim=start=${start},asetpts=PTS-(${shift})/TB',
 		'-filter_threads', '1', '-c:v', 'rawvideo', '-pix_fmt', 'bgra', '-threads:v', '1',
 		'-fps_mode', 'passthrough', '-enc_time_base:v', 'filter', '-c:a', 'pcm_s16le', '-ac', '2',

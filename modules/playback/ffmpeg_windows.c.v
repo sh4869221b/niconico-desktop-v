@@ -11,7 +11,8 @@ import time
 @[typedef]
 struct C.NicoFfmpegChild {}
 
-fn C.nico_ffmpeg_start(&C.NicoFfmpegChild, &u16, &u16, &u16, &u16, int) int
+fn C.nico_ffmpeg_start(&C.NicoFfmpegChild, &u16, &u16, &u16, &u16, int, int) int
+fn C.nico_ffmpeg_read_diagnostics(&C.NicoFfmpegChild, &u8, int) int
 fn C.nico_ffmpeg_read_wait(&C.NicoFfmpegChild, u32) int
 fn C.nico_ffmpeg_read_buffer(&C.NicoFfmpegChild) &u8
 fn C.nico_ffmpeg_wait_exit(&C.NicoFfmpegChild, u32) int
@@ -40,7 +41,7 @@ fn ffmpeg_win_arg(value string) string {
 	return out.str()
 }
 
-fn start_ffmpeg_windows(executable string, args []string, event_driven bool) !C.NicoFfmpegChild {
+fn start_ffmpeg_windows(executable string, args []string, event_driven bool, capture_diagnostics bool) !C.NicoFfmpegChild {
 	mut command := ffmpeg_win_arg(executable)
 	for arg in args { command += ' ' + ffmpeg_win_arg(arg) }
 	mut environment := 'SystemRoot=' + os.getenv('SystemRoot')
@@ -53,7 +54,7 @@ fn start_ffmpeg_windows(executable string, args []string, event_driven bool) !C.
 	block << [u16(0), 0]
 	mut child := C.NicoFfmpegChild{}
 	if C.nico_ffmpeg_start(&child, executable.to_wide(), command.to_wide(),
-		os.dir(executable).to_wide(), block.data, int(event_driven)) != 1 {
+		os.dir(executable).to_wide(), block.data, int(event_driven), int(capture_diagnostics)) != 1 {
 		return error('FFmpeg の子プロセスを起動できません。')
 	}
 	return child
@@ -62,7 +63,7 @@ fn start_ffmpeg_windows(executable string, args []string, event_driven bool) !C.
 fn run_ffmpeg_platform(job &FFmpegJob, executable string, args []string, cap int,
 	timeout time.Duration) !string {
 	job.check()!
-	mut child := start_ffmpeg_windows(executable, args, false)!
+	mut child := start_ffmpeg_windows(executable, args, false, false)!
 	defer { C.nico_ffmpeg_end(&child) }
 	start := time.sys_mono_now()
 	mut output := []u8{cap: 4096}
@@ -101,15 +102,18 @@ fn run_ffmpeg_platform(job &FFmpegJob, executable string, args []string, cap int
 
 const ffmpeg_pipe_eof = -2
 
-fn ffmpeg_stream_platform(job &FFmpegJob, executable string, args []string, out chan FFmpegStreamEvent) ! {
+fn ffmpeg_stream_platform(job &FFmpegJob, executable string, args []string, gpu ?FFmpegGPUProbe, out chan FFmpegStreamEvent) ! {
 	job.check()!
-	mut child := start_ffmpeg_windows(executable, args, true)!
+	mut child := start_ffmpeg_windows(executable, args, true, gpu != none)!
 	defer { C.nico_ffmpeg_end(&child) }
 	mut pipe := FFmpegPipe{}
 	mut last := time.sys_mono_now()
 	mut eof := false
+	mut diagnostics := []u8{cap: if gpu != none { 4096 } else { 0 }}
+	mut adapter_checked := gpu == none
 	for {
 		job.check()!
+		if gpu != none { drain_ffmpeg_diagnostics(&child, mut diagnostics)! }
 		read := if eof { ffmpeg_pipe_eof } else { C.nico_ffmpeg_read_wait(&child, 10) }
 		if read == ffmpeg_pipe_eof {
 			eof = true
@@ -131,11 +135,35 @@ fn ffmpeg_stream_platform(job &FFmpegJob, executable string, args []string, out 
 		for {
 			sample := pipe.take()!
 			if sample.lane == 0 { break }
+			if !adapter_checked && sample.lane == 1 {
+				gpu_choice := gpu or { return error('Missing D3D11VA adapter selection.') }
+				drain_ffmpeg_diagnostics(&child, mut diagnostics)!
+				if !gpu_choice.adapter_verified(diagnostics.bytestr()) {
+					return error('D3D11VA did not confirm the requested DXGI adapter.')
+				}
+				adapter_checked = true
+			}
 			ffmpeg_emit(job, out, FFmpegStreamEvent{sample: sample})!
 		}
 		last = time.sys_mono_now()
 	}
+	if gpu != none && (!adapter_checked || C.nico_ffmpeg_success(&child) == 0) {
+		return error('D3D11VA did not complete strict hardware-frame readback; CPU fallback is disabled.')
+	}
 	if C.nico_ffmpeg_success(&child) == 0 || pipe.at != pipe.data.len || pipe.video < 0 || pipe.audio < 0 {
 		return error('FFmpeg のストリームが途中で終了しました。')
+	}
+}
+
+fn drain_ffmpeg_diagnostics(child &C.NicoFfmpegChild, mut diagnostics []u8) ! {
+	// Bounded and never logged. Retain enough startup/exit output to check the adapter.
+	mut chunk := [4096]u8{}
+	for {
+		count := C.nico_ffmpeg_read_diagnostics(child, &chunk[0], chunk.len)
+		if count < 0 || count > chunk.len || count > 128 * 1024 - diagnostics.len {
+			return error('D3D11VA diagnostics exceeded the supported bound.')
+		}
+		if count == 0 { return }
+		diagnostics << chunk[..count]
 	}
 }

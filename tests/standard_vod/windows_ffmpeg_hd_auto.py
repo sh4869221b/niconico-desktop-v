@@ -120,7 +120,8 @@ def run(args):
         path = args.work / key.lower()
         path.mkdir()
         env[key] = str(path)
-    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NICO_WATCH_SYNTHETIC_SESSION', 'FFREPORT'):
+    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NICO_WATCH_SYNTHETIC_SESSION', 'FFREPORT',
+                'NICO_GUI_HD_GPU', 'NICO_GUI_HD_PCI'):
         env.pop(key, None)
     profile = args.work / 'niconico-desktop-v-fixture'
     profile.mkdir()
@@ -131,6 +132,14 @@ def run(args):
     env.update(NICONICO_UI_FONT=str(args.font), NICONICO_FIXTURE_LIBRARY_DIR=str(args.work),
                NICO_WATCH_UI_TRACE=str(catalog), NICO_GUI_WATCH_TRACE=str(player),
                NICO_GUI_HD_AUTOPLAY='1', NO_PROXY='127.0.0.1,localhost')
+    engine = 'software'
+    if args.adapter is not None:
+        from windows_d3d11va import adapters, select_adapter
+        device = select_adapter(adapters(), args.adapter)
+        engine = 'd3d11va'
+        pci = f'{device.vendor:04x}:{device.device:04x}'
+        env.update(NICO_GUI_HD_GPU=str(device.ordinal), NICO_GUI_HD_PCI=pci)
+        print(f'gpu_requested={device.ordinal} PCI={pci} LUID={device.luid:016x}', flush=True)
     first = last = None
     with upstream(files, catalog=True) as (port, _, pairs):
         command = [args.app, '--watch-ui-fixture', str(port), '--gui-stream']
@@ -151,14 +160,18 @@ def run(args):
                 time.sleep(.1)
     rows = player_trace(player)
     if (len(pairs) != 1 or ['hd-catalog', 'closed', '0'] not in player_trace(catalog)
-            or ['service-backend', 'ffmpeg', 'software', 'waveout'] not in rows):
+            or ['service-backend', 'ffmpeg', engine, 'waveout'] not in rows):
         raise ValueError('The isolated FFmpeg watch process did not open and exit as expected.')
     if ['hd-child', 'eos'] not in rows:
         no_endpoint = any(row[:1] == ['mf-state'] and 'WaveOut 2' in ' '.join(row) for row in rows)
         if args.hosted_no_endpoint and no_endpoint and ['hd-child', 'failed'] in rows:
             print('Hosted WaveOut 2 surfaced; FFmpeg GUI and job cleanup verified. No playback result.')
             return
-        raise ValueError('GUI playback failed to reach EOS; inspect the isolated player trace.')
+        raise ValueError(f'{engine} playback failed to reach EOS; inspect the isolated player trace.')
+    if engine == 'd3d11va':
+        if ['hd-d3d11va', 'verified', 'cpu-readback'] not in rows:
+            raise ValueError('The GUI did not verify D3D11VA surfaces on the selected device.')
+        print('gpu_verified=d3d11va cpu_readback=true software_fallback=false')
     report(rows, total, last - first if first is not None and last is not None else None)
 
 
@@ -170,12 +183,13 @@ def main():
     parser.add_argument('--fixture', type=lambda value: Path(value).resolve())
     parser.add_argument('--hosted-no-endpoint', action='store_true',
                         help='CI only: allow explicit WaveOut 2 after proving clean child shutdown')
+    parser.add_argument('--adapter', type=int, choices=range(32), metavar='DXGI_ORDINAL')
     args = parser.parse_args()
     if os.name != 'nt' or c.sizeof(c.c_void_p) != 8:
         parser.exit(2, 'Run this probe in 64-bit Python on Windows.\n')
     try:
         run(args)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f'{exc}\n')
 
 
