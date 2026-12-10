@@ -76,9 +76,27 @@ def timing_summary(rows, expected, scale, origin, startup):
         previous = row['consume_ns']
     starved = [r['ready_ns'] > r['deadline_ns'] for r in rows]
     delays = sorted(r['consume_ns'] - r['deadline_ns'] for r in rows)
-    return {
+    decode_gate = list(accumulate((r['decode_ns'] for r in rows), max))
+    decode_misses = sum(end > r['deadline_ns'] for end, r in zip(decode_gate, rows, strict=True))
+    own_decode_misses = sum(r['decode_ns'] > r['deadline_ns'] for r in rows)
+    # Timestamp counterfactual. Keep all measured decode/scheduler time and
+    # move later completions earlier by the recorded waits for a free slot.
+    without_credit_wait = {}
+    total_credit_wait = 0
+    for row in sorted(rows, key=lambda item: item['dts']):
+        total_credit_wait += row['credit_wait_ns']
+        without_credit_wait[row['pts']] = row['decode_ns'] - total_credit_wait
+    no_wait_gate = accumulate((without_credit_wait[r['pts']] for r in rows), max)
+    no_wait_misses = sum(end > r['deadline_ns'] for end, r in zip(no_wait_gate, rows, strict=True))
+    assert 0 <= no_wait_misses <= decode_misses <= sum(starved)
+    assert 0 <= own_decode_misses <= decode_misses
+    summary = {
         'frames': len(rows),
         'not_display_ready_at_pts': sum(starved),
+        'own_decode_after_pts': own_decode_misses,
+        'decode_gate_late_subtracting_credit_waits': no_wait_misses,
+        'earlier_pts_decode_after_pts': decode_misses - own_decode_misses,
+        'published_late_after_decode_gate': sum(starved) - decode_misses,
         'starvation_episodes': sum(miss and not prev for prev, miss in zip([False] + starved, starved)),
         'consume_late_gt_1ms': sum(delay > 1_000_000 for delay in delays),
         'consume_late_p95_ms': delays[(95 * len(delays) + 99) // 100 - 1] / 1e6,
@@ -87,6 +105,46 @@ def timing_summary(rows, expected, scale, origin, startup):
         'credit_wait_ms': sum(r['credit_wait_ns'] for r in rows) / 1e6,
         'reorder_pending_at_publish_max': max(r['reorder_pending'] for r in rows),
     }
+    if 'decode_cpu_ns' in rows[0]:
+        p95_index = (95 * len(rows) + 99) // 100 - 1
+        assert all(0 < r['decode_cpu_ns'] <= r['decode_wall_ns'] for r in rows)
+        summary.update({
+            'decoder_cpu_ms': sum(r['decode_cpu_ns'] for r in rows) / 1e6,
+            'decoder_wall_ms': sum(r['decode_wall_ns'] for r in rows) / 1e6,
+            'decoder_cpu_p95_ms': sorted(r['decode_cpu_ns'] for r in rows)[p95_index] / 1e6,
+            'decoder_wall_p95_ms': sorted(r['decode_wall_ns'] for r in rows)[p95_index] / 1e6,
+        })
+    return summary
+
+
+def cpu_measurements(log, summary):
+    match = re.search(r'wall_ns=(\d+) video_cpu=(-?\d+) audio_cpu=(-?\d+)', log)
+    if not match:
+        return
+    wall, video_cpu, audio_cpu = map(int, match.groups())
+    summary.update(wall_ms=wall / 1e6, video_cpu=video_cpu, audio_cpu=audio_cpu)
+    for lane in ('video', 'audio'):
+        match = re.search(
+            rf'{lane}_worker_cpu_ns=(\d+) {lane}_input_cpu_ns=(\d+) '
+            rf'{lane}_input_wall_ns=(\d+) {lane}_sink_cpu_ns=(\d+)', log)
+        worker, input_cpu, input_wall, sink = map(int, match.groups())
+        summary[lane].update(
+            worker_cpu_ms=worker / 1e6, input_cpu_ms=input_cpu / 1e6,
+            input_wall_ms=input_wall / 1e6, sink_cpu_ms=sink / 1e6,
+        )
+
+
+def compare_isolated(run, lane, expected):
+    rows = read_rows(run / f'{lane}-paced.csv')
+    assert [(r['dts'], r['pts'], r['duration']) for r in rows] == expected
+    assert not read_rows(run / f'{"audio" if lane == "video" else "video"}-paced.csv')
+    summary = {'run': run.name, 'video': {}, 'audio': {}}
+    summary[lane].update(
+        frames=len(rows), decoder_cpu_ms=sum(r['decode_cpu_ns'] for r in rows) / 1e6,
+        decoder_wall_ms=sum(r['decode_wall_ns'] for r in rows) / 1e6,
+    )
+    cpu_measurements(run.with_suffix('.log').read_text(), summary)
+    return summary
 
 
 def compare_run(run, video_ref, audio_ref, video_hashes, audio_pcm):
@@ -105,6 +163,7 @@ def compare_run(run, video_ref, audio_ref, video_hashes, audio_pcm):
         'video': timing_summary(video, expected_video, VIDEO_SCALE, origin, startup),
         'audio': timing_summary(audio, audio_ref, AUDIO_SCALE, origin, startup),
     }
+    cpu_measurements(log, summary)
     # Compare relative A/V consumption lag at the video PTS, independent of the
     # nominal offset between a video instant and its containing AAC block.
     a = 0
@@ -134,6 +193,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('fixture', type=Path)
     parser.add_argument('--run', type=Path, action='append', default=[])
+    parser.add_argument('--avc-only', type=Path, action='append', default=[])
+    parser.add_argument('--aac-only', type=Path, action='append', default=[])
     parser.add_argument('--costs', type=Path, action='append', default=[])
     args = parser.parse_args()
     gop = int(args.fixture.name.split('-')[1].removesuffix('s'))
@@ -166,6 +227,8 @@ def main():
         'video_frames': len(video_ref), 'audio_units': len(audio_ref),
         'minimum_video_slots_for_reorder': 1 + max(idx - i for i, idx in enumerate(gates)),
         'ideal_video_only': models,
+        'avc_only': [compare_isolated(run, 'video', video_ref) for run in args.avc_only],
+        'aac_only': [compare_isolated(run, 'audio', audio_ref) for run in args.aac_only],
         'wall_clock_av': [compare_run(run, video_ref, audio_ref, hashes, audio_pcm) for run in args.run],
     }, indent=2))
 

@@ -6,7 +6,7 @@ import strconv
 import time
 
 const pace_audio_capacity = 8
-const pace_header = 'dts,pts,duration,scale,decode_ns,ready_ns,deadline_ns,consume_ns,credit_wait_ns,reorder_pending'
+const pace_header = 'dts,pts,duration,scale,decode_ns,ready_ns,deadline_ns,consume_ns,credit_wait_ns,reorder_pending,decode_cpu_ns,decode_wall_ns'
 
 struct PaceStamp {
 	dts         i64
@@ -15,6 +15,28 @@ struct PaceStamp {
 	scale       u32
 	decoded     i64
 	credit_wait i64
+	decode_cpu  i64
+	decode_wall i64
+}
+
+struct PaceTiming {
+	ready    i64
+	deadline i64
+	consumed i64
+	pending  int
+	stamp    PaceStamp
+}
+
+struct PaceSinkReport {
+	rows       []PaceTiming
+	checksum   i64
+	thread_cpu i64
+}
+
+struct PaceWorkerCost {
+	thread_cpu i64
+	input_cpu  i64
+	input_wall i64
 }
 
 struct PaceVideo {
@@ -32,8 +54,9 @@ struct PaceAudio {
 }
 
 struct PaceClock {
-	start  i64
-	origin i64
+	start   i64
+	origin  i64
+	unpaced bool
 }
 
 fn pace_now() i64 {
@@ -55,7 +78,7 @@ fn pace_credit(credits chan int) i64 {
 	return pace_now() - start
 }
 
-fn pace_stamp(sample media.Sample, decoded i64, wait_ns i64, scale u32, duration u32) !PaceStamp {
+fn pace_stamp(sample media.Sample, decoded i64, wait_ns i64, scale u32, duration u32, decode_cpu i64, decode_wall i64) !PaceStamp {
 	check(sample.timescale == scale && sample.duration == duration && sample.pts >= 0
 		&& sample.pts < i64(scale) * 26, 'unexpected paced sample clock')!
 	return PaceStamp{
@@ -65,11 +88,17 @@ fn pace_stamp(sample media.Sample, decoded i64, wait_ns i64, scale u32, duration
 		scale:       scale
 		decoded:     decoded
 		credit_wait: wait_ns
+		decode_cpu:  decode_cpu
+		decode_wall: decode_wall
 	}
 }
 
 fn produce_paced_video(root string, playlist media.Playlist, track media.Track,
-	capacity int, credits chan int, output chan PaceVideo, prefill chan i64) ! {
+	capacity int, credits chan int, output chan PaceVideo, prefill chan i64, cpu int) !PaceWorkerCost {
+	pace_pin(cpu)!
+	thread_start := pace_thread_ns()
+	mut input_cpu := i64(0)
+	mut input_wall := i64(0)
 	profile := native_probe_video(720, true, false)
 	mut decoder := media.new_avc_decoder_with_options(track, profile.avc)!
 	mut pending := []PaceVideo{cap: capacity}
@@ -78,20 +107,33 @@ fn produce_paced_video(root string, playlist media.Playlist, track media.Track,
 	mut next_pts := ?i64(none)
 	mut first_pts := i64(-1)
 	for index, segment in playlist.segments {
+		io_start := pace_now()
+		io_cpu_start := pace_thread_ns()
 		request := IndexedRequest{ generation: 1, fragment: index }
 		mut source := open_indexed_file(indexed_sample_path(root, segment.uri)!, request, track)!
 		defer { source.close() }
 		after_dts, after_pts := indexed_timeline(source.spans, next_dts, next_pts)!
 		mut display := after_pts - i64(source.spans.len) * 512
+		input_cpu += pace_thread_ns() - io_cpu_start
+		input_wall += pace_now() - io_start
 		if first_pts < 0 {
 			first_pts = display
 		}
 		check(source.spans.len <= max_soak_video_pictures - count, 'too many paced pictures')!
 		for i in 0 .. source.spans.len {
 			wait_ns := pace_credit(credits)
+			io_wall := pace_now()
+			io_cpu := pace_thread_ns()
 			sample := source.read_au(request, i)!
+			input_cpu += pace_thread_ns() - io_cpu
+			input_wall += pace_now() - io_wall
+			decode_start := pace_now()
+			decode_cpu := pace_thread_ns()
 			frame := decoder.decode(sample)!
-			stamp := pace_stamp(sample, pace_now(), wait_ns, 15360, 512)!
+			end_cpu := pace_thread_ns()
+			decoded := pace_now()
+			stamp := pace_stamp(sample, decoded, wait_ns, 15360, 512, end_cpu - decode_cpu,
+				decoded - decode_start)!
 			check(frame.pts == sample.pts && frame.timescale == sample.timescale
 				&& frame.width == 1280 && frame.height == 720, 'unexpected paced picture')!
 			pending << PaceVideo{ frame: frame, stamp: stamp }
@@ -119,30 +161,52 @@ fn produce_paced_video(root string, playlist media.Playlist, track media.Track,
 				prefill <- pace_ns(first_pts, 15360)
 			}
 		}
+		verify_start := pace_now()
+		verify_cpu := pace_thread_ns()
 		source.verify()!
+		input_cpu += pace_thread_ns() - verify_cpu
+		input_wall += pace_now() - verify_start
 		check(display == after_pts && pending.len == 0, 'incomplete paced fragment presentation')!
 		next_dts = after_dts
 		next_pts = after_pts
 	}
 	check(count == max_soak_video_pictures, 'incomplete paced video')!
 	output.close()
+	return PaceWorkerCost{
+		thread_cpu: pace_thread_ns() - thread_start
+		input_cpu:  input_cpu
+		input_wall: input_wall
+	}
 }
 
 fn produce_paced_audio(root string, input media.SplitVodRendition, credits chan int,
-	output chan PaceAudio, prefill chan i64) ! {
+	output chan PaceAudio, prefill chan i64, cpu int) !PaceWorkerCost {
+	pace_pin(cpu)!
+	thread_start := pace_thread_ns()
+	mut input_cpu := i64(0)
+	mut input_wall := i64(0)
 	mut rendition := input
 	mut decoder := media.new_aac_decoder(rendition.track()!)!
 	mut count := 0
 	mut first_pts := i64(0)
 	for {
 		segment := rendition.next_segment() or { break }
+		io_start := pace_now()
+		io_cpu_start := pace_thread_ns()
 		data := read_resource(root, segment.uri, '.m4s', max_segment_bytes)!
 		samples := rendition.demux_next(data)!
+		input_cpu += pace_thread_ns() - io_cpu_start
+		input_wall += pace_now() - io_start
 		check(samples.len <= max_soak_audio_units - count, 'too many paced audio units')!
 		for sample in samples {
 			wait_ns := pace_credit(credits)
+			decode_start := pace_now()
+			decode_cpu := pace_thread_ns()
 			frame := decoder.decode(sample)!
-			stamp := pace_stamp(sample, pace_now(), wait_ns, 48000, 1024)!
+			end_cpu := pace_thread_ns()
+			decoded := pace_now()
+			stamp := pace_stamp(sample, decoded, wait_ns, 48000, 1024, end_cpu - decode_cpu,
+				decoded - decode_start)!
 			check(frame.pts == sample.pts && frame.timescale == sample.timescale && frame.sample_rate == 48000
 				&& frame.pcm.len == 2048 && frame.channels == 2, 'unexpected paced audio frame')!
 			if count == 0 {
@@ -159,9 +223,18 @@ fn produce_paced_audio(root string, input media.SplitVodRendition, credits chan 
 	}
 	check(count >= pace_audio_capacity, 'incomplete paced audio')!
 	output.close()
+	return PaceWorkerCost{
+		thread_cpu: pace_thread_ns() - thread_start
+		input_cpu:  input_cpu
+		input_wall: input_wall
+	}
 }
 
 fn pace_wait(clock PaceClock, stamp PaceStamp) (i64, i64) {
+	if clock.unpaced {
+		now := pace_now()
+		return now, now
+	}
 	deadline := clock.start + pace_ns(stamp.pts, stamp.scale) - clock.origin
 	for {
 		left := deadline - pace_now()
@@ -173,42 +246,53 @@ fn pace_wait(clock PaceClock, stamp PaceStamp) (i64, i64) {
 	return 0, 0
 }
 
-fn pace_record(mut file os.File, stamp PaceStamp, ready i64, deadline i64, consumed i64,
-	pending int, base i64) ! {
-	file.writeln('${stamp.dts},${stamp.pts},${stamp.duration},${stamp.scale},${stamp.decoded - base},${ready - base},${deadline - base},${consumed - base},${stamp.credit_wait},${pending}')!
+fn write_pace_trace(directory string, lane string, rows []PaceTiming, base i64) ! {
+	mut file := os.create(os.join_path(directory, '${lane}-paced.csv'))!
+	defer { file.close() }
+	file.writeln(pace_header)!
+	for row in rows {
+		stamp := row.stamp
+		file.writeln('${stamp.dts},${stamp.pts},${stamp.duration},${stamp.scale},${stamp.decoded - base},${row.ready - base},${row.deadline - base},${row.consumed - base},${stamp.credit_wait},${row.pending},${stamp.decode_cpu},${stamp.decode_wall}')!
+	}
 }
 
 fn consume_paced_video(directory string, input chan PaceVideo, credits chan int,
-	start chan PaceClock, base i64, audit bool) ! {
-	mut trace := os.create(os.join_path(directory, 'video-paced.csv'))!
-	defer { trace.close() }
+	start chan PaceClock, audit bool, cpu int) !PaceSinkReport {
+	pace_pin(cpu)!
+	thread_start := pace_thread_ns()
+	mut rows := []PaceTiming{cap: max_soak_video_pictures}
 	mut hashes := if audit {
 		os.create(os.join_path(directory, 'video.sha256'))!
 	} else {
 		os.File{}
 	}
 	defer { if audit { hashes.close() } }
-	trace.writeln(pace_header)!
 	clock := <-start
-	mut checksum := u64(0)
+	mut checksum := i64(0)
 	for {
 		picture := <-input or { break }
 		deadline, consumed := pace_wait(clock, picture.stamp)
-		checksum += u64(picture.frame.y[460800]) + picture.frame.cb[57600] + picture.frame.cr[57600]
+		checksum += i64(picture.frame.y[460800]) + picture.frame.cb[57600] + picture.frame.cr[57600]
 		if audit {
 			hashes.writeln('${picture.stamp.pts} ${picture_digest_at_size(picture.frame, 1280, 720)!}')!
 		}
-		pace_record(mut trace, picture.stamp, picture.ready, deadline, consumed, picture.pending,
-			base)!
+		rows << PaceTiming{
+			stamp:    picture.stamp
+			ready:    picture.ready
+			deadline: deadline
+			consumed: consumed
+			pending:  picture.pending
+		}
 		credits <- 1
 	}
-	println('video_sink_checksum=${checksum}')
+	return PaceSinkReport{ rows: rows, checksum: checksum, thread_cpu: pace_thread_ns() - thread_start }
 }
 
 fn consume_paced_audio(directory string, input chan PaceAudio, credits chan int,
-	start chan PaceClock, base i64, audit bool) ! {
-	mut trace := os.create(os.join_path(directory, 'audio-paced.csv'))!
-	defer { trace.close() }
+	start chan PaceClock, audit bool, cpu int) !PaceSinkReport {
+	pace_pin(cpu)!
+	thread_start := pace_thread_ns()
+	mut rows := []PaceTiming{cap: max_soak_audio_units}
 	mut pcm_file := if audit {
 		os.create(os.join_path(directory, 'audio.s16le'))!
 	} else {
@@ -216,7 +300,6 @@ fn consume_paced_audio(directory string, input chan PaceAudio, credits chan int,
 	}
 	defer { if audit { pcm_file.close() } }
 	mut pcm := []u8{len: 4096}
-	trace.writeln(pace_header)!
 	clock := <-start
 	mut checksum := i64(0)
 	for {
@@ -226,13 +309,15 @@ fn consume_paced_audio(directory string, input chan PaceAudio, credits chan int,
 		if audit {
 			write_pcm(mut pcm_file, audio.frame, mut pcm)!
 		}
-		pace_record(mut trace, audio.stamp, audio.ready, deadline, consumed, 0, base)!
+		rows << PaceTiming{ stamp: audio.stamp, ready: audio.ready, deadline: deadline, consumed: consumed }
 		credits <- 1
 	}
-	println('audio_sink_checksum=${checksum}')
+	return PaceSinkReport{ rows: rows, checksum: checksum, thread_cpu: pace_thread_ns() - thread_start }
 }
 
-fn paced_command(root string, directory string, capacity_arg string, audit bool) ! {
+fn paced_command(root string, directory string, capacity_arg string, audit bool, video_cpu int, audio_cpu int, isolated string) ! {
+	check(video_cpu >= -1 && video_cpu < 1024 && audio_cpu >= -1 && audio_cpu < 1024,
+		'invalid paced CPU number')!
 	capacity := strconv.atoi(capacity_arg)!
 	check(capacity in [4, 8, 12], 'invalid paced video capacity')!
 	master := read_playlist(root, 'master.m3u8')!
@@ -254,30 +339,70 @@ fn paced_command(root string, directory string, capacity_arg string, audit bool)
 	video_start := chan PaceClock{cap: 1}
 	audio_start := chan PaceClock{cap: 1}
 	base := pace_now()
-	video_sink := spawn fn (dir string, input chan PaceVideo, credits chan int, start chan PaceClock, base i64, audit bool) {
-		consume_paced_video(dir, input, credits, start, base, audit) or { pace_fail(err) }
-	}(directory, video_frames, video_credits, video_start, base, audit)
-	audio_sink := spawn fn (dir string, input chan PaceAudio, credits chan int, start chan PaceClock, base i64, audit bool) {
-		consume_paced_audio(dir, input, credits, start, base, audit) or { pace_fail(err) }
-	}(directory, audio_frames, audio_credits, audio_start, base, audit)
-	video_source := spawn fn (root string, playlist media.Playlist, track media.Track, capacity int, credits chan int, output chan PaceVideo, prefill chan i64) {
-		produce_paced_video(root, playlist, track, capacity, credits, output, prefill) or { pace_fail(err) }
-	}(root, playlist, track, capacity, video_credits, video_frames, video_prefill)
-	audio_source := spawn fn (root string, audio media.SplitVodRendition, credits chan int, output chan PaceAudio, prefill chan i64) {
-		produce_paced_audio(root, audio, credits, output, prefill) or { pace_fail(err) }
-	}(root, audio, audio_credits, audio_frames, audio_prefill)
+	video_sink := spawn fn (dir string, input chan PaceVideo, credits chan int, start chan PaceClock, audit bool, cpu int) PaceSinkReport {
+		return consume_paced_video(dir, input, credits, start, audit, cpu) or {
+			pace_fail(err)
+			PaceSinkReport{}
+		}
+	}(directory, video_frames, video_credits, video_start, audit, video_cpu)
+	audio_sink := spawn fn (dir string, input chan PaceAudio, credits chan int, start chan PaceClock, audit bool, cpu int) PaceSinkReport {
+		return consume_paced_audio(dir, input, credits, start, audit, cpu) or {
+			pace_fail(err)
+			PaceSinkReport{}
+		}
+	}(directory, audio_frames, audio_credits, audio_start, audit, audio_cpu)
+	video_source := spawn fn (root string, playlist media.Playlist, track media.Track, capacity int, credits chan int, output chan PaceVideo, prefill chan i64, cpu int, enabled bool) PaceWorkerCost {
+		if !enabled {
+			output.close()
+			prefill <- 0
+			return PaceWorkerCost{}
+		}
+		return produce_paced_video(root, playlist, track, capacity, credits, output, prefill, cpu) or {
+			pace_fail(err)
+			PaceWorkerCost{}
+		}
+	}(root, playlist, track, capacity, video_credits, video_frames, video_prefill, video_cpu, isolated != 'aac')
+	audio_source := spawn fn (root string, audio media.SplitVodRendition, credits chan int, output chan PaceAudio, prefill chan i64, cpu int, enabled bool) PaceWorkerCost {
+		if !enabled {
+			output.close()
+			prefill <- 0
+			return PaceWorkerCost{}
+		}
+		return produce_paced_audio(root, audio, credits, output, prefill, cpu) or {
+			pace_fail(err)
+			PaceWorkerCost{}
+		}
+	}(root, audio, audio_credits, audio_frames, audio_prefill, audio_cpu, isolated != 'avc')
 	video_origin := <-video_prefill
 	audio_origin := <-audio_prefill
 	origin := if video_origin < audio_origin { video_origin } else { audio_origin }
-	clock := PaceClock{ start: pace_now(), origin: origin }
-	println('startup_ns=${clock.start - base} capacity=${capacity} audio_capacity=${pace_audio_capacity}')
+	clock := PaceClock{ start: pace_now(), origin: origin, unpaced: isolated != '' }
 	video_start <- clock
 	audio_start <- clock
-	video_source.wait()
-	audio_source.wait()
-	video_sink.wait()
-	audio_sink.wait()
+	video_cost := video_source.wait()
+	audio_cost := audio_source.wait()
+	video_report := video_sink.wait()
+	audio_report := audio_sink.wait()
+	wall := pace_now() - base
+	println('startup_ns=${clock.start - base} capacity=${capacity} audio_capacity=${pace_audio_capacity}')
+	println('wall_ns=${wall} video_cpu=${video_cpu} audio_cpu=${audio_cpu}')
+	println('video_worker_cpu_ns=${video_cost.thread_cpu} video_input_cpu_ns=${video_cost.input_cpu} video_input_wall_ns=${video_cost.input_wall} video_sink_cpu_ns=${video_report.thread_cpu} video_sink_checksum=${video_report.checksum}')
+	println('audio_worker_cpu_ns=${audio_cost.thread_cpu} audio_input_cpu_ns=${audio_cost.input_cpu} audio_input_wall_ns=${audio_cost.input_wall} audio_sink_cpu_ns=${audio_report.thread_cpu} audio_sink_checksum=${audio_report.checksum}')
 	print_soak_rss()
+	write_pace_trace(directory, 'video', video_report.rows, base)!
+	write_pace_trace(directory, 'audio', audio_report.rows, base)!
+}
+
+fn paced_args(args []string) ! {
+	video_cpu := if args.len == 7 { strconv.atoi(args[5])! } else { -1 }
+	audio_cpu := if args.len == 7 { strconv.atoi(args[6])! } else { -1 }
+	isolated := match args[1] {
+		'--profile-720p-avc' { 'avc' }
+		'--profile-720p-aac' { 'aac' }
+		else { '' }
+	}
+	paced_command(os.real_path(args[2]), args[3], args[4], args[1].ends_with('-audit'),
+		video_cpu, audio_cpu, isolated)!
 }
 
 fn pace_fail(err IError) {
