@@ -123,3 +123,19 @@ fn test_delivery_cookie_scope_requires_path_boundary() {
 	assert !cookie_path_matches('/watch/item', '/watch/items/32.m4s')
 	assert cookie_path_matches('/', '/watch/item')
 }
+
+fn test_expired_first_signed_watch_is_not_retried_as_a_guest() {
+	client := WatchClient{fetch: fn (config http.FetchConfig) !http.Response {
+		url := urllib.parse(config.url)!
+		assert url.host == 'www.nicovideo.jp'
+		assert url.path == '/api/watch/v3/sm987650001'
+		assert (config.header.get(.cookie) or { '' }) == 'user_session=synthetic-session'
+		return http.Response{status_code: 200, body: '{"meta":{"status":401}}'}
+	}}
+	if _ := client.authorize('sm987650001', 'synthetic-session', .auto) {
+		assert false
+	} else {
+		assert err is WatchError && err.reason == .session_expired
+		assert account_action(.initial_playback, err.reason, .signed_in) == .clear_and_offer_signin
+	}
+}
