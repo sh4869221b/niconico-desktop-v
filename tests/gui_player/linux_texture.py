@@ -47,7 +47,14 @@ def main():
                     gradient = sum(count for count, (_, _, b) in colors if 175 <= b <= 185)
                     overlay = sum(count for count, (r, g, b) in colors if r >= 240 and g >= 240 and b <= 10)
                     if gradient >= 25_000 and overlay >= 20:
-                        assert 'mf-cjk Noto Sans CJK JP' in trace.read_text(encoding='utf-8')
+                        rows = trace.read_text(encoding='utf-8').splitlines()
+                        assert 'mf-cjk Noto Sans CJK JP' in rows
+                        controls = next((i for i, row in enumerate(rows)
+                                         if row.startswith('mf-controls ')), None)
+                        if controls is None:
+                            time.sleep(.1)
+                            continue
+                        assert rows.index('mf-gui-first-layout') < controls
                         if args.image:
                             image.save(args.image)
                         print(f'Linux OpenGL: {gradient} texture pixels, {overlay} yellow overlay pixels')

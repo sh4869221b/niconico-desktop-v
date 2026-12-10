@@ -360,7 +360,7 @@ fn gui_foundation_stop(_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {
 
 fn gui_foundation_event(e &gui.Event, mut window gui.Window) {
 	mut view := window.state[GuiFoundation]()
-	if e.typ == .mouse_scroll {
+	if e.typ == .mouse_scroll && view.observed_layout {
 		if layout := window.find_layout_by_id('player-comments') {
 			if layout.shape.point_in_shape(e.mouse_x, e.mouse_y) {
 				view.player.comments.model.set_follow(false)
@@ -379,10 +379,17 @@ fn gui_foundation_update(_ f32, data voidptr) {
 		view.observed_update = true
 		view.player.log('mf-gui-first-update')
 	}
-	if view.preview { return }
+	// The gg update callback runs before gui has composed the first layout.
+	// Widget lookup and comment scrolling are valid from the next frame.
+	if !view.observed_layout {
+		return
+	}
 	mut player := view.player
 	if player.trace != none && !player.controls_logged {
 		gui_mf_controls(mut player, window)
+	}
+	if view.preview {
+		return
 	}
 	old_state := view.status
 	old_image := player.image
