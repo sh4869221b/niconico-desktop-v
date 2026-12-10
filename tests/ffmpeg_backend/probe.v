@@ -22,10 +22,12 @@ fn show(label string, window playback.FFmpegWindow) ! {
 		println('${label} video ${frame.pts_us} ${sha256.sum(window.bytes(frame)!).hex()}')
 	}
 	// Reduce ordinary synthetic PCM to timing and a transient aggregate.
+	mut hash := sha256.new()
 	mut first := i64(-1)
 	mut samples := 0
 	for chunk in window.audio {
 		bytes := window.bytes(chunk)!
+		hash.write(bytes)!
 		samples += bytes.len / 4
 		if first < 0 {
 			for n := 0; n < bytes.len; n += 4 {
@@ -38,7 +40,7 @@ fn show(label string, window playback.FFmpegWindow) ! {
 		}
 	}
 	if window.audio.len > 0 {
-		println('${label} audio ${window.audio[0].pts_us} ${samples} ${first}')
+		println('${label} audio ${window.audio[0].pts_us} ${samples} ${first} ${hash.sum([]u8{}).hex()}')
 	}
 }
 

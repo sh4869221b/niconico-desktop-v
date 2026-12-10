@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 from contextlib import contextmanager
 from fractions import Fraction
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -19,7 +20,7 @@ def command(exe, *args, **kwargs):
     return subprocess.run([str(exe), *args], check=True, timeout=25, **kwargs)
 
 
-def media(ffmpeg, root):
+def media(ffmpeg, root, *, separate_offset=False):
     for variant, size, flip in (('low', '320x180', ''), ('high', '640x360', ',hflip')):
         command(ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', f'testsrc2=s={size}:r=20:d=4',
                 '-vf', "select='not(eq(mod(n,5),1))'" + flip, '-fps_mode', 'vfr',
@@ -28,8 +29,12 @@ def media(ffmpeg, root):
                 '-hls_time', '2', '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename',
                 f'{variant}.mp4', '-hls_segment_filename', f'{variant}%02d.cmfv',
                 f'{variant}.m3u8', cwd=root)
-    command(ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'sine=r=48000:d=3.7',
-            '-af', 'adelay=250:all=1', '-c:a', 'aac', '-ac', '2', '-f', 'hls',
+    audio_input = ['-f', 'lavfi', '-i', 'sine=r=48000:d=3.7']
+    if separate_offset:
+        audio_input = ['-itsoffset', '0.25', *audio_input]
+    else:
+        audio_input += ['-af', 'adelay=250:all=1']
+    command(ffmpeg, '-v', 'error', *audio_input, '-c:a', 'aac', '-ac', '2', '-f', 'hls',
             '-hls_playlist_type', 'vod', '-hls_time', '2', '-hls_segment_type', 'fmp4',
             '-hls_fmp4_init_filename', 'audio.mp4', '-hls_segment_filename', 'audio%02d.cmfa',
             'audio.m3u8', cwd=root)
@@ -134,7 +139,7 @@ def video_reference(ffmpeg, master):
     return [(int(int(row[2]) * base * 1_000_000), row[-1].strip()) for row in packets]
 
 
-def verify_timing(ffmpeg, root, trace):
+def verify_timing(ffmpeg, root, trace, *, separate_offset=False):
     refs = {quality: video_reference(ffmpeg, root / f'{quality}-master.m3u8')
             for quality in ('low', 'high')}
     audio = command(ffmpeg, '-nostdin', '-v', 'error', '-i', str(root / 'low-master.m3u8'),
@@ -142,18 +147,32 @@ def verify_timing(ffmpeg, root, trace):
                     capture_output=True).stdout
     samples = [left for left, _ in struct.iter_unpack('<hh', audio)]
     first_sound = next(index for index, left in enumerate(samples) if abs(left) > 300)
-    assert abs(Fraction(first_sound, 48) - 250) <= 25  # AAC priming in this fixture
+    ffprobe = ffmpeg.with_name('ffprobe' + ffmpeg.suffix)
+    master = root / 'low-master.m3u8'
+    first_frame = json.loads(command(
+        ffprobe, '-v', 'error', '-select_streams', 'a:0', '-read_intervals', '%+#3',
+        '-show_frames', '-show_entries', 'frame=pts_time', '-of', 'json', str(master),
+        capture_output=True, encoding='utf-8',
+    ).stdout)['frames'][0]
+    audio_origin = int(Fraction(first_frame['pts_time']) * 1_000_000)
+    if separate_offset:
+        assert 220_000 <= audio_origin <= 235_000, audio_origin
+    else:
+        assert audio_origin == 0, audio_origin
+    assert abs(Fraction(audio_origin, 1000) + Fraction(first_sound, 48) - 250) <= 25
+    print(f'Independent audio start PTS: {audio_origin / 1000:.3f} ms')
     gaps = {b[0] - a[0] for a, b in zip(refs['low'], refs['low'][1:])}
     assert gaps == {50_000, 100_000}, gaps
     rows = [row.split() for row in trace.splitlines() if row != 'closed']
     linear = [(int(row[2]), row[3]) for row in rows if row[:2] in
               (['initial', 'video'], ['linear', 'video'])]
     assert linear == refs['low'], (len(linear), len(refs['low']))
-    audio_linear = [(int(row[2]), int(row[3])) for row in rows if row[:2] in
+    audio_linear = [(int(row[2]), int(row[3]), row[5]) for row in rows if row[:2] in
                     (['initial', 'audio'], ['linear', 'audio'])]
     cursor = 0
-    for pts, count in audio_linear:
-        assert abs(pts - cursor * 1_000_000 // 48000) <= 21
+    for pts, count, digest in audio_linear:
+        assert abs(pts - audio_origin - cursor * 1_000_000 // 48000) <= 21
+        assert sha256(audio[cursor * 4:(cursor + count) * 4]).hexdigest() == digest
         cursor += count
     assert cursor == len(samples)
     print(f'linear through EOS: {len(linear)} exact RGBA frames and PTS, {cursor} audio samples')
@@ -163,13 +182,14 @@ def verify_timing(ffmpeg, root, trace):
         expected = [(pts, digest) for pts, digest in refs[quality] if start <= pts < end]
         actual = [(int(row[2]), row[3]) for row in rows if row[:2] == [label, 'video']]
         assert actual == expected and actual, (label, actual, expected)
-        [[_, _, audio_pts, count, audible]] = [row for row in rows if row[:2] == [label, 'audio']]
+        [[_, _, audio_pts, count, audible, digest]] = [row for row in rows if row[:2] == [label, 'audio']]
         audio_pts, count, audible = map(int, (audio_pts, count, audible))
-        first = (start * 48 + 999) // 1000
-        last = min(len(samples), (end * 48 + 999) // 1000)
-        assert abs(start - audio_pts) <= 21 and count == last - first, (label, audio_pts, count, start, end)
+        first = max(0, ((start - audio_origin) * 48 + 999) // 1000)
+        last = min(len(samples), ((end - audio_origin) * 48 + 999) // 1000)
+        assert abs(max(start, audio_origin) - audio_pts) <= 21 and count == last - first, (label, audio_pts, count, start, end)
+        assert sha256(audio[first * 4:last * 4]).hexdigest() == digest, label
         expected_sound = next(index for index in range(first, last) if abs(samples[index]) > 300)
-        assert abs(audible - expected_sound * 1_000_000 // 48000) <= 21, (label, audible, expected_sound)
+        assert abs(audible - audio_origin - expected_sound * 1_000_000 // 48000) <= 21, (label, audible, expected_sound)
         if label == 'tail':
             assert end == duration and actual[-1] == refs[quality][-1]
         print(f'{label}: {len(actual)} exact RGBA frames and PTS, {count} audio samples, '
@@ -185,15 +205,20 @@ def main():
     args.output.mkdir()
     ffmpeg = args.ffmpeg.resolve()
     probe = args.probe.resolve()
-    media(ffmpeg, args.output)
-    with upstream(args.output) as (port, pairs, _):
-        result = subprocess.run([str(probe), str(ffmpeg), str(port)],
-                                capture_output=True, timeout=100, encoding='utf-8')
-        assert pairs == ['low', 'high'], pairs
-    assert 'fixture-signed-query' not in result.stdout + result.stderr
-    assert 'fixture-grant' not in result.stdout + result.stderr
-    assert result.returncode == 0, result.stderr
-    verify_timing(ffmpeg, args.output, result.stdout)
+    for label, separated in (('signal-offset', False), ('track-offset', True)):
+        folder = args.output / label
+        folder.mkdir()
+        media(ffmpeg, folder, separate_offset=separated)
+        with upstream(folder) as (port, pairs, _):
+            result = subprocess.run([str(probe), str(ffmpeg), str(port)],
+                                    capture_output=True, timeout=100, encoding='utf-8')
+            assert pairs == ['low', 'high'], pairs
+        assert 'fixture-signed-query' not in result.stdout + result.stderr
+        assert 'fixture-grant' not in result.stdout + result.stderr
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.rstrip().endswith('closed')
+        print(label)
+        verify_timing(ffmpeg, folder, result.stdout, separate_offset=separated)
     missing = args.output.resolve() / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
     unavailable = subprocess.run([str(probe), str(missing), 'check'], capture_output=True,
                                  timeout=10, encoding='utf-8')
@@ -211,8 +236,7 @@ def main():
     assert incompatible.returncode != 0 and '起動できません' in incompatible.stderr
     missing.unlink()
     sibling.unlink()
-    assert result.stdout.rstrip().endswith('closed')
-    with upstream(args.output, delayed=True) as (port, pairs, blocked):
+    with upstream(args.output / 'signal-offset', delayed=True) as (port, pairs, blocked):
         cancelled = command(probe, str(ffmpeg), str(port), 'cancel', capture_output=True,
                             encoding='utf-8')
         assert blocked.is_set() and pairs == ['low']
