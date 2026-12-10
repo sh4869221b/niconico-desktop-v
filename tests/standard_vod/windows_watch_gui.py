@@ -42,7 +42,7 @@ def media(ffmpeg, root):
 
 
 @contextmanager
-def upstream(files, denied=False):
+def upstream(files, denied=False, signed=False):
     requests = []
     pairs = []
 
@@ -70,15 +70,20 @@ def upstream(files, denied=False):
 
         def do_GET(self):
             path = urlsplit(self.path).path
-            if self.headers.get('Cookie', '').startswith('user_session='):
+            watch_variant = 'v3' if signed else 'v3_guest'
+            watch_path = f'/fixture/www.nicovideo.jp/api/watch/{watch_variant}/{VIDEO_ID}'
+            if path != watch_path and self.headers.get('Cookie', '').startswith('user_session='):
                 return self.send_error(400)
             if path == '/fixture/snapshot.search.nicovideo.jp/api/v2/snapshot/video/contents/search':
                 requests.append('search')
                 data = {'meta': {'status': 200, 'totalCount': 1},
                         'data': [{'contentId': VIDEO_ID, 'title': TITLE, 'lengthSeconds': 8}]}
                 return self.send(200, json.dumps(data).encode(), 'application/json')
-            if path == f'/fixture/www.nicovideo.jp/api/watch/v3_guest/{VIDEO_ID}':
-                requests.append('guest')
+            if path == watch_path:
+                expected = 'user_session=synthetic-watch-session' if signed else None
+                if self.headers.get('Cookie') != expected:
+                    return self.send_error(403)
+                requests.append('signed-watch' if signed else 'guest')
                 if denied:
                     return self.api({}, 403)
                 return self.api({
@@ -107,7 +112,8 @@ def upstream(files, denied=False):
             path = urlsplit(self.path).path
             payload = self.rfile.read(int(self.headers.get('Content-Length', '0')))
             if path == f'/fixture/nvapi.nicovideo.jp/v1/watch/{VIDEO_ID}/access-rights/hls':
-                if self.headers.get('X-Access-Right-Key') != 'fixture-key' or self.headers.get('Cookie'):
+                expected = 'user_session=synthetic-watch-session' if signed else None
+                if self.headers.get('X-Access-Right-Key') != 'fixture-key' or self.headers.get('Cookie') != expected:
                     return self.send_error(403)
                 pairs.append(json.loads(payload)['outputs'])
                 return self.api({'contentUrl': 'https://delivery.domand.nicovideo.jp/master.m3u8'}, 201, True)

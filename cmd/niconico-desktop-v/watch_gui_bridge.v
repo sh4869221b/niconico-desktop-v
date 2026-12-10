@@ -19,7 +19,46 @@ struct GuiWatchCommand {
 	message string
 	relay string
 	resume ?ResumeStream
-	comments []danmaku.Comment
+	comments []GuiWatchComment
+}
+
+struct GuiWatchComment {
+	position_ms i64
+	user_key string
+	text string
+	placement int
+	size int
+	rgb u32
+}
+
+fn gui_watch_comment_batch(timeline danmaku.Timeline) []GuiWatchComment {
+	return timeline.copy_rows().map(GuiWatchComment{
+		position_ms: it.position_ms
+		user_key: it.user_key
+		text: it.text
+		placement: int(it.style.placement)
+		size: int(it.style.size)
+		rgb: it.style.rgb
+	})
+}
+
+fn gui_watch_decode_comments(wire []GuiWatchComment) !danmaku.Timeline {
+	if wire.len > danmaku.max_comments { return error('comment batch too large') }
+	mut rows := []danmaku.Comment{cap: wire.len}
+	for row in wire {
+		if row.placement !in 0 .. 3 || row.size !in 0 .. 3 { return error('invalid comment style') }
+		rows << danmaku.Comment{
+			position_ms: row.position_ms
+			user_key: row.user_key
+			text: row.text
+			style: danmaku.Style{
+				placement: unsafe { danmaku.Placement(row.placement) }
+				size: unsafe { danmaku.Size(row.size) }
+				rgb: row.rgb
+			}
+		}
+	}
+	return danmaku.timeline_from_player_rows(rows)
 }
 
 struct GuiWatchReport {

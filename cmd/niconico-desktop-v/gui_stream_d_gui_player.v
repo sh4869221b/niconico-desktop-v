@@ -95,7 +95,7 @@ fn gui_apply_watch_commands(mut view GuiFoundation, mut window gui.Window) {
 					gui_open_watch_session(mut view)
 				}
 				'comments' {
-					timeline := danmaku.timeline_from_player_rows(cmd.comments) or { return }
+					timeline := gui_watch_decode_comments(cmd.comments) or { return }
 					gui_install_watch_comments(mut view, timeline)
 					view.player.log('service-comments ${timeline.len()}')
 				}
@@ -135,6 +135,7 @@ fn gui_prepare_watch(mut view GuiFoundation, mut window gui.Window, command GuiW
 	view.comment_scroll = 0
 	window.scroll_vertical_to(gui_comment_scroll, 0)
 	gui_set_comment_timeline(mut comments, danmaku.Timeline{}, follow)
+	view.comment_rows = []gui.ListBoxOption{}
 	view.player.clear()
 	view.player.stopped = false
 	view.player.failure = ''
@@ -167,6 +168,7 @@ fn gui_install_watch_comments(mut view GuiFoundation, timeline danmaku.Timeline)
 	mut comments := &view.player.comments
 	follow := comments.model.following()
 	gui_set_comment_timeline(mut comments, timeline, follow)
+	view.comment_rows = []gui.ListBoxOption{}
 	if saved := child.saved {
 		if !follow && saved.timeline.same_rows(timeline) {
 			if row := comments.model.list_comment(saved.row) {

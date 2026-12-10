@@ -26,6 +26,7 @@ mut:
 	comment_scroll_pending bool
 	comment_scroll_target ?f32
 	comment_probe string
+	comment_rows []gui.ListBoxOption
 }
 
 fn run_gui_foundation(font string, path string, factory playback.Factory, preview bool) {
@@ -153,7 +154,7 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 				padding: gui.padding_none
 				content: [
 					gui_video_view(view, video_width, video_height),
-					gui_foundation_comments(view, video_height, mut list_window),
+					gui_foundation_comments(mut view, video_height, mut list_window),
 				]
 			),
 			gui.row(
@@ -330,12 +331,15 @@ fn gui_video_view(view &GuiFoundation, width f32, height f32) gui.View {
 	)
 }
 
-fn gui_foundation_comments(view &GuiFoundation, height f32, mut window gui.Window) gui.View {
+fn gui_foundation_comments(mut view GuiFoundation, height f32, mut window gui.Window) gui.View {
 	comments := view.player.comments
-	mut rows := []gui.ListBoxOption{cap: comments.model.list_count()}
-	for i in 0 .. comments.model.list_count() {
-		comment := comments.model.list_comment(i) or { continue }
-		rows << gui.list_box_option(i.str(), '${f64(comment.position_ms) / 1000:4.2f}  ${display_line(comment.text, 15)}', i.str())
+	if view.comment_rows.len != comments.model.list_count() {
+		mut rows := []gui.ListBoxOption{cap: comments.model.list_count()}
+		for i in 0 .. comments.model.list_count() {
+			comment := comments.model.list_comment(i) or { continue }
+			rows << gui.list_box_option(i.str(), '${f64(comment.position_ms) / 1000:4.2f}  ${display_line(comment.text, 15)}', i.str())
+		}
+		view.comment_rows = rows
 	}
 	row := comments.frame.list_cursor or { -1 }
 	return gui.column(
@@ -364,7 +368,7 @@ fn gui_foundation_comments(view &GuiFoundation, height f32, mut window gui.Windo
 				}),
 			window.list_box(
 				id:           'player-comments'
-				data:         rows
+				data:         view.comment_rows
 				id_focus:     207
 				id_scroll:    gui_comment_scroll
 				height:       height - 115

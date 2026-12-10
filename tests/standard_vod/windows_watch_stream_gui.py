@@ -24,10 +24,12 @@ def list_state(probe):
     return None
 
 
-def exercise(app, font, work, port, requests, pairs, denied=False):
+def exercise(app, font, work, port, requests, pairs, denied=False, signed=False):
     catalog_trace, player_trace = work / 'catalog.trace', work / 'player.trace'
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_WATCH_UI_TRACE=str(catalog_trace),
                NICO_GUI_WATCH_TRACE=str(player_trace))
+    if signed:
+        env['NICO_WATCH_SYNTHETIC_SESSION'] = '1'
     desk = Desktop()
     process = subprocess.Popen([app, '--watch-ui-fixture', str(port), '--gui-stream'], env=env,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -69,6 +71,12 @@ def exercise(app, font, work, port, requests, pairs, denied=False):
         colors = player.until(lambda: n if (n := region_colors(desk, hwnd, ix, iy)) >= 5 else None)
         player.until(lambda: has_rows(player, 'mf-overlay', 1))
         assert 'audio.m3u8' in requests
+        if signed:
+            assert 'signed-watch' in requests and 'guest' not in requests and len(pairs) == 1
+            desk.post(hwnd, 0x0010)
+            catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
+            print('Synthetic signed-in watch used the authenticated endpoint and displayed HLS', flush=True)
+            return
         desk.click(hwnd, px, py)
         player.until(lambda: player.clock(lambda at, paused, seeking, ended: paused and not ended))
         desk.click(hwnd, rx + int(.50 * rw), ry)
@@ -147,11 +155,11 @@ def main():
     generated = args.work / 'media'
     generated.mkdir()
     files = media(args.ffmpeg.resolve(), generated.resolve())
-    for denied in (False, True):
-        case = args.work / ('denied' if denied else 'normal')
+    for name, denied, signed in (('guest', False, False), ('denied', True, False), ('signed', False, True)):
+        case = args.work / name
         case.mkdir()
-        with upstream(files, denied=denied) as (port, requests, pairs):
-            exercise(args.app, args.font, case, port, requests, pairs, denied=denied)
+        with upstream(files, denied=denied, signed=signed) as (port, requests, pairs):
+            exercise(args.app, args.font, case, port, requests, pairs, denied=denied, signed=signed)
 
 
 if __name__ == '__main__':

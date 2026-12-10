@@ -303,7 +303,7 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 			timeline := <-job {
 				player.comments_job = none
 				if player.gui != unsafe { nil } {
-					player.gui.send(GuiWatchCommand{kind: 'comments', comments: timeline.copy_rows()})
+					player.gui.send(GuiWatchCommand{kind: 'comments', comments: gui_watch_comment_batch(timeline)})
 				} else {
 					player.apply_service_comments(window, timeline)
 				}

@@ -169,6 +169,12 @@ fn main() {
 		library: load_desktop_library(fixture || service_probe, portable)
 		session: if fixture { app.new_demo_session() } else { app.Session{} }
 	}
+	$if watch_ui_probe ? {
+		if service_probe && os.getenv('NICO_WATCH_SYNTHETIC_SESSION') == '1' {
+			desktop.account.status = .signed_in
+			desktop.account_cookie = 'synthetic-watch-session'
+		}
+	}
 	mut window := ui.window(
 		title:            'Niconico Desktop V'
 		width:            960
