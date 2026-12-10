@@ -63,6 +63,17 @@ jobs:
           $root = $env:RUNNER_TEMP
           python -X utf8 -B tests/standard_vod/windows_mf_gui.py --audio --gui-player (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'local-日本語.mp4')
 
+      - name: Check the hosted Unicode path field and Enter key
+        if: ${{ !cancelled() }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $exe = Join-Path $root 'NiconicoDesktopV.exe'
+          $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
+          $fixture = Join-Path $root 'local-日本語.mp4'
+          if (!(Test-Path $exe) -or !(Test-Path $font) -or !(Test-Path $fixture)) { return }
+          python -X utf8 -B tests/standard_vod/windows_mf_gui.py --audio --gui-player --gui-keyboard $exe $font $fixture
+
       - name: Collect the offline startup backtrace on a screen failure
         if: failure()
         run: |

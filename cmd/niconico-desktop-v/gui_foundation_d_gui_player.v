@@ -145,6 +145,9 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 						on_text_changed: fn (_ &gui.Layout, text string, mut win gui.Window) {
 							mut state := win.state[GuiFoundation]()
 							state.path = text
+							$if mf_ui_probe ? {
+								state.player.log('mf-path-edit ${text.runes().len}')
+							}
 						}
 						on_enter:        gui_foundation_open
 					),
@@ -323,6 +326,9 @@ fn gui_comment_tick(mut comments PlayerComments, position i64) {
 
 fn gui_foundation_open(_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {
 	mut view := window.state[GuiFoundation]()
+	$if mf_ui_probe ? {
+		view.player.log('mf-open-request ${view.path.runes().len}')
+	}
 	if view.path == '' { return }
 	view.player.open(view.path)
 	view.status = playback.Status{}

@@ -30,7 +30,8 @@ class Probe:
             if value is not None:
                 return value
             time.sleep(.03)
-        raise AssertionError(f'process exit={self.process.poll()} state={self.rows("mf-state")[-4:]}')
+        raise AssertionError(f'process exit={self.process.poll()} state={self.rows("mf-state")[-4:]} '
+                             f'path edits={self.rows("mf-path-edit")[-4:]}')
 
     def clock(self, test):
         rows = self.rows('mf-clock')
@@ -85,13 +86,20 @@ def main():
     parser.add_argument('fixture', type=Path)
     parser.add_argument('--audio', action='store_true')
     parser.add_argument('--gui-player', action='store_true')
+    parser.add_argument('--gui-keyboard', action='store_true',
+                        help='Open the file using Unicode character events and Enter')
     args = parser.parse_args()
+    if args.gui_keyboard and not args.gui_player:
+        parser.error('--gui-keyboard requires --gui-player')
     desktop = Desktop()
     log = args.fixture.with_suffix('.trace')
     log.unlink(missing_ok=True)
     env = dict(os.environ, NICONICO_UI_FONT=str(args.font), NICO_MF_TEST_TRACE=str(log))
     with args.fixture.with_suffix('.log').open('wb') as output:
-        proc = subprocess.Popen([args.app, '--local-video'], env=env, stdout=output,
+        command = [args.app, '--local-video']
+        if args.gui_player and not args.gui_keyboard:
+            command.append(args.fixture)
+        proc = subprocess.Popen(command, env=env, stdout=output,
                                 stderr=subprocess.STDOUT)
         check = Probe(log, proc)
         hwnd = None
@@ -102,10 +110,21 @@ def main():
             assert float(controls[-1]) == 1, controls
             path_x, path_y, open_x, open_y, play_x, play_y, stop_x, stop_y, rx, ry, rw, vx, vy = map(
                 int, controls[:-1])
-            desktop.click(hwnd, path_x, path_y)
-            for ch in str(args.fixture):
-                desktop.post(hwnd, 0x0102, ord(ch), 1)
-            desktop.click(hwnd, open_x, open_y)
+            if args.gui_keyboard:
+                desktop.click(hwnd, path_x, path_y)
+                for length, ch in enumerate(str(args.fixture), start=1):
+                    desktop.post(hwnd, 0x0102, ord(ch), 1)
+                    check.until(lambda: True if check.rows('mf-path-edit')[-1:] == [[str(length)]] else None,
+                                2)
+                    # The widget builds its next edit handler during the following layout.
+                    time.sleep(.05)
+                desktop.post(hwnd, 0x0102, 13, 1)
+                check.until(lambda: next(iter(check.rows('mf-open-request')), None), 2)
+            elif not args.gui_player:
+                desktop.click(hwnd, path_x, path_y)
+                for ch in str(args.fixture):
+                    desktop.post(hwnd, 0x0102, ord(ch), 1)
+                desktop.click(hwnd, open_x, open_y)
             check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= .7 and not paused))
             assert check.rows('mf-frame'), check.rows('mf-state')[-4:]
             japanese_overlay_pixels = None
@@ -133,7 +152,11 @@ def main():
             end = check.until(lambda: check.clock(lambda at, paused, seeking, ended: ended), 12)
             frames = [row for row in check.rows('mf-frame') if len(row) == 4]
             assert len(frames) >= 60 and all(int(row[2]) == int(args.audio) for row in frames)
+            startup = 'path-field'
+            if args.gui_player:
+                startup = 'unicode-char-and-enter' if args.gui_keyboard else 'positional-path'
             print(json.dumps(dict(backend='media-foundation', source=args.fixture.name, colors=colors,
+                                  startup=startup,
                                   frame_transfers=len(frames), paused_seconds=pause, sought_seconds=sought,
                                   stop_comment_ms=int(stopped[0]), restarted_seconds=restarted, end_seconds=end,
                                   japanese_overlay_pixels=japanese_overlay_pixels,
