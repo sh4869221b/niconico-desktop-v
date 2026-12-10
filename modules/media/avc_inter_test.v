@@ -425,6 +425,31 @@ fn test_avc_inter_negative_motion_phases() {
 	}
 }
 
+fn test_avc_inter_six_tap_matches_clipped_reference() {
+	width, height := 17, 13
+	for alternate in [false, true] {
+		samples := []u8{len: width * height, init: if alternate {
+			u8((index + index / width) % 2 * 255)
+		} else {
+			u8((index * index + 17 * index + 91) % 256)
+		}}
+		plane := AvcReferencePlane{ samples: samples, width: width, height: height }
+		for direction in [AvcMotion{ x: 1 }, AvcMotion{ y: 1 }] {
+			for y in -3 .. height + 3 {
+				for x in -3 .. width + 3 {
+					mut reference := 0
+					for i, weight in avc_half_taps {
+						offset := i - 2
+						reference += weight * plane.at(x + offset * direction.x,
+							y + offset * direction.y)
+					}
+					assert plane.half_raw(x, y, direction.x, direction.y) == reference
+				}
+			}
+		}
+	}
+}
+
 fn residual_fixture_dir() string {
 	configured := os.getenv('NICO_AVC_RESIDUAL_TESTDATA')
 	return if configured == '' {

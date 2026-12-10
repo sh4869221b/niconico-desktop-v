@@ -66,6 +66,17 @@ fn (plane AvcReferencePlane) at(x int, y int) int {
 const avc_half_taps = [1, -5, 20, 20, -5, 1]!
 
 fn (plane AvcReferencePlane) half_raw(x int, y int, dx int, dy int) int {
+	// The horizontal and vertical callers always use a unit step on one axis.
+	// Keep per-tap clipping when any of the six taps crosses the picture edge.
+	first_x := x - 2 * dx
+	first_y := y - 2 * dy
+	if first_x >= 0 && first_y >= 0 && x + 3 * dx < plane.width && y + 3 * dy < plane.height {
+		step := dx + dy * plane.width
+		tap := first_y * plane.width + first_x
+		return int(plane.samples[tap]) + int(plane.samples[tap + 5 * step]) -
+			5 * (int(plane.samples[tap + step]) + int(plane.samples[tap + 4 * step])) +
+			20 * (int(plane.samples[tap + 2 * step]) + int(plane.samples[tap + 3 * step]))
+	}
 	mut sum := 0
 	for i, weight in avc_half_taps {
 		d := i - 2
