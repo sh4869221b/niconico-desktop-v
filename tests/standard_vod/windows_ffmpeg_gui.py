@@ -9,34 +9,10 @@ import subprocess
 import time
 from types import SimpleNamespace
 
+from ffmpeg_gui_media import SECONDS, media
 from windows_mf_gui import Probe, region_colors
 from windows_presentation import Desktop
 from windows_watch_gui import VIDEO_ID, upstream
-
-SECONDS = 22
-
-
-def media(ffmpeg, root):
-    for name, generator, codec in (
-        ('video', f'testsrc2=size=640x360:rate=25:duration={SECONDS}',
-         ['-c:v', 'libx264', '-threads', '1', '-g', '50', '-bf', '0', '-sc_threshold', '0']),
-        ('audio', f'sine=frequency=440:sample_rate=48000:duration={SECONDS}',
-         ['-c:a', 'aac', '-ac', '2']),
-    ):
-        suffix = 'cmfv' if name == 'video' else 'cmfa'
-        subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', generator,
-                        *codec, '-f', 'hls', '-hls_playlist_type', 'vod', '-hls_time', '2',
-                        '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', f'{name}.mp4',
-                        '-hls_segment_filename', f'{name}%02d.{suffix}', f'{name}.m3u8'],
-                       cwd=root, check=True, timeout=30)
-    (root / 'master.m3u8').write_text(
-        '#EXTM3U\n#EXT-X-VERSION:7\n'
-        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Synthetic",DEFAULT=YES,'
-        'AUTOSELECT=YES,URI="audio.m3u8"\n'
-        '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360,'
-        'CODECS="avc1.64001e,mp4a.40.2",AUDIO="audio"\nvideo.m3u8\n', encoding='ascii')
-    return {p.name: p.read_bytes() for p in root.iterdir()}
-
 
 @contextmanager
 def windows(args, desk, port, phase):
