@@ -16,6 +16,7 @@ pub:
 	height int
 	error_code int
 	extended_error u32
+	failure string
 }
 
 pub interface Session {

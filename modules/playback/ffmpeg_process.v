@@ -29,6 +29,10 @@ fn (job &FFmpegJob) check() ! {
 // Match two binaries from the user's selected local install. Checking their
 // reported versions also avoids mixing a PATH-resolved probe with this decoder.
 pub fn installed_ffmpeg(path string) !FFmpegTools {
+	return ffmpeg_tools(&FFmpegJob{}, path)
+}
+
+fn ffmpeg_tools(job &FFmpegJob, path string) !FFmpegTools {
 	if !os.is_abs_path(path) {
 		return error('ローカルにインストール済みの ffmpeg を選択してください。')
 	}
@@ -47,7 +51,6 @@ pub fn installed_ffmpeg(path string) !FFmpegTools {
 	if !os.is_file(sibling) || os.dir(os.real_path(sibling)) != os.dir(resolved) {
 		return error('ffmpeg と同じフォルダーに ffprobe が必要です。')
 	}
-	job := &FFmpegJob{}
 	a := ffmpeg_version(job, resolved, 'ffmpeg')!
 	b := ffmpeg_version(job, sibling, 'ffprobe')!
 	if a != b {

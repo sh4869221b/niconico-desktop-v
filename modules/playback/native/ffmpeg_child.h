@@ -80,6 +80,11 @@ static int nico_ffmpeg_read(NicoFfmpegChild *child, unsigned char *out, int capa
     return (int)read;
 }
 
+static int nico_ffmpeg_pending(NicoFfmpegChild *child) {
+    DWORD available = 0;
+    return PeekNamedPipe(child->output, NULL, 0, NULL, &available, NULL) && available > 0;
+}
+
 static int nico_ffmpeg_status(NicoFfmpegChild *child) {
     DWORD state = WaitForSingleObject(child->process, 0);
     return state == WAIT_TIMEOUT ? 1 : state == WAIT_OBJECT_0 ? 0 : -1;

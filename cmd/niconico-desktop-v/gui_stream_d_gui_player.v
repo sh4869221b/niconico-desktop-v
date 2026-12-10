@@ -22,6 +22,8 @@ mut:
 	title string
 	quality string
 	relay string
+	ffmpeg bool
+	ffmpeg_path string
 	input string
 	message strings.Builder = strings.new_builder(4096)
 	in_message bool
@@ -104,6 +106,8 @@ fn gui_apply_watch_commands(mut view GuiFoundation, mut window gui.Window) {
 			match cmd.kind {
 				'open' {
 					child.relay = cmd.relay
+					child.ffmpeg = cmd.ffmpeg
+					child.ffmpeg_path = cmd.ffmpeg_path
 					child.title = cmd.title
 					child.resume = cmd.resume
 					gui_open_watch_session(mut view)
@@ -161,6 +165,8 @@ fn gui_prepare_watch(mut view GuiFoundation, mut window gui.Window, command GuiW
 	child.title = command.title
 	child.quality = command.quality
 	child.relay = ''
+	child.ffmpeg = false
+	child.ffmpeg_path = ''
 	child.resume = none
 	child.requesting = false
 	view.player.log('service-generation ${child.generation} ${child.quality} ${int(same)} ${int(follow)}')
@@ -204,12 +210,13 @@ fn gui_open_watch_session(mut view GuiFoundation) {
 	player.notice = '配信準備中'
 	view.status = playback.Status{}
 	$if windows && amd64 {
-		mut session := playback.open_player_relay(view.watch.relay) or {
+		mut session := gui_make_watch_session(view.watch) or {
 			player.failure = err.msg()
 			return
 		}
 		session.set_volume(gui_effective_volume(view)) or { player.failure = err.msg() }
 		player.session = session
+		player.log(if view.watch.ffmpeg { 'service-backend ffmpeg software waveout' } else { 'service-backend media-foundation' })
 		player.log('service-open ${view.watch.quality}')
 		player.log('service-volume ${gui_effective_volume(view):.2f}')
 	}
@@ -256,4 +263,13 @@ fn gui_close_watch(_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {
 	mut view := window.state[GuiFoundation]()
 	view.player.clear()
 	sapp.quit()
+}
+
+fn gui_make_watch_session(watch &GuiWatchChild) !playback.Session {
+	$if windows && amd64 {
+		if watch.ffmpeg { return playback.open_ffmpeg_player_relay(watch.relay, watch.ffmpeg_path) }
+		return playback.open_player_relay(watch.relay)
+	} $else {
+		return error('Windows x64 が必要です。')
+	}
 }

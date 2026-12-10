@@ -12,6 +12,7 @@ struct C.NicoFfmpegChild {}
 
 fn C.nico_ffmpeg_start(&C.NicoFfmpegChild, &u16, &u16, &u16, &u16) int
 fn C.nico_ffmpeg_read(&C.NicoFfmpegChild, &u8, int) int
+fn C.nico_ffmpeg_pending(&C.NicoFfmpegChild) int
 fn C.nico_ffmpeg_status(&C.NicoFfmpegChild) int
 fn C.nico_ffmpeg_success(&C.NicoFfmpegChild) int
 fn C.nico_ffmpeg_end(&C.NicoFfmpegChild)
@@ -36,9 +37,7 @@ fn ffmpeg_win_arg(value string) string {
 	return out.str()
 }
 
-fn run_ffmpeg_platform(job &FFmpegJob, executable string, args []string, cap int,
-	timeout time.Duration) !string {
-	job.check()!
+fn start_ffmpeg_windows(executable string, args []string) !C.NicoFfmpegChild {
 	mut command := ffmpeg_win_arg(executable)
 	for arg in args { command += ' ' + ffmpeg_win_arg(arg) }
 	mut environment := 'SystemRoot=' + os.getenv('SystemRoot')
@@ -54,6 +53,13 @@ fn run_ffmpeg_platform(job &FFmpegJob, executable string, args []string, cap int
 		os.dir(executable).to_wide(), block.data) != 1 {
 		return error('FFmpeg の子プロセスを起動できません。')
 	}
+	return child
+}
+
+fn run_ffmpeg_platform(job &FFmpegJob, executable string, args []string, cap int,
+	timeout time.Duration) !string {
+	job.check()!
+	mut child := start_ffmpeg_windows(executable, args)!
 	defer { C.nico_ffmpeg_end(&child) }
 	start := time.sys_mono_now()
 	mut output := []u8{cap: 4096}
@@ -88,4 +94,42 @@ fn run_ffmpeg_platform(job &FFmpegJob, executable string, args []string, cap int
 		return error('FFmpeg の子プロセスが異常終了しました。')
 	}
 	return output.bytestr()
+}
+
+fn ffmpeg_stream_platform(job &FFmpegJob, executable string, args []string, out chan FFmpegStreamEvent) ! {
+	job.check()!
+	mut child := start_ffmpeg_windows(executable, args)!
+	defer { C.nico_ffmpeg_end(&child) }
+	mut chunk := []u8{len: 64 * 1024}
+	mut pipe := FFmpegPipe{}
+	mut last := time.sys_mono_now()
+	for {
+		job.check()!
+		read := C.nico_ffmpeg_read(&child, chunk.data, chunk.len)
+		if read < 0 || read > chunk.len { return error('FFmpeg の出力を取得できません。') }
+		if read == 0 {
+			status := C.nico_ffmpeg_status(&child)
+			if status < 0 { return error('FFmpeg の終了を確認できません。') }
+			if status == 0 {
+				// An exit can race the original pipe poll.
+				if C.nico_ffmpeg_pending(&child) != 0 { continue }
+				break
+			}
+			if time.sys_mono_now() - last > u64(12 * time.second) {
+				return error('FFmpeg のストリームがタイムアウトしました。')
+			}
+			time.sleep(2 * time.millisecond)
+			continue
+		}
+		pipe.append(chunk[..read])!
+		for {
+			sample := pipe.take()!
+			if sample.lane == 0 { break }
+			ffmpeg_emit(job, out, FFmpegStreamEvent{sample: sample})!
+		}
+		last = time.sys_mono_now()
+	}
+	if C.nico_ffmpeg_success(&child) == 0 || pipe.at != pipe.data.len || pipe.video < 0 || pipe.audio < 0 {
+		return error('FFmpeg のストリームが途中で終了しました。')
+	}
 }

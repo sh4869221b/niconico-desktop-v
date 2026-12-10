@@ -155,13 +155,61 @@ fn gui_catalog_settings(catalog &GuiCatalog) gui.View {
 		)
 	}
 	items << gui_japanese('再生方式', 19, color)
-	items << gui_japanese(catalog.desktop.backend_factory.name(), 16, color)
+		items << gui_japanese(catalog.desktop.watch_player.preference.name(), 16, color)
+	$if windows && amd64 {
+		items << gui.input(
+			id: 'catalog-ffmpeg-path'
+			id_focus: 130
+			sizing: gui.fill_fixed
+			height: 39
+			text: catalog.ffmpeg_input
+			placeholder: 'インストール済み ffmpeg.exe の絶対パス'
+			read_text: fn (w &gui.Window) string { return w.state[GuiCatalog]().ffmpeg_input }
+			on_text_changed: fn (_ &gui.Layout, text string, mut w gui.Window) {
+				mut state := w.state[GuiCatalog]()
+				state.ffmpeg_input = text
+			}
+		)
+		items << gui.row(
+			sizing: gui.fill_fit
+			spacing: 8
+			content: [
+				gui_catalog_backend_button('catalog-backend-mf', 131, 'Media Foundation を使う', false),
+				gui_catalog_backend_button('catalog-backend-ffmpeg', 132, 'FFmpeg 試験版を使う', true),
+			]
+		)
+		items << gui_japanese(catalog.playback_settings_message, 16, color)
+	}
 	return gui.column(
 		sizing:  gui.fill_fill
 		spacing: 12
 		padding: gui.Padding{10, 10, 10, 10}
 		content: items
 	)
+}
+
+fn gui_catalog_backend_button(id string, focus u32, label string, ffmpeg bool) gui.View {
+	return gui_catalog_button(id, focus, label, true, fn [ffmpeg] (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
+		mut state := w.state[GuiCatalog]()
+		store := state.desktop.library.store or {
+			state.playback_settings_message = '再生方式を保存できません。'
+			w.update_window()
+			return
+		}
+		preference := librarymodel.PlaybackPreferences{
+			ffmpeg: ffmpeg
+			ffmpeg_path: state.ffmpeg_input.trim_space()
+		}
+		store.save_playback_preferences(preference) or {
+			state.playback_settings_message = if ffmpeg { 'ffmpeg.exe の絶対パスを入力してください。' } else { '再生方式を保存できません。' }
+			w.update_window()
+			return
+		}
+		state.desktop.watch_player.preference = preference
+		state.playback_settings_message = '保存しました。次の動画から使用します。'
+		state.desktop.watch_player.view.log(if ffmpeg { 'catalog-playback-saved ffmpeg' } else { 'catalog-playback-saved media-foundation' })
+		w.update_window()
+	})
 }
 
 fn gui_catalog_save(mut catalog GuiCatalog) {
@@ -416,7 +464,7 @@ fn gui_catalog_shell_probe(mut catalog GuiCatalog, w &gui.Window) {
 		for id in ['catalog-back', 'catalog-saved', 'catalog-settings', 'catalog-save', 'catalog-signin',
 			'catalog-account', 'catalog-recheck', 'catalog-saved-panel', 'catalog-bookmarks',
 			'catalog-bookmarks-panel', 'catalog-bookmark-url', 'catalog-bookmark-save', 'catalog-links',
-			'catalog-links-panel'] {
+			'catalog-links-panel', 'catalog-ffmpeg-path', 'catalog-backend-mf', 'catalog-backend-ffmpeg'] {
 			if layout := w.find_layout_by_id(id) {
 				shape := layout.shape
 				x := int(shape.x + shape.width / 2)
