@@ -42,7 +42,7 @@ jobs:
           $tool = 'tools/toolchain/development.py'
           python -B $tool --root $toolchain setup --gui-player
           python -B $tool --root $toolchain v -- -prod -arch amd64 -cc gcc tests/toolchain/windows_abi_test.v
-          python -B $tool --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe
+          python -B $tool --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe
       - name: Generate a local Media Foundation fixture
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -62,6 +62,21 @@ jobs:
           if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
           $root = $env:RUNNER_TEMP
           python -X utf8 -B tests/standard_vod/windows_mf_gui.py --audio --gui-player (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'local-日本語.mp4')
+
+      - name: Collect the offline startup backtrace on a screen failure
+        if: failure()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $exe = Join-Path $root 'NiconicoDesktopV.exe'
+          $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
+          if (!(Test-Path $exe) -or !(Test-Path $font)) { return }
+          $debugger = 'C:\mingw64\bin\gdb.exe'
+          if (!(Test-Path $debugger)) {
+            & 'C:\msys64\usr\bin\bash.exe' -lc 'pacman --noconfirm -S --needed mingw-w64-x86_64-gdb'
+            $debugger = 'C:\msys64\mingw64\bin\gdb.exe'
+          }
+          python -X utf8 -B tests/gui_player/windows_debug.py $debugger $exe $font (Join-Path $root 'gui-startup-debug.trace')
 
   linux-texture:
     runs-on: ubuntu-24.04

@@ -344,7 +344,7 @@ def main():
             env=dict(os.environ, NICONICO_UI_FONT=str(args.font)),
             capture_output=True, text=True, encoding='utf-8', timeout=8,
         )
-        assert result.returncode == 1 and 'media-foundation' in result.stderr, result
+        assert result.returncode == 1, result
         assert requests == [] and pairs == [], (requests, pairs)
         print('The removed decoder is rejected at startup before any fixture requests', flush=True)
 

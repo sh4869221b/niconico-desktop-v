@@ -13,11 +13,13 @@ const gui_comment_scroll = u32(210)
 struct GuiFoundation {
 	font string
 mut:
-	player    &FoundationView
-	path      string
-	status    playback.Status
-	preview   bool
-	seek_drag bool
+	player          &FoundationView
+	path            string
+	status          playback.Status
+	preview         bool
+	seek_drag       bool
+	observed_update bool
+	observed_layout bool
 }
 
 fn run_gui_foundation(font string, path string, factory playback.Factory, preview bool) {
@@ -61,10 +63,12 @@ fn gui_foundation_init(mut window gui.Window) {
 		min_filter: .nearest
 		mag_filter: .nearest
 	)
+	view.player.log('mf-gui-texture-ready')
 	// gg calls update before the GUI rebuilds and submits renderers, on the window
 	// thread that owns both the Media Foundation session and the texture.
 	context.config = gg.Config{ ...context.config, update_fn: gui_foundation_update }
 	context.ui_mode = false
+	view.player.log('mf-gui-frame-hook-ready')
 	if view.player.trace != none || view.preview {
 		view.player.comments.model = danmaku.new_player(synthetic_comments() or { danmaku.Timeline{} })
 		view.player.comments.model.set_follow(true)
@@ -88,6 +92,7 @@ fn gui_foundation_init(mut window gui.Window) {
 		view.player.open(view.path)
 	}
 	window.update_view(gui_foundation_layout)
+	view.player.log('mf-gui-initialized')
 }
 
 fn gui_japanese(text string, size f32, color gui.Color) gui.View {
@@ -109,7 +114,11 @@ fn gui_mf_button(id string, focus u32, text string, handler fn (&gui.Layout, mut
 
 fn gui_foundation_layout(window &gui.Window) gui.View {
 	w, h := window.window_size()
-	view := window.state[GuiFoundation]()
+	mut view := window.state[GuiFoundation]()
+	if !view.observed_layout {
+		view.observed_layout = true
+		view.player.log('mf-gui-first-layout')
+	}
 	video_width := if w > 600 { w - 292 } else { 308 }
 	video_height := if h > 230 { h - 162 } else { 100 }
 	return gui.column(
@@ -366,6 +375,10 @@ fn gui_foundation_event(e &gui.Event, mut window gui.Window) {
 fn gui_foundation_update(_ f32, data voidptr) {
 	mut window := unsafe { &gui.Window(data) }
 	mut view := window.state[GuiFoundation]()
+	if !view.observed_update {
+		view.observed_update = true
+		view.player.log('mf-gui-first-update')
+	}
 	if view.preview { return }
 	mut player := view.player
 	if player.trace != none && !player.controls_logged {
