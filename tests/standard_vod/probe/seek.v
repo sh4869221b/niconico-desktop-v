@@ -4,40 +4,67 @@ import media
 import os
 import strconv
 
-fn seek_command(args []string) ! {
+fn seek_command(args []string, edited bool) ! {
 	check(args.len == 6 && os.is_dir(args[0]),
-		'usage: standard_vod_probe --seek fixture output ticks timescale video_index audio_index')!
+		'usage: standard_vod_probe --seek|--seek-linear-edits fixture output ticks timescale video_index audio_index')!
 	ticks := strconv.parse_int(args[2], 10, 64)!
 	timescale := strconv.parse_uint(args[3], 10, 32)!
 	video_index := strconv.atoi(args[4])!
 	audio_index := strconv.atoi(args[5])!
 	root := os.real_path(args[0])
 	master := read_playlist(root, 'master.m3u8')!
-	selection := media.select_split_vod(master, 0, 'Tone')!
-	video := open_lane(root, selection.video_uri, .avc)!
-	audio := open_lane(root, selection.audio_uri, .aac)!
+	audio_name := if edited { 'audio_1' } else { 'Tone' }
+	selection := media.select_split_vod(master, 0, audio_name)!
+	video := open_lane_for_mode(root, selection.video_uri, .avc, edited)!
+	audio := open_lane_for_mode(root, selection.audio_uri, .aac, edited)!
 	point := media.VodSeekPoint{
 		target:        media.VodTime{ticks, u32(timescale)}
 		video_segment: video_index
 		audio_segment: audio_index
 		generation:    2
 	}
-	mut stream := media.new_split_vod_seek(video, audio, point)!
-	old_request := previous_seek_request(video, audio, point)!
-	run_seek(root, args[1], mut stream, old_request, point.generation)!
+	mut stream := probe_seek(video, audio, point, edited)!
+	old_requests := previous_seek_requests(root, video, audio, point, edited)!
+	run_seek(root, args[1], mut stream, old_requests, point.generation, edited)!
 }
 
-fn previous_seek_request(video media.SplitVodRendition, audio media.SplitVodRendition,
-	point media.VodSeekPoint) !media.VodStreamNeed {
-	mut previous := media.new_split_vod_seek(video, audio, media.VodSeekPoint{
+fn probe_seek(video media.SplitVodRendition, audio media.SplitVodRendition, point media.VodSeekPoint,
+	edited bool) !media.SplitVodStream {
+	if edited {
+		return media.new_split_vod_seek_with_linear_edits(video, audio, point, media.SplitVodStreamOptions{
+			avc: media.AvcDecoderOptions{
+				allow_avc_480p: true
+				allow_x264_cabac_padding_bit: true
+			}
+			allow_short_final_aac: true
+		})
+	}
+	return media.new_split_vod_seek(video, audio, point)
+}
+
+fn previous_seek_requests(root string, video media.SplitVodRendition, audio media.SplitVodRendition,
+	point media.VodSeekPoint, edited bool) ![]media.VodStreamNeed {
+	mut previous := probe_seek(video, audio, media.VodSeekPoint{
 		...point
 		generation: point.generation - 1
-	})!
+	}, edited)!
 	event := previous.pull(media.split_vod_video_budget)!
-	if event is media.VodStreamNeed {
-		return event
+	if event !is media.VodStreamNeed || event.codec != .avc {
+		return error('expected an old-generation video request')
 	}
-	return error('expected an old-generation request')
+	mut requests := [event as media.VodStreamNeed]
+	if edited {
+		data := read_resource(root, event.segment.uri, '.m4s', max_segment_bytes)!
+		// For a rejected target, let the actual experiment report its own
+		// validation error after exercising stale video delivery.
+		previous.supply(event, data) or { return requests }
+		next := previous.pull(media.split_vod_video_budget)!
+		if next !is media.VodStreamNeed || next.codec != .aac {
+			return error('expected an old-generation audio request')
+		}
+		requests << (next as media.VodStreamNeed)
+	}
+	return requests
 }
 
 fn check_rejected_delivery(mut stream media.SplitVodStream, pending media.VodStreamNeed,
@@ -52,7 +79,7 @@ fn check_rejected_delivery(mut stream media.SplitVodStream, pending media.VodStr
 }
 
 fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
-	old_request media.VodStreamNeed, generation u64) ! {
+	old_requests []media.VodStreamNeed, generation u64, edited bool) ! {
 	check(!os.exists(output_dir) && !os.is_link(output_dir), 'output directory must be new')!
 	os.mkdir(output_dir, mode: 0o700)!
 	mut packets := os.create(os.join_path(output_dir, 'packets.csv'))!
@@ -91,13 +118,13 @@ fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
 				check(event.generation == generation, 'seek request lost its generation')!
 				check(os.is_file(os.join_path(root, event.segment.uri)),
 					'missing seek probe fragment ${event.segment.uri}')!
-				data := read_resource(root, event.segment.uri, '.m4s', max_segment_bytes)!
-				if video_requests + audio_requests == 0 {
-					check(event.codec == old_request.codec && event.segment == old_request.segment
-						&& event.generation != old_request.generation,
-						'stale-response test needs the exact same segment in different generations')!
-					check_rejected_delivery(mut stream, event, old_request, data, budget)!
-					rejected_stale++
+				mut data := read_resource(root, event.segment.uri, '.m4s', max_segment_bytes)!
+				for stale in old_requests {
+					if stale.codec == event.codec && stale.segment == event.segment
+						&& stale.request_id == event.request_id {
+						check_rejected_delivery(mut stream, event, stale, data, budget)!
+						rejected_stale++
+					}
 				}
 				mut current := event
 				if event.request_id == 0 {
@@ -118,6 +145,12 @@ fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
 					}
 				}
 				stream.supply(current, data)!
+				if edited {
+					// The stream owns only its copied samples after supply.
+					for i in 0 .. data.len {
+						data[i] = 0
+					}
+				}
 				if event.codec == .avc {
 					video_requests++
 				} else {
@@ -136,7 +169,8 @@ fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
 				sink << event.frame
 				budget = media.split_vod_video_budget - sink.len
 				packets.writeln('video,${event.dts},${event.frame.pts},${event.duration}')!
-				pictures.writeln('${event.frame.pts} ${picture_digest(event.frame)!}')!
+				width, height := if edited { 854, 480 } else { 640, 360 }
+				pictures.writeln('${event.frame.pts} ${picture_digest_at_size(event.frame, width, height)!}')!
 				video_count++
 				check(video_count <= max_probe_video_pictures, 'probe seek picture count exceeded')!
 			}
@@ -153,7 +187,7 @@ fn run_seek(root string, output_dir string, mut stream media.SplitVodStream,
 			}
 			media.VodStreamEnd {
 				check(after.video_held == 0 && after.audio_decoded == audio_count + 1
-					&& rejected_stale == 1 && blocked > 0
+					&& rejected_stale == old_requests.len && blocked > 0
 					&& retried + boundary_requests == video_requests + audio_requests,
 					'seek did not drain or exercise the retry and capacity paths')!
 				span := event.overlap

@@ -164,7 +164,9 @@ fn (mut r SplitVodRendition) demux_from(data []u8, start bool) ![]Sample {
 	}
 	intervals.sort(a.start < b.start)
 	pts_from := intervals[0].start
-	if start {
+	// Later seek fragments and AAC predecessors keep the same edit offset,
+	// but only the first playlist fragment can establish its source anchor.
+	if r.index == 0 {
 		if edit := track.linear_edit {
 			if pts_from != edit.leading {
 				return error('split VOD linear edit does not start at the first presented sample')

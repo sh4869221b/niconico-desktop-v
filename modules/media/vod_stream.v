@@ -104,7 +104,7 @@ struct VodQueuedPicture {
 pub struct SplitVodStreamOptions {
 pub:
 	avc AvcDecoderOptions
-	// For linear playback, present only the declared PCM prefix of a short final AAC unit.
+	// Present only the declared PCM prefix of a short final AAC unit.
 	allow_short_final_aac bool
 }
 
@@ -359,7 +359,7 @@ fn (mut s SplitVodStream) supply_audio(data []u8) ! {
 		cursor.index = s.seek.audio_index
 	}
 	samples := cursor.demux_from(data, s.seek.audio_pending || cursor.index == 0)!
-	allow_tail := s.allow_short_final_aac && s.seek.generation == 0 && cursor.next_segment() == none
+	allow_tail := s.allow_short_final_aac && cursor.next_segment() == none
 	order := vod_sample_order(samples, .aac, s.aac.config.rate, allow_tail)!
 	mut next := 0
 	if s.seek.audio_pending {

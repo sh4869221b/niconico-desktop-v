@@ -47,15 +47,34 @@ mut:
 // fragment can provide that preroll. Expose only events at or after the target.
 // Each request echoes the candidate's generation.
 pub fn new_split_vod_seek(video SplitVodRendition, audio SplitVodRendition, point VodSeekPoint) !SplitVodStream {
+	return open_split_vod_seek(video, audio, point, SplitVodStreamOptions{}, false)
+}
+
+// new_split_vod_seek_with_linear_edits seeks on the edited presentation clock.
+// Both lanes must carry supported linear edits. The normal seek prerequisites,
+// including a complete AAC preroll AU, still apply.
+pub fn new_split_vod_seek_with_linear_edits(video SplitVodRendition, audio SplitVodRendition, point VodSeekPoint,
+	options SplitVodStreamOptions) !SplitVodStream {
+	return open_split_vod_seek(video, audio, point, options, true)
+}
+
+fn open_split_vod_seek(video SplitVodRendition, audio SplitVodRendition, point VodSeekPoint,
+	options SplitVodStreamOptions, allow_edits bool) !SplitVodStream {
 	if point.generation == 0 || point.target.ticks < 0 || point.target.timescale == 0
 		|| point.video_segment < 0 || point.video_segment >= video.playlist.segments.len
 		|| point.audio_segment < 0 || point.audio_segment >= audio.playlist.segments.len {
 		return error('invalid split VOD seek point')
 	}
-	if video.track()!.linear_edit != none || audio.track()!.linear_edit != none {
+	video_edited := video.track()!.linear_edit != none
+	audio_edited := audio.track()!.linear_edit != none
+	if allow_edits {
+		if !video_edited || !audio_edited {
+			return error('split VOD edited seek requires linear edits on both renditions')
+		}
+	} else if video_edited || audio_edited {
 		return error('split VOD seek does not support linear edits')
 	}
-	mut stream := new_split_vod_stream(video, audio)!
+	mut stream := new_split_vod_stream_with_options(video, audio, options)!
 	rate := stream.aac.config.rate
 	if stream.aac.track.timescale != u32(rate) {
 		return error('split VOD seek requires the AAC timescale to match the sample rate')
@@ -145,10 +164,13 @@ fn (mut s SplitVodStream) prepare_seek_audio(preroll Sample, sample Sample) ! {
 	frame := decoder.decode_unit(sample, false)!
 	tick := s.seek.audio_from
 	offset := int(tick - sample.pts) * frame.channels
+	// Seek requires native AAC sample ticks. The final AU may decode 1024
+	// samples but have a shorter, validated presentation interval.
+	end := int(sample.duration) * frame.channels
 	s.seek.first_audio = AudioFrame{
 		...frame
 		pts: tick
-		pcm: frame.pcm[offset..]
+		pcm: frame.pcm[offset..end]
 	}
 	s.aac = decoder
 	s.audio_decoded += 2

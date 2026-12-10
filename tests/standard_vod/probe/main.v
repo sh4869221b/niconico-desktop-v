@@ -160,8 +160,8 @@ fn run(root string, output_dir string) ! {
 }
 
 fn main() {
-	if os.args.len > 1 && os.args[1] == '--seek' {
-		seek_command(os.args[2..]) or {
+	if os.args.len > 1 && os.args[1] in ['--seek', '--seek-linear-edits'] {
+		seek_command(os.args[2..], os.args[1] == '--seek-linear-edits') or {
 			eprintln(err.msg())
 			exit(1)
 		}

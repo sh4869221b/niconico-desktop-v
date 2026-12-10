@@ -16,11 +16,11 @@ RATE = 48000
 FRAME_SAMPLES = 1024
 
 
-def generate(root, *, edit_lists, pad, pns=True):
+def generate(root, *, edit_lists, pad, pns=True, audio_seconds="1.067"):
     root.mkdir()
     command = [
         'ffmpeg', '-nostdin', '-v', 'error', '-i', SOURCE, '-f', 'lavfi', '-i',
-        'aevalsrc=0.07*sin(2*PI*431*t)|0.04*sin(2*PI*773*t):s=48000:d=1.067:c=stereo',
+        f'aevalsrc=0.07*sin(2*PI*431*t)|0.04*sin(2*PI*773*t):s=48000:d={audio_seconds}:c=stereo',
         '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
     ]
     if not pns:
@@ -64,7 +64,7 @@ def video_hashes(data):
     return [packet['data_hash'] for packet in json.loads(result)['packets']]
 
 
-def short_tail_duration(root):
+def short_tail_duration(root, expected=16):
     final_segment = sorted(root.glob('lane-Tone-*.m4s'))[-1].read_bytes()
     table = item(item(item(final_segment, b'moof'), b'traf'), b'trun')
     # FFmpeg 7.1.5 writes an explicit duration and size for each audio sample
@@ -72,18 +72,18 @@ def short_tail_duration(root):
     flags, count, _ = struct.unpack_from('>IIi', table)
     assert flags == 0x301 and len(table) == 12 + 8 * count
     durations = [row[0] for row in struct.iter_unpack('>II', table[12:])]
-    assert durations == [FRAME_SAMPLES] * (count - 1) + [16]
+    assert durations == [FRAME_SAMPLES] * (count - 1) + [expected]
     return durations[-1]
 
 
-def verify(root, report, *, short, pcm_limit=1):
+def verify(root, report, *, short, pcm_limit=1, audio_units=52, expected_tail=16):
     video = lane_bytes(root, '0')
     assert video_hashes(video) == video_hashes(SOURCE.read_bytes())
     expected_video, presented, yuv = oracle(video, 'video', 15360)
     audio = lane_bytes(root, 'Tone')
-    duration = short_tail_duration(root) if short else None
+    duration = short_tail_duration(root, expected_tail) if short else None
     expected_audio, _, pcm = oracle(audio, 'audio', RATE, audio_tail=duration)
-    assert len(expected_video) == 32 and len(expected_audio) == 52
+    assert len(expected_video) == 32 and len(expected_audio) == audio_units
     if short:
         pcm = pcm[:sum(packet[2] for packet in expected_audio) * 4]
 

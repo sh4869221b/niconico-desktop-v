@@ -164,4 +164,8 @@ fn test_vod_seek_rejects_experimental_linear_edit_renditions() ! {
 	} else {
 		assert err.msg() == 'split VOD seek does not support linear edits'
 	}
-}
+	if _ := new_split_vod_seek_with_linear_edits(edited, plain, point, SplitVodStreamOptions{}) {
+		assert false, 'accepted a mixed presentation clock for edited seek'
+	} else {
+		assert err.msg() == 'split VOD edited seek requires linear edits on both renditions'
+	}}
