@@ -100,11 +100,13 @@ fn avc_cabac_b_header(mut r Bits, sps Sps, pps Pps, reference AvcReference,
 		}
 	} else if reference.count != 2 && !reference.latest_b {
 		three_stored_leaf := !is_reference && reference.count == 3 && past_count == 2
+		three_stored_reference := is_reference && reference.count == 3 && past_count == 2
+			&& spatial_direct && marking.adaptive && marking.remove_slots == [past[1], -1]!
 		// Keep both selected pictures while removing the two older inactive
 		// pictures. The existing marking path commits after slice validation.
 		four_stored_reference := is_reference && reference.count == 4 && past_count == 3
 			&& spatial_direct && marking.adaptive && marking.remove_slots == [past[2], past[1]]!
-		if !three_stored_leaf && !four_stored_reference {
+		if !three_stored_leaf && !three_stored_reference && !four_stored_reference {
 			return error('High AVC B picture requires exactly two decoded reference anchors')
 		}
 	}

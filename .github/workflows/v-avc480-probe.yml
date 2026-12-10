@@ -27,6 +27,8 @@ jobs:
           sudo apt-get install --no-install-recommends -y ffmpeg
           python3 tests/standard_vod/avc480/oracle.py > "$RUNNER_TEMP/480p-oracle.txt"
           diff -u tests/standard_vod/avc480/oracle.txt "$RUNNER_TEMP/480p-oracle.txt"
+          python3 tests/standard_vod/avc480/oracle.py tests/standard_vod/avc480/veryfast.mp4 > "$RUNNER_TEMP/480p-veryfast-oracle.txt"
+          diff -u tests/standard_vod/avc480/veryfast-oracle.txt "$RUNNER_TEMP/480p-veryfast-oracle.txt"
       - name: Select Windows x64 GCC
         if: runner.os == 'Windows'
         shell: pwsh
@@ -42,5 +44,7 @@ jobs:
           $env:NICO_AVC_480P_TESTDATA = Join-Path $PWD 'tests/standard_vod/avc480'
           $fixture = Join-Path $env:NICO_AVC_480P_TESTDATA 'native.mp4'
           if ((Get-FileHash -Algorithm SHA256 $fixture).Hash -ne 'd4dbb440cef03c278089eb99832e2500dee0140f3303ff549b14537de12325f5') { throw 'Unexpected fixture SHA-256' }
+          $veryfast = Join-Path $env:NICO_AVC_480P_TESTDATA 'veryfast.mp4'
+          if ((Get-FileHash -Algorithm SHA256 $veryfast).Hash -ne 'b99ecb8574c84f9eb279bc9ef9362e67d6f862789c506967a062e370248c0730') { throw 'Unexpected veryfast fixture SHA-256' }
           python -B tools/toolchain/development.py setup
-          python -B tools/toolchain/development.py v -- -stats -cc gcc test -run-only '*native_480p_medium*' modules/media/avc_access_unit_test.v
+          python -B tools/toolchain/development.py v -- -stats -cc gcc test -run-only '*native_480p_*' modules/media/avc_access_unit_test.v

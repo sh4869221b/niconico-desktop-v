@@ -277,18 +277,32 @@ fn test_avc_au_native_480p_medium() ! {
 	if dir == '' {
 		return
 	}
-	track, samples := avc_au_test_load(dir, 'native', 16)!
+	avc_au_test_native_480p(dir, 'native')!
+}
+
+fn test_avc_au_native_480p_veryfast() ! {
+	dir := os.getenv('NICO_AVC_480P_TESTDATA')
+	if dir == '' {
+		return
+	}
+	avc_au_test_native_480p(dir, 'veryfast')!
+}
+
+fn avc_au_test_native_480p(dir string, fixture string) ! {
+	track, samples := avc_au_test_load(dir, fixture, 16)!
 	if _ := new_avc_decoder(track) {
 		assert false, 'the default decoder unexpectedly enabled 480p'
 	} else {
 		assert err.msg() == 'High AVC CABAC picture exceeds the supported macroblock dimensions'
 	}
-	rows := os.read_file(os.join_path(dir, 'oracle.txt'))!.split_into_lines()
+	oracle := if fixture == 'native' { 'oracle.txt' } else { 'veryfast-oracle.txt' }
+	rows := os.read_file(os.join_path(dir, oracle))!.split_into_lines()
 	assert rows.len == samples.len
 	mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
 		allow_avc_480p: true
 	})!
 	for index, sample in samples {
+		prior := decoder.reference
 		frame := decoder.decode(sample)!
 		assert frame.width == 854 && frame.height == 480 && frame.timescale == 30
 		assert frame.pts == sample.pts
@@ -300,6 +314,28 @@ fn test_avc_au_native_480p_medium() ! {
 		assert '${sample.dts} ${frame.pts} ${digest.sum([]u8{}).hex()}' == rows[index]
 		refs := decoder.reference or { return error('missing AVC reference') }
 		assert refs.count <= 4 && refs.frames[0].width == 864 && refs.frames[0].height == 480
+		if fixture == 'veryfast' && index in [4, 5] {
+			old := prior or { return error('missing stored AVC pictures before B') }
+			nal := avc_sample_nal(sample, decoder.length_size)!
+			is_reference := nal[0] & 0x60 != 0
+			mut reader := avc_cabac_vcl_reader(nal)!
+			header := avc_cabac_b_header(mut reader, decoder.sps, decoder.pps, old, is_reference)!
+			assert header.spatial_direct && header.active_l0 == 1 && header.active_l1 == 1
+			assert old.pocs[header.l0_slots[0]].first_field() == 4
+			assert refs.pocs[..refs.count].map(it.first_field()) == [8, 12, 4]
+			if index == 4 {
+				assert is_reference && header.poc.first_field() == 8
+				assert old.pocs[..old.count].map(it.first_field()) == [12, 4, 0]
+				assert old.pocs[header.l1_slots[0]].first_field() == 12
+				assert header.marking.adaptive && header.marking.remove_slots == [2, -1]!
+				assert refs.frames[1] == old.frames[0] && refs.frames[2] == old.frames[1]
+				assert refs.frames[0].y != old.frames[2].y
+			} else {
+				assert !is_reference && header.earlier_leaf && header.poc.first_field() == 6
+				assert old.pocs[header.l1_slots[0]].first_field() == 8
+				assert refs == old
+			}
+		}
 	}
 }
 

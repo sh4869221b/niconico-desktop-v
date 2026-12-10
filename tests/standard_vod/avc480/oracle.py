@@ -3,8 +3,9 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 
-video = Path(__file__).with_name('native.mp4')
+video = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).with_name('native.mp4')
 timeline = json.loads(subprocess.check_output([
     'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_packets', '-show_frames',
     '-show_entries', 'packet=dts,pts:frame=pts,pict_type', '-of', 'json', video,
