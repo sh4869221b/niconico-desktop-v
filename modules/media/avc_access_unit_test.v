@@ -310,7 +310,7 @@ fn avc_au_test_native_480p(dir string, fixture string) ! {
 		avc_au_test_decode_reject(mut strict, samples[0], 'nonzero codec alignment padding')
 	}
 	mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
-		allow_avc_480p: true
+		allow_avc_480p:               true
 		allow_x264_cabac_padding_bit: stock
 	})!
 	mut max_flat := 0
@@ -318,14 +318,8 @@ fn avc_au_test_native_480p(dir string, fixture string) ! {
 		prior := decoder.reference
 		prior_flat := decoder.flat_b_count
 		frame := decoder.decode(sample)!
-		assert frame.width == 854 && frame.height == 480 && frame.timescale == 30
-		assert frame.pts == sample.pts
 		assert frame.y.len == 854 * 480 && frame.cb.len == 427 * 240 && frame.cr.len == 427 * 240
-		mut digest := sha256.new()
-		digest.write(frame.y)!
-		digest.write(frame.cb)!
-		digest.write(frame.cr)!
-		assert '${sample.dts} ${frame.pts} ${digest.sum([]u8{}).hex()}' == rows[index]
+		assert avc_au_480p_oracle_line(sample, frame)! == rows[index]
 		refs := decoder.reference or { return error('missing AVC reference') }
 		assert refs.count <= 4 && refs.frames[0].width == 864 && refs.frames[0].height == 480
 		if flat {
@@ -383,6 +377,113 @@ fn test_avc_au_native_480p_stock_x264() ! {
 	}
 }
 
+fn test_avc_au_native_480p_long_gops() ! {
+	dir := os.getenv('NICO_AVC_480P_LONG_TESTDATA')
+	if dir == '' {
+		return
+	}
+	for preset in ['veryfast', 'fast', 'medium'] {
+		track, samples := avc_au_test_load(dir, preset, 210)!
+		mut decoder := new_avc_decoder_with_options(track, AvcDecoderOptions{
+			allow_avc_480p:               true
+			allow_x264_cabac_padding_bit: true
+		})!
+		rows := os.read_file(os.join_path(dir, '${preset}-oracle.txt'))!.split_into_lines()
+		assert rows.len == samples.len
+		for index, sample in samples {
+			frame := decoder.decode(sample)!
+			assert avc_au_480p_oracle_line(sample, frame)! == rows[index]
+			if index % 60 == 0 {
+				assert sample.sync
+				assert (decoder.reference or { return error('missing AVC reference') }).count == 1
+			}
+		}
+	}
+}
+
+fn test_avc_au_native_480p_five_reference_ip() ! {
+	dir := os.getenv('NICO_AVC_480P_LONG_TESTDATA')
+	if dir == '' {
+		return
+	}
+	track, samples := avc_au_test_load(dir, 'slow-ip5', 210)!
+	base_options := AvcDecoderOptions{
+		allow_avc_480p:               true
+		allow_x264_cabac_padding_bit: true
+	}
+	if _ := new_avc_decoder_with_options(track, base_options) {
+		assert false, 'accepted five stored pictures without opting in'
+	} else {
+		assert err.msg() == 'AVC sequence exceeds the supported short-term reference budget'
+	}
+	options := AvcDecoderOptions{
+		...base_options
+		allow_avc_480p_five_references: true
+	}
+	stock_slow, _ := avc_au_test_load(dir, 'slow', 210)!
+	if _ := new_avc_decoder_with_options(stock_slow, options) {
+		assert false, 'accepted five stored pictures in the B sequence'
+	} else {
+		assert err.msg() == 'AVC sequence exceeds the supported short-term reference budget'
+	}
+	mut decoder := new_avc_decoder_with_options(track, options)!
+	assert decoder.sps.max_refs == 5 && decoder.sps.level == 31 && decoder.sps.poc_bits == 0
+	mut strict := new_avc_decoder_with_options(track, AvcDecoderOptions{
+		...options
+		allow_x264_cabac_padding_bit: false
+	})!
+	avc_au_test_decode_reject(mut strict, samples[0], 'nonzero codec alignment padding')
+	rows := os.read_file(os.join_path(dir, 'slow-ip5-oracle.txt'))!.split_into_lines()
+	assert rows.len == samples.len
+	for index, sample in samples {
+		prior := decoder.reference
+		frame := decoder.decode(sample)!
+		assert avc_au_480p_oracle_line(sample, frame)! == rows[index]
+		refs := decoder.reference or { return error('missing AVC reference') }
+		assert refs.count == if index % 60 < 4 { index % 60 + 1 } else { 5 }
+		assert refs.frame_nums[0] == u32((index % 60) % (1 << decoder.sps.frame_bits))
+		if sample.sync {
+			assert refs.count == 1 && refs.frame_nums[0] == 0
+			continue
+		}
+		old := prior or { return error('missing previous AVC reference window') }
+		for slot in 1 .. refs.count {
+			assert refs.frame_nums[slot] == old.frame_nums[slot - 1]
+			assert refs.frames[slot] == old.frames[slot - 1]
+		}
+		if index == 5 {
+			nal := avc_sample_nal(sample, decoder.length_size)!
+			mut header := avc_cabac_vcl_reader(nal)!
+			slice := avc_p_header(mut header, decoder.sps, decoder.pps, old.next_frame)!
+			assert old.count == 5 && slice.active_refs == 5
+			assert old.frame_nums[..old.count] == [u32(4), 3, 2, 1, 0]
+			assert refs.frame_nums[..refs.count] == [u32(5), 4, 3, 2, 1]
+			l0 := slice.modifications.slots(slice.active_refs, old, 1 << decoder.sps.frame_bits)!
+			assert l0[..] == [u8(0), 1, 2, 3, 4]
+			// Replace only the fifth stored picture's pixels in an isolated copy.
+			// A change demonstrates that the native P picture selects that DPB entry.
+			mut changed := old
+			changed.frames[4] = old.frames[3]
+			mut counterfactual := AvcDecoder{
+				...decoder
+				reference: changed
+			}
+			other := counterfactual.decode(sample)!
+			assert other.y != frame.y || other.cb != frame.cb || other.cr != frame.cr
+		}
+	}
+}
+
+fn avc_au_480p_oracle_line(sample Sample, frame VideoFrame) !string {
+	assert frame.width == 854 && frame.height == 480 && frame.timescale == 30
+	assert frame.pts == sample.pts
+	mut digest := sha256.new()
+	digest.write(frame.y)!
+	digest.write(frame.cb)!
+	digest.write(frame.cr)!
+	return '${sample.dts} ${frame.pts} ${digest.sum([]u8{}).hex()}'
+}
+
 fn test_avc_au_native_480p_flat_groups() ! {
 	dir := os.getenv('NICO_AVC_480P_TESTDATA')
 	if dir == '' {
@@ -430,7 +531,7 @@ fn avc_au_test_p_extra_slot(mut decoder AvcDecoder, sample Sample, pixels []u8) 
 	assert prior.count == 3 && prior.next_frame == 3
 	assert slice.active_refs == 4 && slice.modifications.count == 4
 	slots := slice.modifications.slots(slice.active_refs, prior, 1 << decoder.sps.frame_bits)!
-	assert slots == [u8(0), 0, 1, 2]!
+	assert slots[..4] == [u8(0), 0, 1, 2]
 	assert slice.weights.entries[0].y == AvcPredWeight{0, 1, 0}
 	assert slice.weights.entries[1].y == AvcPredWeight{0, 1, -1}
 
@@ -850,7 +951,7 @@ fn test_avc_au_b_mmco1_pair_is_atomic_and_preserves_current_prediction() ! {
 	}
 	before := decoder.reference or { return error('missing pre-marking reference window') }
 	assert before.count == 4 && before.next_frame == 4
-	assert before.frame_nums == [u32(3), 2, 1, 0]!
+	assert before.frame_nums[..before.count] == [u32(3), 2, 1, 0]
 	b := samples[5]
 	nal := avc_sample_nal(b, 4)!
 	mut header := avc_cabac_vcl_reader(nal)!
@@ -957,7 +1058,7 @@ fn test_avc_au_strict_reference_b_uses_three_l0_entries() ! {
 	}
 
 	before := decoder.reference or { return error('missing three L0 anchors') }
-	assert before.count == 4 && before.frame_nums == [u32(3), 2, 1, 0]!
+	assert before.count == 4 && before.frame_nums[..before.count] == [u32(3), 2, 1, 0]
 	b := samples[5]
 	nal := avc_sample_nal(b, 4)!
 	mut header := avc_cabac_vcl_reader(nal)!
@@ -1172,7 +1273,7 @@ fn test_avc_au_p_mmco1_pair_is_atomic_and_preserves_current_list() ! {
 	}
 	before := decoder.reference or { return error('missing pre-marking P references') }
 	assert before.count == 4 && before.next_frame == 4
-	assert before.frame_nums == [u32(3), 2, 1, 0]!
+	assert before.frame_nums[..before.count] == [u32(3), 2, 1, 0]
 	p, b := samples[4], samples[5]
 	nal := avc_sample_nal(p, 4)!
 	mut header := avc_cabac_vcl_reader(nal)!

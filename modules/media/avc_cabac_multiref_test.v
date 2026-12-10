@@ -251,7 +251,7 @@ fn test_avc_p_reference_modifications_wrap_and_fill_slots() ! {
 	}
 	wrapped := avc_p_reference_modifications(mut bits, 3, 16)!
 	slots := wrapped.slots(3, avc_multiref_test_window(1, [u32(0), 15, 14, 13]), 16)!
-	assert bits.pos == 29 && slots == [u8(3), 0, 0, avc_missing_reference]!
+	assert bits.pos == 29 && slots == [u8(3), 0, 0, avc_missing_reference, avc_missing_reference]!
 
 	// One stored picture and two active entries. Both index slots name PicNum 1.
 	bits = Bits{
@@ -259,7 +259,7 @@ fn test_avc_p_reference_modifications_wrap_and_fill_slots() ! {
 	}
 	duplicate := avc_p_reference_modifications(mut bits, 2, 16)!
 	repeated := duplicate.slots(2, avc_multiref_test_window(2, [u32(1)]), 16)!
-	assert bits.pos == 17 && repeated == [u8(0), 0, avc_missing_reference, avc_missing_reference]!
+	assert bits.pos == 17 && repeated == [u8(0), 0, avc_missing_reference, avc_missing_reference, avc_missing_reference]!
 
 	// Inserting from outside the active prefix preserves the remaining first entry.
 	bits = Bits{
@@ -267,7 +267,7 @@ fn test_avc_p_reference_modifications_wrap_and_fill_slots() ! {
 	}
 	outside := avc_p_reference_modifications(mut bits, 2, 16)!
 	reordered := outside.slots(2, avc_multiref_test_window(1, [u32(0), 15, 14, 13]), 16)!
-	assert bits.pos == 11 && reordered == [u8(3), 0, avc_missing_reference, avc_missing_reference]!
+	assert bits.pos == 11 && reordered == [u8(3), 0, avc_missing_reference, avc_missing_reference, avc_missing_reference]!
 }
 
 fn test_avc_p_reference_modification_rejects_bad_commands_and_slots() ! {
@@ -481,9 +481,9 @@ fn test_avc_cabac_multiref_native_360p() ! {
 			if i == 2 && !weighted {
 				syntax := avc_multiref_syntax(decoder, sample, 2)!
 				if name == 'wrap' {
-					assert syntax.skips == 786 && syntax.parents == [0, 134, 0, 0]!
+					assert syntax.skips == 786 && syntax.parents == [0, 134, 0, 0, 0]!
 				} else {
-					assert syntax.skips == 642 && syntax.parents == [433, 433, 0, 0]!
+					assert syntax.skips == 642 && syntax.parents == [433, 433, 0, 0, 0]!
 					assert syntax.shapes == [6, 85, 29, 158]! && syntax.mixed == 271
 				}
 			}
@@ -592,14 +592,14 @@ fn test_avc_cabac_fourref_native_wrap_and_budget() ! {
 				assert wrong.y != expected[..230400]
 			}
 			syntax := avc_multiref_syntax(decoder, sample, 4)!
-			assert syntax.skips == 230 && syntax.parents == [0, 230, 230, 230]!
+			assert syntax.skips == 230 && syntax.parents == [0, 230, 230, 230, 0]!
 			assert syntax.shapes == [690, 0, 0, 0]!
 		}
 		if i == 5 {
 			prior := decoder.reference or { return error('missing four references after eviction') }
 			assert prior.frames[3].pts == samples[1].pts
 			syntax := avc_multiref_syntax(decoder, sample, 5)!
-			assert syntax.skips == 229 && syntax.parents == [0, 0, 0, 691]!
+			assert syntax.skips == 229 && syntax.parents == [0, 0, 0, 691, 0]!
 		}
 		if i >= 6 {
 			syntax := avc_multiref_syntax(decoder, sample, u32(i % 16))!

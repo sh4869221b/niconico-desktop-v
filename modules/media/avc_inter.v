@@ -3,9 +3,9 @@ module media
 const max_avc_cabac_mb_width = 40
 const max_avc_cabac_mb_height = 23
 const max_avc_cabac_macroblocks = max_avc_cabac_mb_width * max_avc_cabac_mb_height
-// Four full 4:2:0 references retain at most 1,413,120 samples by default,
-// or 2,488,320 samples in the explicit 480p mode.
-const max_avc_cabac_references = 4
+const default_avc_cabac_references = 4
+// Storage ceiling. Five coded 864x480 4:2:0 references retain 3,110,400 pixel bytes.
+const max_avc_cabac_references = 5
 const max_avc_flat_b_pictures = 3
 
 // AvcDecoder decodes a single AVC track in decode order. Each successful
@@ -31,6 +31,9 @@ pub:
 	allow_x264_cabac_padding_bit bool
 	// Enable the bounded 854x480 High CABAC mode for explicit decoder callers.
 	allow_avc_480p bool
+	// Allow five short-term pictures for the explicit 480p, High Level 3.1
+	// POC type 2 I/P mode with no picture reordering or weighted prediction.
+	allow_avc_480p_five_references bool
 }
 
 struct AvcReference {
@@ -69,7 +72,18 @@ pub fn new_avc_decoder_with_options(track Track, options AvcDecoderOptions) !Avc
 		return error('invalid AVC track')
 	}
 	length_size, sps, pps := avc_config(track.config, true)!
-	max_refs := if pps.cabac { u32(max_avc_cabac_references) } else { u32(1) }
+	experimental := options.allow_avc_480p && sps.mb_width == 54 && sps.mb_height == 30
+		&& sps.crop == AvcCrop{ right: 5 }
+	five_refs := options.allow_avc_480p_five_references && experimental && pps.cabac
+		&& sps.level == 31 && sps.poc_bits == 0 && (sps.motion.max_reorder or { u32(1) }) == 0
+		&& !pps.weighted_pred
+	max_refs := if !pps.cabac {
+		u32(1)
+	} else if five_refs {
+		u32(max_avc_cabac_references)
+	} else {
+		u32(default_avc_cabac_references)
+	}
 	if sps.max_refs == 0 || sps.max_refs > max_refs || pps.l0_default >= sps.max_refs {
 		return error('AVC sequence exceeds the supported short-term reference budget')
 	}
@@ -77,9 +91,6 @@ pub fn new_avc_decoder_with_options(track Track, options AvcDecoderOptions) !Avc
 		standard := sps.mb_width <= max_avc_cabac_mb_width
 			&& sps.mb_height <= max_avc_cabac_mb_height
 			&& sps.mb_width * sps.mb_height <= max_avc_cabac_macroblocks
-		// 54x30 macroblocks, with the five rightmost chroma samples cropped.
-		experimental := options.allow_avc_480p && sps.mb_width == 54 && sps.mb_height == 30
-			&& sps.crop == AvcCrop{right: 5}
 		if !standard && !experimental {
 			return error('High AVC CABAC picture exceeds the supported macroblock dimensions')
 		}
@@ -201,6 +212,9 @@ fn (mut decoder AvcDecoder) store_avc_reference(picture AvcDecodedPicture, previ
 		if previous.frame_nums[slot] == previous.next_frame {
 			return error('AVC short-term reference frame_num is still live at wrap')
 		}
+		if kept.count >= int(decoder.sps.max_refs) {
+			return error('AVC short-term reference marking exceeds the sequence budget')
+		}
 		kept.frames[kept.count] = previous.frames[slot]
 		kept.pocs[kept.count] = previous.pocs[slot]
 		kept.col_zero[kept.count] = previous.col_zero[slot]
@@ -288,7 +302,13 @@ fn avc_p_header(mut r Bits, sps Sps, pps Pps, next_frame u32) !AvcPSliceHeader {
 	// 7.4.3 and 8.2.4.3.1: L0 indices and stored pictures have separate bounds.
 	// Explicit CABAC list modification can put one live picture in several slots.
 	exceeds_stored_limit := active_minus1 >= sps.max_refs
-	if active_minus1 >= u32(max_avc_cabac_references) || (exceeds_stored_limit && !pps.cabac) {
+	// A validated five-picture sequence may use all five P list entries.
+	list_limit := if sps.max_refs == max_avc_cabac_references {
+		u32(max_avc_cabac_references)
+	} else {
+		u32(default_avc_cabac_references)
+	}
+	if active_minus1 >= list_limit || (exceeds_stored_limit && !pps.cabac) {
 		return error('AVC P active reference count exceeds the sequence budget')
 	}
 	active_refs := int(active_minus1) + 1
