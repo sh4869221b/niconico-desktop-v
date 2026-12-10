@@ -210,6 +210,11 @@ fn print_soak_rss() {
 
 fn main() {
 	$if hd_index_probe ? {
+		if os.args.len == 5 && os.args[1] in ['--paced-720p', '--paced-720p-audit'] {
+			paced_command(os.real_path(os.args[2]), os.args[3], os.args[4],
+				os.args[1].ends_with('-audit')) or { pace_fail(err) }
+			return
+		}
 		if os.args.len == 4 && os.args[1] == '--indexed-checks' {
 			indexed_file_checks(os.real_path(os.args[2]), os.args[3]) or {
 				eprintln(err.msg())
