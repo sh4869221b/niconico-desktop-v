@@ -25,12 +25,21 @@ mut:
 	account_error   bool
 	ready           bool
 	logged_controls bool
+	panel           CatalogPanel
+	saved_cursor    int
+	account_kind    AccountJobKind
+	account_fixture bool
+	shell_probe     string
 }
 
 fn run_gui_catalog(font string, mut desktop Desktop) {
 	desktop.initialize_watch()
 	if service_player_supported() { desktop.watch_player.gui = &GuiWatchHost{} }
-	mut state := &GuiCatalog{ font: font, desktop: desktop }
+	mut state := &GuiCatalog{
+		font:            font
+		desktop:         desktop
+		account_fixture: catalog_account_fixture(desktop)
+	}
 	mut window := gui.window(
 		title:        'Niconico Desktop V'
 		width:        1020
@@ -39,6 +48,7 @@ fn run_gui_catalog(font string, mut desktop Desktop) {
 		dragndrop:    false
 		cursor_blink: true
 		on_init:      gui_catalog_init
+		on_event:     gui_catalog_shell_key
 	)
 	window.set_theme(gui.theme_light_bordered)
 	window.run()
@@ -79,18 +89,15 @@ fn gui_catalog_layout(win &gui.Window) gui.View {
 	mut catalog := win.state[GuiCatalog]()
 	w, h := win.window_size()
 	catalog.ready = true
-	contents := [
-		gui_catalog_header(catalog),
-		gui_catalog_query(catalog),
-		gui_catalog_filters(catalog),
-		gui_japanese(gui_catalog_status(catalog), 15, gui.Color{70, 88, 114, 255}),
-		gui.row(
-			sizing:  gui.fill_fill
-			spacing: 14
-			padding: gui.padding_none
-			content: [gui_catalog_list(catalog, w * f32(.43)), gui_catalog_detail(catalog)]
-		),
-	]
+	mut contents := [gui_catalog_header(catalog)]
+	if catalog.panel == .settings {
+		contents << gui_catalog_settings(catalog)
+	} else if catalog.panel == .saved {
+		mut window := unsafe { &gui.Window(win) }
+		contents << gui_catalog_saved(catalog, mut window)
+	} else {
+		contents << gui_catalog_search_content(catalog, w)
+	}
 	return gui.column(
 		width:   w
 		height:  h
@@ -101,34 +108,33 @@ fn gui_catalog_layout(win &gui.Window) gui.View {
 	)
 }
 
+fn gui_catalog_search_content(catalog &GuiCatalog, width f32) []gui.View {
+	return [
+		gui_catalog_query(catalog),
+		gui_catalog_filters(catalog),
+		gui_japanese(gui_catalog_status(catalog) + '　' + catalog.desktop.library.message,
+			15, gui.Color{70, 88, 114, 255}),
+		gui.row(
+			sizing:  gui.fill_fill
+			spacing: 14
+			padding: gui.padding_none
+			content: [gui_catalog_list(catalog, width * f32(.43)), gui_catalog_detail(catalog)]
+		),
+	]
+}
+
 fn gui_catalog_header(catalog &GuiCatalog) gui.View {
-	busy := catalog.desktop.account_job != none
 	mut controls := [
 		gui_japanese('Niconico Desktop V', 27, gui.theme().text_style.color),
+		gui_catalog_panel_button(catalog, .search, 115, '検索', 'catalog-back'),
+		gui_catalog_panel_button(catalog, .saved, 116, '保存検索', 'catalog-saved'),
+		gui_catalog_panel_button(catalog, .settings, 117, '設定', 'catalog-settings'),
 		gui.row(sizing: gui.fill_fit, padding: gui.padding_none),
-		gui_japanese(if busy {
-			'ログイン確認中…'
-		} else {
-			account_status_text(catalog.desktop.account.status, catalog.account_error)
-		}, 14, gui.Color{70, 88, 114, 255}),
+		gui_japanese(gui_catalog_account_text(catalog), 14, gui.Color{70, 88, 114, 255}),
 	]
-	$if windows && amd64 && official_signin ? {
-		enabled := !busy && !catalog.desktop.service_probe && !catalog.desktop.fixture
-		controls << gui_catalog_button('catalog-signin', 120, '公式ログイン', enabled,
-			fn (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
-				mut state := w.state[GuiCatalog]()
-				gui_catalog_account(mut state, .preflight_sign_in)
-			})
-		controls << gui_catalog_button('catalog-account', 121, 'アカウント', enabled,
-			fn (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
-				mut state := w.state[GuiCatalog]()
-				gui_catalog_account(mut state, .settings)
-			})
-		controls << gui_catalog_button('catalog-recheck', 122, '再確認', enabled,
-			fn (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
-				mut state := w.state[GuiCatalog]()
-				gui_catalog_account(mut state, .recheck)
-			})
+	if catalog.panel != .settings && gui_catalog_has_account(catalog) {
+		controls << gui_catalog_account_button(catalog, 'catalog-header-signin', 120, '公式ログイン',
+			.preflight_sign_in)
 	}
 	return gui.row(
 		sizing:  gui.fill_fit
@@ -202,6 +208,17 @@ fn gui_catalog_filters(catalog &GuiCatalog) gui.View {
 						.ascending
 					}
 					gui_catalog_resort(mut state)
+				}),
+			gui_catalog_button('catalog-save', 108,
+				if catalog.desktop.session.mode == .tag {
+					'タグ条件を保存'
+				} else {
+					'検索条件を保存'
+				},
+				catalog.desktop.library.store != none && catalog.input.trim_space() != '',
+				fn (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
+					mut state := w.state[GuiCatalog]()
+					gui_catalog_save(mut state)
 				}),
 			gui.row(sizing: gui.fill_fit, padding: gui.padding_none),
 			gui_catalog_button('catalog-previous', 106, '前へ', catalog.status != .loading && query && catalog.offset > 0,
@@ -481,13 +498,18 @@ fn gui_catalog_play(mut catalog GuiCatalog, source string) {
 }
 
 fn gui_catalog_account(mut catalog GuiCatalog, kind AccountJobKind) {
+	mut desktop := catalog.desktop
+	if !gui_catalog_has_account(catalog) || desktop.account_job != none { return }
+	catalog.account_kind = kind
+	if kind in [.sign_in, .settings] {
+		desktop.drop_catalog_stream()
+		desktop.account_cookie = ''
+	}
+	if catalog.account_fixture {
+		gui_catalog_request_account_fixture(mut desktop, kind)
+		return
+	}
 	$if windows && amd64 && official_signin ? {
-		mut desktop := catalog.desktop
-		if desktop.fixture || desktop.service_probe || desktop.account_job != none { return }
-		if kind in [.sign_in, .settings] {
-			desktop.drop_catalog_stream()
-			desktop.account_cookie = ''
-		}
 		desktop.request_account(kind)
 	}
 }
@@ -503,6 +525,9 @@ fn gui_catalog_update(_ f32, ptr voidptr) {
 		if desktop.account_cookie != result.cookie { desktop.drop_catalog_stream() }
 		desktop.account_cookie = result.cookie
 		catalog.account_error = result.window_failed
+		if catalog.account_fixture {
+			desktop.watch_player.view.log('catalog-account-result ${result.kind} ${result.status}')
+		}
 		if result.kind == .preflight_sign_in && result.status != .signed_in {
 			gui_catalog_account(mut catalog, .sign_in)
 		}
@@ -542,6 +567,7 @@ fn gui_catalog_update(_ f32, ptr voidptr) {
 		desktop.watch_player.view.log('catalog-thumbnail ${int(catalog.art.loaded)}')
 		refresh = true
 	}
+	gui_catalog_shell_probe(mut catalog, window)
 	gui_catalog_probe(mut catalog, window)
 	if refresh { window.update_window() }
 	mut context := window.context()

@@ -139,22 +139,35 @@ fn (desktop &Desktop) refresh_library_controls(window &ui.Window) {
 
 fn (mut desktop Desktop) save_search(button &ui.Button) {
 	window := button.ui.window
-	store := desktop.library.store or { return }
 	key := desktop.search_key(window, desktop.session.mode)
-	if _ := key.query() {
-		if snapshot := store.save_search(librarymodel.SavedSearch{ key: key }) {
-			desktop.library.snapshot = snapshot
-			desktop.library.message = '検索条件を保存しました'
-			if desktop.library.panel == .searches {
-				desktop.refresh_results(window)
-			}
-		} else {
-			desktop.library.message = '検索条件を保存できませんでした'
-		}
-	} else {
-		desktop.library.message = '検索語と並び順を確認してください'
+	if desktop.library.remember_search(key) && desktop.library.panel == .searches {
+		desktop.refresh_results(window)
 	}
 	desktop.refresh_library_controls(window)
+}
+
+fn (mut library DesktopLibrary) remember_search(key librarymodel.SearchKey) bool {
+	store := library.store or { return false }
+	if _ := key.query() {
+		if snapshot := store.save_search(librarymodel.SavedSearch{ key: key }) {
+			library.snapshot = snapshot
+			library.message = '検索条件を保存しました'
+			return true
+		} else {
+			library.message = '検索条件を保存できませんでした'
+		}
+	} else {
+		library.message = '検索語と並び順を確認してください'
+	}
+	return false
+}
+
+fn saved_search_label(key librarymodel.SearchKey, length int) string {
+	mode := if key.mode == .exact_tag { 'タグ' } else { '語句' }
+	order := if key.direction == .ascending { '↑' } else { '↓' }
+	index := search_sorts.index(key.sort)
+	sort := if index >= 0 { search_sort_labels[index] } else { '' }
+	return '${mode} ${display_line(key.text, length)} ・ ${sort}${order}'
 }
 
 fn (mut desktop Desktop) register_resource(button &ui.Button) {
@@ -212,12 +225,7 @@ fn (desktop &Desktop) add_library_rows(mut list ui.ListBox) {
 		.results {}
 		.searches {
 			for i, entry in desktop.library.snapshot.searches {
-				mode := if entry.key.mode == .exact_tag { 'タグ' } else { '語句' }
-				order := if entry.key.direction == .ascending { '↑' } else { '↓' }
-				index := search_sorts.index(entry.key.sort)
-				sort := if index >= 0 { search_sort_labels[index] } else { '' }
-				query := display_line(entry.key.text, 11)
-				list.add_item(i.str(), '${mode} ${query} ・ ${sort}${order}')
+				list.add_item(i.str(), saved_search_label(entry.key, 11))
 			}
 		}
 		.bookmarks {

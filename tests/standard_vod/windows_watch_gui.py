@@ -46,7 +46,7 @@ def catalog_snapshot(query):
         return 200, 0, []
     if term == 'synthetic' and targets == 'title,description,tags':
         total = 33
-    elif (term == '"synthetic"' and targets == 'tagsExact'
+    elif (term in ('"synthetic"', '"合成タグ"') and targets == 'tagsExact'
           or term == '' and query.get('filters[contentId][0]') == [VIDEO_ID]):
         total = 1
     else:

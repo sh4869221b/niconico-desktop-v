@@ -84,6 +84,13 @@ jobs:
             (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') `
             (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'gui-stream-watch')
 
+      - name: Exercise opt-in settings and persisted saved search
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          python -X utf8 -B tests/gui_player/catalog_shell.py `
+            (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf')
+
       - name: Collect the offline startup backtrace on a screen failure
         if: failure() && (steps.local-video.outcome == 'failure' || steps.local-keyboard.outcome == 'failure')
         run: |
@@ -128,3 +135,6 @@ jobs:
       - name: Drive the opt-in GUI catalog with synthetic responses
         run: |
           /usr/bin/python3 -B tests/gui_player/linux_catalog.py "$RUNNER_TEMP/NiconicoDesktopV" "$RUNNER_TEMP/NotoSansCJKjp-Regular.otf"
+      - name: Exercise opt-in settings and persisted saved search
+        run: |
+          /usr/bin/python3 -B tests/gui_player/catalog_shell.py "$RUNNER_TEMP/NiconicoDesktopV" "$RUNNER_TEMP/NotoSansCJKjp-Regular.otf"
