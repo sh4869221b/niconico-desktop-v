@@ -1,5 +1,7 @@
 module app
 
+import niconico
+
 pub struct Video {
 pub:
 	id          string
@@ -9,6 +11,7 @@ pub:
 	posted_at   string
 	thumbnail_url string
 	publisher_label string
+	publisher_videos ?niconico.Resource
 	views ?i64
 	comments ?i64
 }

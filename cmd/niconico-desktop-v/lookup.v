@@ -104,6 +104,9 @@ fn load(client niconico.Client, req LookupRequest) !LookupReply {
 			}
 		}
 		.resource {
+			if req.target.kind == .publisher {
+				return lookup_publisher(client, req)
+			}
 			if req.target.kind != .video {
 				return LookupReply{
 					request:  req
@@ -120,6 +123,27 @@ fn load(client niconico.Client, req LookupRequest) !LookupReply {
 				finished: time.sys_mono_now()
 			}
 		}
+	}
+}
+
+fn lookup_publisher(client niconico.Client, req LookupRequest) !LookupReply {
+	offset := req.query.offset
+	size := req.query.limit
+	if size < 1 || offset < 0 || offset % size != 0 || offset > 100_000 {
+		return error('invalid publisher page')
+	}
+	page := client.publisher_videos(req.target.id, niconico.PageRequest{page: offset / size + 1, size: size})!
+	mut videos := []app.Video{cap: page.videos.items.len}
+	for slot in page.videos.items {
+		if video := slot.video { videos << display_video(video) }
+	}
+	return LookupReply{
+		request: req
+		status: if videos.len == 0 { .empty } else { .ready }
+		videos: videos
+		total: page.videos.total or { i64(-1) }
+		next_offset: if page.videos.has_next && offset + size <= 100_000 { ?int(offset + size) } else { none }
+		finished: time.sys_mono_now()
 	}
 }
 
@@ -143,6 +167,7 @@ fn display_video(video niconico.Video) app.Video {
 		posted_at:   video.posted_at
 		thumbnail_url: video.thumbnail_url
 		publisher_label: publisher_label
+		publisher_videos: if publisher := video.publisher { publisher.videos_resource() } else { none }
 		views: video.views
 		comments: video.comments
 	}

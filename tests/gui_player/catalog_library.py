@@ -67,6 +67,62 @@ def exercise(app, font, work, screen, port, requests, pairs):
         gui.click(*controls[-2:])
         probe.until(lambda: ['ready', '32', '1'] in probe.rows('catalog-response') or None)
         assert requests.count('search') == 4 and not pairs, requests
+    with session(app, font, port, work, screen, 'publisher-navigation') as (probe, gui):
+        def state(video, enabled, focus=None, scrolled=False):
+            def matches():
+                rows = probe.rows('catalog-publisher-state')
+                if rows and rows[-1][:2] == [video, str(enabled)]:
+                    if (focus is None or rows[-1][2] == str(focus)) and (not scrolled or float(rows[-1][3]) > .05):
+                        return rows[-1]
+            return probe.until(matches)
+
+        gui.edit_query('synthetic')
+        controls = probe.rows('catalog-controls')[0]
+        gui.click(*controls[2:4])
+        card = probe.until(lambda: next((r for r in probe.rows('catalog-card') if r[0] == VIDEO_ID), None))
+        gui.click(*card[3:5])
+        source = state(VIDEO_ID, 1)
+        if screen is not None:
+            gui.xdo('windowsize', '--sync', gui.window, '1020', '535')
+            gui.xdo('mousemove', '--window', gui.window, '385', '393', 'click', '--repeat', '7', '5')
+            probe.until(lambda: any(row[0] == 'catalog-publisher' and int(row[2]) < 518
+                                    for row in probe.rows('catalog-shell-control')) or None)
+            source = state(VIDEO_ID, 1, scrolled=True)
+        search_count = requests.count('search')
+        assert not any(item.startswith('publisher:') for item in requests), requests
+        gui.button('publisher')
+        probe.until(lambda: any(r[0] == 'sm987650032' for r in probe.rows('catalog-card')) or None)
+        gui.click(*controls[-2:])
+        probe.until(lambda: any(r[0] == 'sm987650033' for r in probe.rows('catalog-card')) or None)
+        assert [r for r in requests if r.startswith('publisher:')] == [
+            'publisher:987650002:1', 'publisher:987650002:2']
+        gui.button('back')
+        restored = state(VIDEO_ID, 1, 128)
+        if screen is not None:
+            restored = state(VIDEO_ID, 1, 128, scrolled=True)
+        assert abs(float(restored[3]) - float(source[3])) < .02 and requests.count('search') == search_count
+        gui.key('Return')
+        probe.until(lambda: requests.count('publisher:987650002:1') == 2 or None)
+        gui.button('back')
+        state(VIDEO_ID, 1, 128)
+        gui.button('back')
+        probe.until(lambda: probe.rows('catalog-view')[-1][:2] == ['results', VIDEO_ID] or None)
+
+    for video, enabled in [('sm987650002', 0), ('sm987650004', 0), ('sm987650003', 1)]:
+        with session(app, font, port, work, screen, video) as (probe, gui):
+            gui.edit_query(video)
+            gui.key('Return')
+            state(video, enabled)
+            if enabled:
+                gui.button('publisher')
+                probe.until(lambda: ['unavailable', '0', '0'] in probe.rows('catalog-response') or None)
+                gui.button('back')
+                state(video, 1, 128)
+    assert [r for r in requests if r.startswith('publisher:')][-2:] == [
+        'publisher:987650002:1', 'publisher:987650005:1']
+    print('Publisher detail links: pages, keyboard and Back, missing/channel fallback and unavailable user',
+          flush=True)
+
     assert json.loads(path.read_text(encoding='utf-8')) == saved
     print('Opt-in library: old bookmark and visit shown, bookmark persisted, validated video link opened, '
           'original search and pagination restored', flush=True)

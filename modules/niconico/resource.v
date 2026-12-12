@@ -39,6 +39,14 @@ fn resource(kind ResourceKind, id string) !Resource {
 	return Resource{ kind: kind, id: id }
 }
 
+// videos_resource returns a typed destination for the supported public user catalog.
+pub fn (p Publisher) videos_resource() ?Resource {
+	if p.kind != .user {
+		return none
+	}
+	return resource(.publisher, p.id) or { none }
+}
+
 // parse_resource accepts a canonical video ID or a supported official HTTPS link.
 // Query and fragment data from shared links are discarded.
 pub fn parse_resource(input string) !Resource {

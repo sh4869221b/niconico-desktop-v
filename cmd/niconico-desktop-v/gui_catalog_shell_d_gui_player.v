@@ -25,6 +25,7 @@ struct CatalogSearchView {
 	request     LookupRequest
 	status      app.LookupStatus
 	scroll      f32
+	focus       u32
 	offset      int
 	next_offset ?int
 	total       i64
@@ -34,7 +35,7 @@ struct CatalogSearchView {
 
 fn gui_catalog_panel_button(catalog &GuiCatalog, panel CatalogPanel, focus u32, text string,
 	id string) gui.View {
-	enabled := catalog.panel != panel || (panel == .search && catalog.previous_search != none)
+	enabled := catalog.panel != panel || (panel == .search && catalog.history.len > 0)
 	return gui_catalog_button(id, focus, text, enabled,
 		fn [panel, focus] (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
 			mut state := w.state[GuiCatalog]()
@@ -44,9 +45,7 @@ fn gui_catalog_panel_button(catalog &GuiCatalog, panel CatalogPanel, focus u32, 
 			} else {
 				state.panel = panel
 				if panel == .search {
-					had_results := state.previous_search != none
-					gui_catalog_restore_search(mut state)
-					w.set_id_focus(if had_results { catalog_result_focus } else { u32(101) })
+					gui_catalog_restore_search(mut state, mut w)
 				} else if gui_catalog_has_account(state) {
 					w.set_id_focus(120)
 				} else {
@@ -63,9 +62,10 @@ fn gui_catalog_show_library(mut catalog GuiCatalog, panel CatalogPanel, mut w gu
 	w.set_id_focus(catalog_library_focus)
 }
 
-fn gui_catalog_restore_search(mut catalog GuiCatalog) {
-	if search := catalog.previous_search {
-		catalog.previous_search = none
+fn gui_catalog_restore_search(mut catalog GuiCatalog, mut w gui.Window) {
+	if catalog.history.len > 0 {
+		search := catalog.history.pop()
+		w.set_id_focus(search.focus)
 		mut desktop := catalog.desktop
 		desktop.search_lookup.cancel()
 		desktop.library.message = ''
@@ -86,6 +86,9 @@ fn gui_catalog_restore_search(mut catalog GuiCatalog) {
 		catalog.status = search.status
 		catalog.restore_scroll = search.scroll
 		gui_catalog_update_art(mut catalog)
+		catalog.tiles.set_page(if gui_catalog_is_detail(catalog) { []app.Video{} } else { search.session.visible_videos() })
+	} else {
+		w.set_id_focus(101)
 	}
 }
 
@@ -94,16 +97,20 @@ fn gui_catalog_shell_key(e &gui.Event, mut w gui.Window) {
 	gui_catalog_tile_input(mut state, e, mut w)
 	if e.typ != .key_down { return }
 	gui_catalog_card_key(mut state, e, mut w)
+	if w.id_focus() == catalog_publisher_focus && e.key_code in [.enter, .kp_enter]
+		&& e.modifiers == .none && !e.key_repeat {
+		gui_catalog_open_publisher(mut w)
+		return
+	}
 	if e.key_code == .l && e.modifiers == .ctrl {
 		state.panel = .search
 		w.set_id_focus(101)
 	} else if e.key_code == .escape && state.panel != .search {
 		state.panel = .search
 		w.set_id_focus(101)
-	} else if e.key_code == .left && e.modifiers == .alt && state.previous_search != none {
+	} else if e.key_code == .left && e.modifiers == .alt && state.history.len > 0 {
 		state.panel = .search
-		gui_catalog_restore_search(mut state)
-		w.set_id_focus(catalog_result_focus)
+		gui_catalog_restore_search(mut state, mut w)
 	}
 }
 
@@ -333,17 +340,21 @@ fn gui_catalog_activate_library(index int, mut w gui.Window) {
 
 fn gui_catalog_open_destination(mut catalog GuiCatalog, target niconico.Resource) {
 	mut desktop := catalog.desktop
-	if target.kind != .video && !desktop.fixture {
+	if target.kind != .video && target.kind != .publisher && !desktop.fixture {
 		desktop.library.message = 'この登録先の公開一覧には未対応です'
 		return
 	}
-	if catalog.previous_search == none {
-		catalog.previous_search = CatalogSearchView{
+	// Description links retain the existing direct return to search. Publisher
+	// navigation adds a separate step, including videos opened from that list.
+	if catalog.history.len == 0 || target.kind == .publisher || catalog.request.target.kind == .publisher {
+		if catalog.history.len >= 8 { catalog.history.delete(0) }
+		catalog.history << CatalogSearchView{
 			session:     desktop.session
 			input:       catalog.input
 			request:     catalog.request
 			status:      catalog.status
 			scroll:      catalog.search_scroll
+			focus:       if target.kind == .publisher && gui_catalog_is_detail(catalog) { catalog_publisher_focus } else { catalog_result_focus }
 			offset:      catalog.offset
 			next_offset: catalog.next_offset
 			total:       desktop.total
@@ -370,7 +381,7 @@ fn gui_catalog_open_saved(mut catalog GuiCatalog, index int) {
 		return
 	}
 	catalog.input = key.text
-	catalog.previous_search = none
+	catalog.history.clear()
 	desktop.library.sort_index = sort
 	desktop.library.direction = key.direction
 	desktop.library.message = ''
@@ -416,7 +427,7 @@ fn gui_catalog_shell_probe(mut catalog GuiCatalog, w &gui.Window) {
 		for id in ['catalog-back', 'catalog-saved', 'catalog-settings', 'catalog-save', 'catalog-signin',
 			'catalog-account', 'catalog-recheck', 'catalog-saved-panel', 'catalog-bookmarks',
 			'catalog-bookmarks-panel', 'catalog-bookmark-url', 'catalog-bookmark-save', 'catalog-links',
-			'catalog-links-panel'] {
+			'catalog-links-panel', 'catalog-publisher'] {
 			if layout := w.find_layout_by_id(id) {
 				shape := layout.shape
 				x := int(shape.x + shape.width / 2)
@@ -430,6 +441,10 @@ fn gui_catalog_shell_probe(mut catalog GuiCatalog, w &gui.Window) {
 		}
 		if video := catalog.desktop.session.selected_video() {
 			lines << 'catalog-library-video ${video.id} ${catalog.desktop.last_viewed_text(video)}'
+			if _ := w.find_layout_by_id('catalog-detail-scroll') {
+				publisher := w.find_layout_by_id('catalog-publisher') != none
+				lines << 'catalog-publisher-state ${video.id} ${int(publisher)} ${w.id_focus()} ${w.scroll_vertical_pct(catalog_detail_scroll):.5f}'
+			}
 		}
 		lines << 'catalog-library-state ${catalog.desktop.library.snapshot.bookmarks.len} ${catalog.desktop.library.message}'
 		lines << 'catalog-shell ${catalog.panel} ${catalog.desktop.account.status} ${catalog.desktop.account_job != none} ${catalog.desktop.library.snapshot.searches.len} ${catalog.desktop.backend}'

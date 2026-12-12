@@ -60,6 +60,10 @@ def catalog_snapshot(query):
                        'https://example.invalid/watch/sm987650099') if video_id == VIDEO_ID else ''
         metadata = ({'userId': 987650002, 'viewCounter': 5000000000, 'commentCounter': 0}
                     if video_id == VIDEO_ID else {'userId': None, 'commentCounter': None})
+        if video_id == 'sm987650004':
+            metadata['channelId'] = 987650004
+        if video_id == 'sm987650003':
+            metadata['userId'] = 987650005
         data.append({**metadata, 'contentId': video_id, 'title': TITLE if video_id == VIDEO_ID else f'Example {video_id}',
                      'description': description, 'tags': 'synthetic media',
                      'startTime': '2025-01-02T03:04:05+09:00', 'lengthSeconds': 8,
@@ -132,6 +136,21 @@ def upstream(files, denied=False, signed=False, catalog=False):
                 data = {'meta': {'status': 200, 'totalCount': 1},
                         'data': [{'contentId': VIDEO_ID, 'title': TITLE, 'lengthSeconds': 8}]}
                 return self.send(200, json.dumps(data).encode(), 'application/json')
+            if catalog and path.startswith('/fixture/nvapi.nicovideo.jp/v3/users/'):
+                user = path.split('/')[-2]
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                if self.headers.get('Cookie') or self.headers.get('Authorization') or query['sortKey'] != ['registeredAt']:
+                    return self.send_error(403)
+                page = query['page'][0]
+                requests.append(f'publisher:{user}:{page}')
+                if user != '987650002':
+                    return self.api({}, 404)
+                video_id = 'sm987650032' if page == '1' else 'sm987650033'
+                return self.api({'totalCount': 33, 'hasNext': page == '1', 'items': [
+                    {'watchId': video_id, 'isPublic': True, 'essential': {
+                        'id': video_id, 'title': f'Synthetic uploader video {page}',
+                        'owner': {'id': user, 'ownerType': 'user', 'name': '合成投稿者'}}}
+                ]})
             if catalog and path == f'/fixture/{ART_HOST}{ART_PATH}':
                 if self.headers.get('Cookie') or self.headers.get('Authorization'):
                     return self.send_error(403)
