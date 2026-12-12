@@ -82,6 +82,7 @@ mut:
 	input string
 	resume ?ResumeStream
 	exit_code u32
+	retry_video string
 }
 
 fn (mut host GuiWatchHost) launch() bool {
@@ -95,6 +96,7 @@ fn (mut host GuiWatchHost) launch() bool {
 
 fn (mut host GuiWatchHost) begin(video string, title string, quality string, message string) {
 	host.generation++
+	host.retry_video = ''
 	host.resume = none
 	host.transmit = ''
 	host.offset = 0
@@ -149,7 +151,7 @@ fn (mut host GuiWatchHost) pump(mut view FoundationView) []GuiWatchReport {
 			if report.generation == host.generation {
 				if report.kind == 'status' {
 					host.resume = report.resume
-				} else if report.kind in ['quality', 'playing'] {
+				} else if report.kind in ['quality', 'playing', 'unavailable'] {
 					reports << report
 				}
 			}

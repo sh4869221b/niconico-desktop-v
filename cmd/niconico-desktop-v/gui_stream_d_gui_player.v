@@ -129,6 +129,7 @@ fn gui_apply_watch_commands(mut view GuiFoundation, mut window gui.Window) {
 					view.player.clear()
 					view.player.failure = cmd.message
 					child.requesting = false
+					gui_report_watch(view, 'unavailable')
 					view.player.log('service-watch-failure ${child.generation}')
 				}
 				else {}
@@ -224,6 +225,7 @@ fn gui_open_watch_session(mut view GuiFoundation) {
 			paused: paused
 		) or {
 			player.failure = err.msg()
+			gui_report_watch(view, 'unavailable')
 			return
 		}
 		player.session = session
