@@ -70,7 +70,8 @@ def exercise(app, font, files, work):
         def returned(attempt, view='detail'):
             catalog.until(lambda: len(catalog.rows('gui-child-closed')) == attempt or None)
             assert desk.window(catalog.process) == ui.window
-            assert catalog.rows('catalog-view')[-1][:2] == [view, VIDEO_ID]
+            current = catalog.rows('catalog-view')[-1]
+            assert (current if view == 'detail' else current[:2]) == [view, VIDEO_ID]
             assert requests.count('guest') == attempt
             trace.rename(work / f'player-{attempt}.trace')
 
@@ -122,13 +123,14 @@ def exercise(app, font, files, work):
         try:
             # Another point on the same thumbnail avoids double-click suppression.
             x, y = tiles[1]
-            hwnd, close = open_player(3, (x + 10, y))
+            hwnd, _ = open_player(3, (x + 10, y))
             catalog.until(lambda: requests.count('guest') == 3 or None)
             assert catalog.rows('catalog-play')[-1] == ['thumbnail', SECOND_VIDEO]
             check_cards(*plain)
             assert not pairs and not player.rows('service-watch-failure') and not player.rows('mf-frame')
-            activate(hwnd)
-            desk.click(hwnd, *close)
+            # The catalog is in front for the pixel check. WM_CLOSE works
+            # without forcing a second foreground handoff to the player.
+            desk.post(hwnd, 0x0010)
             returned(3, 'results')
         finally:
             gate.set()
