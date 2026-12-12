@@ -5,7 +5,7 @@ on:
     branches: [main]
   push:
     # Dedicated pre-PR artifact ref. Product branches use the pull_request event.
-    branches: [ci/v-gui-first-pr-validation-20261212]
+    branches: [ci/v-gui-first-pr-validation-20261212, qa/v-gui-reopen-observer-20261212]
 
 permissions:
   contents: read
@@ -95,6 +95,16 @@ jobs:
             (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') `
             (Join-Path $root 'local-playback.mp4') (Join-Path $root 'local-volume')
 
+      - name: Measure single-click catalog reopen in alternating and ordered focus cases
+        if: github.ref == 'refs/heads/qa/v-gui-reopen-observer-20261212'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $env:CHECK_MF_START_VOLUME = '1'
+          python -X utf8 -B tests/standard_vod/windows_reopen_ab.py `
+            (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') `
+            (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'reopen-ab')
+
       - name: Open synthetic HLS from the catalog in the opt-in GUI player
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -152,6 +162,7 @@ jobs:
           python -X utf8 -B tests/gui_player/windows_debug.py $debugger $exe $font (Join-Path $root 'gui-startup-debug.trace')
 
   windows-zip:
+    if: github.ref != 'refs/heads/qa/v-gui-reopen-observer-20261212'
     runs-on: windows-2022
     timeout-minutes: 15
     defaults:
@@ -203,6 +214,7 @@ jobs:
           "ZIP SHA-256: ${{ steps.bundle.outputs.sha256 }}" >> $env:GITHUB_STEP_SUMMARY
 
   linux-texture:
+    if: github.ref != 'refs/heads/qa/v-gui-reopen-observer-20261212'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
