@@ -20,6 +20,9 @@ from windows_presentation import Desktop
 from windows_visitor import decoys, snapshot
 from windows_watch_gui import VIDEO_ID, upstream
 
+FEATHERICON_SHA = 'd232ac9f45d4116c532fae628993f48bd63df2317215e9332f049c59f39d87c7'
+NOTICE_SHA = '28d055822742fc96b860d1218040f9a276f1b159acb54d43785b63f150b9efdc'
+
 
 def local_data():
     folder = ctypes.create_unicode_buffer(260)
@@ -132,7 +135,6 @@ def lifecycle(app, env, root, ordinary):
             probe.until(lambda: any(row[3] == '1' for row in probe.rows('catalog-shell')) or None)
     doc = json.loads((library / 'library.json').read_text(encoding='utf-8'))
     assert len(doc['searches']) == 1 and not doc['bookmarks'] and not doc['history']
-    assert (root / 'v_gui_feathericon.ttf').stat().st_size > 1024
     print('QA catalog saved and restored one search, child opened two QA rules, refusal wrote no history',
           flush=True)
     with (root / 'LoginQA.lock').open('rb'):
@@ -275,6 +277,8 @@ def exercise(app, work, probe):
         lifecycle(app, env, root, ordinary)
     else:
         kit_smoke(app, env, root)
+    assert digest(root / 'v_gui_feathericon.ttf') == FEATHERICON_SHA
+    print(f'Embedded Feathericon extracted by the GUI SHA-256 {FEATHERICON_SHA}', flush=True)
     assert snapshot(ordinary) == before
     for path, saved in sentinels.items():
         assert snapshot(path) == saved
@@ -297,7 +301,14 @@ def main():
             with ZipFile(args.zip) as archive:
                 assert archive.testzip() is None
                 archive.extractall(folder)
-            assert (folder / 'BUILD.txt').read_text().splitlines()[0] == 'Source ' + args.commit
+            build = (folder / 'BUILD.txt').read_text(encoding='utf-8').splitlines()
+            assert build[0] == 'Source ' + args.commit
+            assert 'Start-LoginQA.exe -> NiconicoDesktopV-LoginQA.exe' in build
+            assert ('Feathericon https://github.com/feathericon/feathericon/blob/'
+                    'c60fd50debdce9fc6bfda37eda2d7c812e769d03/build/fonts/feathericon.ttf') in build
+            assert f'Feathericon SHA-256 {FEATHERICON_SHA} (licenses/Feathericon-MIT.txt)' in build
+            assert digest(folder / 'licenses/Feathericon-MIT.txt') == NOTICE_SHA
+            print(f'Feathericon MIT notice in extracted ZIP SHA-256 {NOTICE_SHA}', flush=True)
             manifest = folder / 'SHA256SUMS.txt'
             payload = {path.relative_to(folder).as_posix() for path in folder.rglob('*')
                        if path.is_file() and path != manifest}
