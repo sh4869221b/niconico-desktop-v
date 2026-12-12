@@ -29,6 +29,7 @@ struct GuiCatalog {
 mut:
 	desktop           &Desktop
 	input             string
+	ime_active        bool
 	request           LookupRequest
 	next_offset       ?int
 	offset            int
@@ -100,6 +101,9 @@ fn gui_catalog_init(mut window gui.Window) {
 	context.config = gg.Config{ ...context.config, update_fn: gui_catalog_update }
 	context.ui_mode = false
 	window.update_view(gui_catalog_layout)
+	$if windows && amd64 {
+		gui_catalog_attach_ime(mut window)
+	}
 	gui_catalog_account(mut catalog, .startup)
 }
 
@@ -120,7 +124,7 @@ fn gui_catalog_layout(win &gui.Window) gui.View {
 	w, h := win.window_size()
 	catalog.ready = true
 	mut contents := []gui.View{}
-	if catalog.panel == .search { contents << gui_catalog_query(catalog) }
+	if catalog.panel == .search { contents << gui_catalog_query(catalog, win) }
 	contents << gui_catalog_header(catalog)
 	if catalog.panel == .settings {
 		contents << gui_catalog_settings(catalog)
@@ -190,7 +194,11 @@ fn gui_catalog_header(catalog &GuiCatalog) gui.View {
 	)
 }
 
-fn gui_catalog_query(catalog &GuiCatalog) gui.View {
+fn gui_catalog_query(catalog &GuiCatalog, win &gui.Window) gui.View {
+	mut display := catalog.input
+	$if windows && amd64 {
+		if win.is_focus(101) { display = win.inline_ime_display(catalog.input) }
+	}
 	return gui.row(
 		sizing:  gui.fill_fit
 		spacing: 8
@@ -202,7 +210,7 @@ fn gui_catalog_query(catalog &GuiCatalog) gui.View {
 				id_focus:        101
 				sizing:          gui.fill_fixed
 				height:          39
-				text:            catalog.input
+				text:            display
 				placeholder:     'キーワード・タグ・動画ID・公式動画URL'
 				text_style:      gui.TextStyle{ family: 'Noto Sans CJK JP', size: 16 }
 				read_text:       fn (w &gui.Window) string { return w.state[GuiCatalog]().input }
@@ -767,6 +775,9 @@ fn gui_catalog_update(_ f32, ptr voidptr) {
 	mut window := unsafe { &gui.Window(ptr) }
 	mut catalog := window.state[GuiCatalog]()
 	if !catalog.ready { return }
+	$if windows && amd64 {
+		gui_catalog_position_ime(mut window)
+	}
 	mut desktop := catalog.desktop
 	mut refresh := desktop.poll_catalog_stream()
 	had_account_job := desktop.account_job != none
