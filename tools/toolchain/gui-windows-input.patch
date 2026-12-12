@@ -41,3 +41,31 @@ index bec6c1c..9f98d1d 100644
 +		$if !windows && !android && !ios {
  			if os.getenv('DISPLAY') == '' && os.getenv('WAYLAND_DISPLAY') == '' {
  				return false
+diff --git a/view_text.v b/view_text.v
+index 4b7202f..a5f83ba 100644
+--- a/view_text.v
++++ b/view_text.v
+@@ -482,5 +482,5 @@ fn (cfg &TextCfg) copy(shape &Shape, w &Window) ?string {
+ 		end := int(input_state.select_end)
+ 		// select_beg/end are rune indices (from mouse_cursor_pos which uses byte_to_rune_index)
+-		if beg < end && end <= utf8_str_visible_length(shape.tc.text) {
++		if beg < end && end <= utf8_rune_count(shape.tc.text) {
+ 			cpy := shape.tc.text.runes()[beg..end].string()
+ 			to_clipboard(cpy)
+@@ -500,5 +500,5 @@ pub fn (tv &TextView) select_all(shape &Shape, mut w Window) {
+ 	mut imap := state_map[u32, InputState](mut w, ns_input, cap_many)
+ 	input_state := imap.get(tv.id_focus) or { InputState{} }
+-	len := utf8_str_visible_length(tv.text)
++	len := utf8_rune_count(tv.text)
+ 	imap.set(tv.id_focus, InputState{
+ 		...input_state
+diff --git a/view_input.v b/view_input.v
+--- a/view_input.v
++++ b/view_input.v
+@@ -1099,5 +1099,5 @@
+ 	if input_state.select_beg != input_state.select_end {
+ 		beg, end := u32_sort(input_state.select_beg, input_state.select_end)
+-		text_len := utf8_str_visible_length(cfg.text)
++		text_len := utf8_rune_count(cfg.text)
+ 		if beg > text_len || end > text_len {
+ 			log.error('beg or end out of range (copy)')

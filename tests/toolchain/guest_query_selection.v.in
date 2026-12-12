@@ -1,0 +1,16 @@
+module gui
+
+fn test_query_selection_is_a_rune_range() {
+	for s in ['x', '合成タグ', 'x日本', '音楽🎵', 'á'] {
+		mut w := &Window{}
+		shape := &Shape{ shape_type: .text, id_focus: 101, tc: &ShapeTextConfig{ text: s } }
+		tv := &TextView{ text: s, id_focus: 101 }
+		tv.select_all(shape, mut w)
+		state := state_read_or[u32, InputState](w, ns_input, 101, InputState{})
+		assert state.select_beg == 0
+		assert state.select_end == u32(s.runes().len)
+		assert state.cursor_pos == s.runes().len
+		input := InputCfg{ text: s, id_focus: 101 }
+		assert input.paste('日本語', mut w)! == '日本語'
+	}
+}

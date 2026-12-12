@@ -108,7 +108,7 @@ def prepare_clipboard(desk, case):
 def run_case(launcher, work, case):
     work.mkdir()
     desk = Desktop()
-    if case in ('virtual', 'paste', 'replace', 'copy'):
+    if case in ('virtual', 'paste', 'replace', 'replace-wide', 'copy'):
         prepare_clipboard(desk, case)
     env = dict(os.environ, NICO_WATCH_UI_TRACE=str(work / 'catalog.trace'))
     state = decoys(work, env)
@@ -137,8 +137,9 @@ def run_case(launcher, work, case):
             elif case == 'virtual':
                 send(desk, hwnd, [Key(17), Key(86), Key(86, 0, 2), Key(17, 0, 2)])
             else:
-                if case in ('replace', 'copy'):
-                    for ch in (TAG if case == 'copy' else 'x'):
+                prefill = {'replace': 'x', 'replace-wide': 'x日本', 'copy': TAG}
+                if case in prefill:
+                    for ch in prefill[case]:
                         desk.post(hwnd, 0x0102, ord(ch), 1)
                     time.sleep(.2)
                     ctrl(desk, hwnd, 'A')
@@ -161,10 +162,10 @@ def run_case(launcher, work, case):
             return (result == ['ready', '0', '1'] and requests.count('search') == 1
                     and not pairs and not probe.rows('gui-child'))
         finally:
-            if hwnd:
+            if hwnd and process.poll() is None:
                 desk.post(hwnd, 0x0010)
             try:
-                assert process.wait(timeout=10) == 0
+                code = process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
@@ -175,7 +176,9 @@ def run_case(launcher, work, case):
             error = any(x in log for x in (b'Error creating window!', b'Failed registering class.',
                                            b'SetClipboardData: Failed.'))
             print(f'{case}: shortcuts={recognition.count(["0", "1"])} '
-                  f'unmapped={recognition.count(["1", "0"])} clipboard_error={error}', flush=True)
+                  f'unmapped={recognition.count(["1", "0"])} clipboard_error={error} exit={code}',
+                  flush=True)
+            assert code == 0 and not error, f'visitor input failed during {case}'
 
 
 def main():
@@ -189,7 +192,7 @@ def main():
     assert launcher.name == 'Start-Visitor.exe'
     with tempfile.TemporaryDirectory() as root:
         failed = []
-        for case in ['char', 'ime-result', 'unicode', 'virtual', 'paste', 'replace', 'copy']:
+        for case in ['char', 'ime-result', 'unicode', 'virtual', 'paste', 'replace', 'replace-wide', 'copy']:
             ok = run_case(launcher, Path(root) / case, case)
             print(f'Guest exact Japanese tag via {case}: {ok}', flush=True)
             if not ok:
