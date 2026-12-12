@@ -179,7 +179,12 @@ def verify(archive, commit):
         with ZipFile(archive) as zipped:
             assert zipped.testzip() is None
             zipped.extractall(folder)
-        assert (folder / 'BUILD.txt').read_text(encoding='utf-8').splitlines()[0] == f'Source {commit}'
+        build = (folder / 'BUILD.txt').read_text(encoding='utf-8').splitlines()
+        assert build[0] == f'Source {commit}'
+        assert any(line.startswith('Feathericon https://github.com/feathericon/feathericon/')
+                   for line in build)
+        assert digest(folder / 'licenses/Feathericon-MIT.txt') == (
+            '28d055822742fc96b860d1218040f9a276f1b159acb54d43785b63f150b9efdc')
         entries = (folder / 'SHA256SUMS.txt').read_text(encoding='utf-8').splitlines()
         for line in entries:
             sha, name = line.split('  ', 1)

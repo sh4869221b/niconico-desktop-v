@@ -10,6 +10,12 @@ import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from development import GUI_REVISION, UI_REVISION, V_REVISION, VGLYPH_REVISION
+from webview2 import VERSION as WEBVIEW2_VERSION
+
+
+# The pinned vlang/gui embeds this upstream file into both GUI executables.
+FEATHERICON_SOURCE = 'https://github.com/feathericon/feathericon/blob/c60fd50debdce9fc6bfda37eda2d7c812e769d03/build/fonts/feathericon.ttf'
+FEATHERICON_SHA = 'd232ac9f45d4116c532fae628993f48bd63df2317215e9332f049c59f39d87c7'
 
 
 def digest(path):
@@ -84,11 +90,14 @@ def record_runtime(msys, stage, libraries):
 
 
 def package(args):
+    if digest(args.toolchain / 'modules/gui/assets/feathericon.ttf') != FEATHERICON_SHA:
+        raise ValueError('Verify the upstream Feathericon font and notice before packaging')
     stage = args.stage
     licenses = stage / 'licenses'
     licenses.mkdir()
     shutil.copy2(args.font, stage)
     shutil.copy2(args.font_license, licenses / 'Noto-OFL.txt')
+    shutil.copy2(args.launcher / 'Feathericon-MIT.txt', licenses / 'Feathericon-MIT.txt')
     assets = {
         'V.txt': 'distribution/v/LICENSE',
         'Mbed-TLS.txt': 'distribution/v/thirdparty/mbedtls/LICENSE',
@@ -115,6 +124,9 @@ def package(args):
         f'vlang/ui {UI_REVISION}\n'
         f'vlang/gui {GUI_REVISION}\n'
         f'vglyph {VGLYPH_REVISION}\n'
+        f'Feathericon {FEATHERICON_SOURCE}\n'
+        f'Feathericon SHA-256 {FEATHERICON_SHA} (licenses/Feathericon-MIT.txt)\n'
+        f'Microsoft.Web.WebView2 {WEBVIEW2_VERSION} (x64 loader)\n'
         + ('Windows x64 D3D11, Media Foundation, official WebView2 (Login QA only)\n'
            'Start-LoginQA.exe -> NiconicoDesktopV-LoginQA.exe\n' if args.login_qa else
         'Windows x64 D3D11, Media Foundation, official WebView2 (normal GUI only)\n'
