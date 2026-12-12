@@ -30,6 +30,16 @@ fn hex_color(token string) ?u32 {
 	return color
 }
 
+// Unknown printable instructions are harmless. Keep the same token grammar
+// at the remote adapter and strict local decoder boundaries.
+pub fn displayable_token(token string) bool {
+	if token.len == 0 || token.len > max_command_bytes { return false }
+	for b in token {
+		if b < 0x21 || b > 0x7e { return false }
+	}
+	return true
+}
+
 fn parse_commands(commands []string) !Style {
 	mut placement := Placement.scrolling
 	mut size := Size.medium
@@ -38,13 +48,8 @@ fn parse_commands(commands []string) !Style {
 		if token.len > max_command_bytes {
 			return ModelError{ kind: .limit_exceeded }
 		}
-		if token.len == 0 {
+		if !displayable_token(token) {
 			return ModelError{ kind: .invalid_input }
-		}
-		for b in token {
-			if b < 0x21 || b > 0x7e {
-				return ModelError{ kind: .invalid_input }
-			}
 		}
 		match token {
 			'naka' { placement = .scrolling }

@@ -139,3 +139,36 @@ fn test_expired_first_signed_watch_is_not_retried_as_a_guest() {
 		assert account_action(.initial_playback, err.reason, .signed_in) == .clear_and_offer_signin
 	}
 }
+
+fn test_two_public_videos_keep_their_own_thread_source_and_result() {
+	client := WatchClient{
+		fetch: fn (cfg http.FetchConfig) !http.Response {
+			assert cfg.header.get(.cookie) == none
+			if cfg.url.contains('/api/watch/v3_guest/') {
+				short := cfg.url.contains('/sm987650001?')
+				assert short || cfg.url.contains('/sm987650002?')
+				return http.Response{
+					status_code: 200
+					body:        if short {
+						watch_fixture
+					} else {
+						watch_fixture.replace('sm987650001', 'sm987650002').replace('synthetic-thread', 'other-synthetic')
+					}
+				}
+			}
+			if cfg.url.ends_with('/v1/threads') {
+				if cfg.data.contains('other-synthetic') {
+					return http.Response{ status_code: 200, body: '{"meta":{"status":200},"data":{"threads":[{"comments":[]}]}}' }
+				}
+				assert cfg.data.contains('synthetic-thread')
+				return http.Response{ status_code: 200, body: '{"meta":{"status":200},"data":{"threads":[{"comments":[{"vposMs":0,"body":"合成"}]}]}}' }
+			}
+			return mock_watch(http.FetchConfig{ ...cfg, url: cfg.url.replace('sm987650002', 'sm987650001') })
+		}
+	}
+	a := client.authorize('sm987650001', '', .economy)!
+	b := client.authorize('sm987650002', '', .economy)!
+	assert client.comment_batch(b).report.state == .empty
+	assert client.comment_batch(a).timeline.len() == 1
+	assert client.comment_batch(b).timeline.len() == 0
+}

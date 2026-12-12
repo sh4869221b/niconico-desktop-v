@@ -121,6 +121,13 @@ fn valid_user_key(key string) bool {
 	return true
 }
 
+// The service adapter can reject one unsuitable body without invalidating
+// unrelated rows. Local JSON still goes through the atomic decoder below.
+pub fn displayable_text(text string) bool {
+	validate_text(text) or { return false }
+	return true
+}
+
 fn validate_text(text string) ! {
 	if text.len > max_text_bytes || text.count('\n') >= max_text_lines {
 		return ModelError{ kind: .limit_exceeded }
