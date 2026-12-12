@@ -5,7 +5,7 @@ on:
     branches: [main]
   push:
     # Dedicated pre-PR artifact ref. Product branches use the pull_request event.
-    branches: [ci/v-gui-first-pr-validation-20261212]
+    branches: [ci/v-gui-first-pr-validation-20261212, qa/v-player-close-integration-ci-62aefcd]
 
 permissions:
   contents: read
@@ -155,6 +155,7 @@ jobs:
           python -X utf8 -B tests/gui_player/windows_debug.py $debugger $exe $font (Join-Path $root 'gui-startup-debug.trace')
 
   windows-zip:
+    if: github.ref != 'refs/heads/qa/v-player-close-integration-ci-62aefcd'
     runs-on: windows-2022
     timeout-minutes: 15
     defaults:
@@ -206,6 +207,7 @@ jobs:
           "ZIP SHA-256: ${{ steps.bundle.outputs.sha256 }}" >> $env:GITHUB_STEP_SUMMARY
 
   linux-texture:
+    if: github.ref != 'refs/heads/qa/v-player-close-integration-ci-62aefcd'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -246,6 +248,7 @@ jobs:
           /usr/bin/python3 -B tests/gui_player/catalog_library.py "$RUNNER_TEMP/NiconicoDesktopV" "$RUNNER_TEMP/NotoSansCJKjp-Regular.otf"
 
   windows-composition:
+    if: github.ref != 'refs/heads/qa/v-player-close-integration-ci-62aefcd'
     runs-on: windows-2022
     timeout-minutes: 14
     defaults:
