@@ -1,0 +1,114 @@
+/* CI-only WASAPI capture scoped to the synthetic player's process tree.
+ * Print scalar counts only. No system mix, device changes or PCM files. */
+#include <windows.h>
+#include <audioclient.h>
+#include <audioclientactivationparams.h>
+#include <mmdeviceapi.h>
+#include <wrl.h>
+#include <cstdio>
+#include <cstdlib>
+
+using Microsoft::WRL::ComPtr;
+using Microsoft::WRL::FtmBase;
+using Microsoft::WRL::Make;
+using Microsoft::WRL::RuntimeClass;
+using Microsoft::WRL::RuntimeClassFlags;
+using Microsoft::WRL::ClassicCom;
+
+class Completion : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
+        IActivateAudioInterfaceCompletionHandler, FtmBase> {
+public:
+    HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HRESULT result = E_PENDING;
+    ComPtr<IAudioClient> client;
+
+    ~Completion() { if (done) CloseHandle(done); }
+
+    HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation *operation) override {
+        ComPtr<IUnknown> activated;
+        HRESULT activation;
+        auto hr = operation->GetActivateResult(&activation, &activated);
+        result = FAILED(hr) ? hr : FAILED(activation) ? activation : activated.As(&client);
+        SetEvent(done);
+        return S_OK;
+    }
+};
+
+static int unavailable(const char *stage, HRESULT hr) {
+    std::printf("unverified: %s HRESULT=0x%08lx\n", stage, static_cast<unsigned long>(hr));
+    return 1;
+}
+
+static int capture(DWORD pid) {
+    auto completion = Make<Completion>();
+    if (!completion || !completion->done) return unavailable("activation event", E_OUTOFMEMORY);
+    AUDIOCLIENT_ACTIVATION_PARAMS params{};
+    params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+    params.ProcessLoopbackParams.TargetProcessId = pid;
+    params.ProcessLoopbackParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+    PROPVARIANT property{};
+    property.vt = VT_BLOB;
+    property.blob.cbSize = sizeof(params);
+    property.blob.pBlobData = reinterpret_cast<BYTE *>(&params);
+    ComPtr<IActivateAudioInterfaceAsyncOperation> operation;
+    auto hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        __uuidof(IAudioClient), &property, completion.Get(), &operation);
+    if (FAILED(hr)) return unavailable("process activation", hr);
+    if (WaitForSingleObject(completion->done, 1000) != WAIT_OBJECT_0)
+        return unavailable("process activation wait", HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+    if (FAILED(completion->result)) return unavailable("process activation result", completion->result);
+    auto client = completion->client;
+    WAVEFORMATEX stereo{WAVE_FORMAT_PCM, 2, 44100, 176400, 4, 16, 0};
+    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 0, 0, &stereo, nullptr);
+    if (FAILED(hr)) return unavailable("process capture initialization", hr);
+    ComPtr<IAudioCaptureClient> input;
+    hr = client->GetService(IID_PPV_ARGS(&input));
+    if (FAILED(hr)) return unavailable("process capture service", hr);
+    hr = client->Start();
+    if (FAILED(hr)) return unavailable("process capture start", hr);
+
+    unsigned frames = 0, nonzero = 0, peak = 0;
+    const auto until = GetTickCount64() + 1200;
+    while (SUCCEEDED(hr) && GetTickCount64() < until) {
+        UINT32 pending;
+        while (SUCCEEDED(hr = input->GetNextPacketSize(&pending)) && pending) {
+            BYTE *buffer;
+            UINT32 count;
+            DWORD flags;
+            hr = input->GetBuffer(&buffer, &count, &flags, nullptr, nullptr);
+            if (FAILED(hr)) break;
+            frames += count;
+            if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && buffer) {
+                const auto *samples = reinterpret_cast<const short *>(buffer);
+                for (UINT32 frame = 0; frame < count; ++frame) {
+                    auto left = static_cast<unsigned>(std::abs(static_cast<int>(samples[2 * frame])));
+                    auto right = static_cast<unsigned>(std::abs(static_cast<int>(samples[2 * frame + 1])));
+                    if (left || right) ++nonzero;
+                    if (left > peak) peak = left;
+                    if (right > peak) peak = right;
+                }
+            }
+            hr = input->ReleaseBuffer(count);
+            if (FAILED(hr)) break;
+        }
+        Sleep(10);
+    }
+    client->Stop();
+    if (FAILED(hr)) return unavailable("process sample retrieval", hr);
+    std::printf("44100 Hz stereo capture_frames=%u nonzero_frames=%u peak_s16=%u\n",
+        frames, nonzero, peak);
+    return nonzero ? 0 : 2;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 1;
+    char *end;
+    DWORD pid = std::strtoul(argv[1], &end, 10);
+    if (!pid || *end) return 1;
+    const auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(hr)) return unavailable("COM", hr);
+    const int result = capture(pid);
+    CoUninitialize();
+    return result;
+}

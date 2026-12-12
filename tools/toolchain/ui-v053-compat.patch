@@ -1,0 +1,106 @@
+diff --git a/extra_draw.v b/extra_draw.v
+index b9532ae..9510e4b 100644
+--- a/extra_draw.v
++++ b/extra_draw.v
+@@ -316,3 +316,3 @@ pub fn create_texture(w int, h int, buf &u8) C.sg_image {
+ 		ptr:  buf
+-		size: usize(sz)
++		size: uint(sz)
+ 	}
+@@ -349,3 +349,3 @@ pub fn update_text_texture(sg_img C.sg_image, w int, h int, buf &u8) {
+ 		ptr:  buf
+-		size: usize(sz)
++		size: uint(sz)
+ 	}
+diff --git a/native_widgets_windows.c.v b/native_widgets_windows.c.v
+index b8be6b0..5828003 100644
+--- a/native_widgets_windows.c.v
++++ b/native_widgets_windows.c.v
+@@ -10,2 +10,3 @@ module ui
+ #flag windows -lcomctl32
++#include <windows.h>
+ 
+@@ -13,6 +14,6 @@ fn C.GetParent(hwnd voidptr) voidptr
+ fn C.CreateWindowExW(ex_style u32, class_name &u16, window_name &u16, style u32, x int, y int, w int, h int, parent voidptr, menu voidptr, instance voidptr, param voidptr) voidptr
+-fn C.DestroyWindow(hwnd voidptr) bool
++fn C.DestroyWindow(hwnd C.HWND)
+ fn C.SetWindowTextW(hwnd voidptr, text &u16) bool
+ fn C.MoveWindow(hwnd voidptr, x int, y int, w int, h int, repaint bool) bool
+-fn C.SendMessageW(hwnd voidptr, msg u32, wparam usize, lparam isize) isize
++fn C.SendMessageW(hwnd voidptr, msg u32, wparam uint, lparam C.ptrdiff_t) C.ptrdiff_t
+ fn C.GetWindowTextW(hwnd voidptr, buf &u16, max_count int) int
+@@ -35,4 +36,4 @@ const bm_setcheck = u32(0x00F1)
+ const bm_getcheck = u32(0x00F0)
+-const bst_checked = usize(0x0001)
+-const bst_unchecked = usize(0x0000)
++const bst_checked = uint(0x0001)
++const bst_unchecked = uint(0x0000)
+ const pbm_setrange32 = u32(0x0406)
+@@ -153,4 +154,4 @@ pub fn (mut nw NativeWidgets) create_progressbar(x int, y int, w int, h int, min
+ 		y, w, h, nw.parent_handle, unsafe { nil }, unsafe { nil }, unsafe { nil })
+-	C.SendMessageW(handle, pbm_setrange32, usize(int(min)), isize(int(max)))
+-	C.SendMessageW(handle, pbm_setpos, usize(int(val)), 0)
++	C.SendMessageW(handle, pbm_setrange32, uint(int(min)), int(max))
++	C.SendMessageW(handle, pbm_setpos, uint(int(val)), 0)
+ 	return NativeWidget{
+@@ -162,3 +163,3 @@ pub fn (nw &NativeWidgets) update_progressbar(nwidget &NativeWidget, x int, y in
+ 	C.MoveWindow(nwidget.handle, x, y, w, h, true)
+-	C.SendMessageW(nwidget.handle, pbm_setpos, usize(int(val)), 0)
++	C.SendMessageW(nwidget.handle, pbm_setpos, uint(int(val)), 0)
+ }
+@@ -218,5 +219,5 @@ pub fn (mut nw NativeWidgets) create_slider(x int, y int, w int, h int, orientat
+ 		nw.parent_handle, unsafe { nil }, unsafe { nil }, unsafe { nil })
+-	C.SendMessageW(handle, tbm_setrangemin, usize(0), isize(int(min)))
+-	C.SendMessageW(handle, tbm_setrangemax, usize(0), isize(int(max)))
+-	C.SendMessageW(handle, tbm_setpos_tb, usize(1), isize(int(val)))
++	C.SendMessageW(handle, tbm_setrangemin, 0, int(min))
++	C.SendMessageW(handle, tbm_setrangemax, 0, int(max))
++	C.SendMessageW(handle, tbm_setpos_tb, 1, int(val))
+ 	return NativeWidget{
+@@ -236,6 +237,6 @@ pub fn (mut nw NativeWidgets) create_dropdown(x int, y int, w int, h int, items
+ 	for item in items {
+-		C.SendMessageW(handle, cb_addstring, usize(0), isize(item.to_wide()))
++		C.SendMessageW(handle, cb_addstring, 0, int(item.to_wide()))
+ 	}
+ 	if selected >= 0 {
+-		C.SendMessageW(handle, cb_setcursel, usize(selected), 0)
++		C.SendMessageW(handle, cb_setcursel, uint(selected), 0)
+ 	}
+@@ -256,6 +257,6 @@ pub fn (mut nw NativeWidgets) create_listbox(x int, y int, w int, h int, items [
+ 	for item in items {
+-		C.SendMessageW(handle, lb_addstring, usize(0), isize(item.to_wide()))
++		C.SendMessageW(handle, lb_addstring, 0, int(item.to_wide()))
+ 	}
+ 	if selected >= 0 {
+-		C.SendMessageW(handle, lb_setcursel, usize(selected), 0)
++		C.SendMessageW(handle, lb_setcursel, uint(selected), 0)
+ 	}
+@@ -334,3 +335,3 @@ pub fn (nw &NativeWidgets) textfield_get_text(nwidget &NativeWidget) string {
+ pub fn (nw &NativeWidgets) checkbox_is_checked(nwidget &NativeWidget) bool {
+-	return C.SendMessageW(nwidget.handle, bm_getcheck, 0, 0) == isize(bst_checked)
++	return C.SendMessageW(nwidget.handle, bm_getcheck, 0, 0) == int(bst_checked)
+ }
+@@ -339,3 +340,3 @@ pub fn (nw &NativeWidgets) radio_get_selected(nwidget &NativeWidget) int {
+ 	// Simplified: check the first radio button only. Full implementation would track all handles.
+-	if C.SendMessageW(nwidget.handle, bm_getcheck, 0, 0) == isize(bst_checked) {
++	if C.SendMessageW(nwidget.handle, bm_getcheck, 0, 0) == int(bst_checked) {
+ 		return 0
+@@ -358,3 +359,3 @@ pub fn (nw &NativeWidgets) listbox_get_selected(nwidget &NativeWidget) int {
+ pub fn (nw &NativeWidgets) switch_is_open(nwidget &NativeWidget) bool {
+-	return C.SendMessageW(nwidget.handle, bm_getcheck, 0, 0) == isize(bst_checked)
++	return C.SendMessageW(nwidget.handle, bm_getcheck, 0, 0) == int(bst_checked)
+ }
+@@ -362,3 +363,3 @@ pub fn (nw &NativeWidgets) switch_is_open(nwidget &NativeWidget) bool {
+ pub fn (nw &NativeWidgets) remove_widget(nwidget &NativeWidget) {
+-	C.DestroyWindow(nwidget.handle)
++	C.DestroyWindow(C.HWND(nwidget.handle))
+ }
+diff --git a/ui.v b/ui.v
+index 54c441d..72fcc98 100644
+--- a/ui.v
++++ b/ui.v
+@@ -209,3 +209,3 @@ pub fn run(window &Window) {
+ 		if mut gui.dd is DrawDeviceContext {
+-			gui.dd.run()
++			gui.gg.run()
+ 		}

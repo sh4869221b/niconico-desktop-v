@@ -1,0 +1,168 @@
+name: V Windows Media Foundation prototype
+
+on:
+  push:
+    branches: [feat/v053-media-foundation-backend-20261209, feat/v053-official-login-20261209, feat/v053-comment-follow-20261210, feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210, feat/v-gui-player-parity-20261211]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Pin V and the UI
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected source revision' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value 'C:\mingw64\bin'
+          python -B tools/toolchain/development.py setup
+
+      - name: Build and verify backend selection
+        id: validation
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tool = 'tools/toolchain/development.py'
+          python -B $tool v -- -cc gcc test modules/playback modules/niconico/session_test.v modules/niconico/watch_test.v modules/localvod/windows_paths_test.v
+          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+          $flags = @('-no-prod-options', '-arch', 'amd64', '-cflags', '-O3 -fno-lto -fno-strict-aliasing -fwrapv', '-gc', 'boehm')
+          python -B $tool build --d3d11 --output $exe -- @flags -d mf_ui_probe -d official_signin -d official_signin_probe -d watch_ui_probe
+
+      - name: Exercise isolated WebView2 with an offline page
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+          $result = Join-Path $env:RUNNER_TEMP 'official-login-check.txt'
+          python -X utf8 -c "import subprocess,sys; from pathlib import Path; r=subprocess.run([sys.argv[1], '--official-login-check', sys.argv[2]], timeout=40); p=Path(sys.argv[2]); print(p.read_text(encoding='utf-8') if p.exists() else 'No WebView2 status'); sys.exit(r.returncode)" $exe $result
+
+      - name: Verify an isolated persistent WebView2 profile across process exits
+        if: github.ref_name == 'feat/v053-official-login-20261209'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+          foreach ($mode in @('write', 'read')) {
+            $result = Join-Path $env:RUNNER_TEMP "profile-$mode.txt"
+            python -X utf8 -c "import subprocess,sys; from pathlib import Path; r=subprocess.run([sys.argv[1], '--synthetic-profile-' + sys.argv[2], sys.argv[3]], timeout=38); p=Path(sys.argv[3]); print(sys.argv[2] + ': ' + (p.read_text(encoding='utf-8') if p.exists() else 'no WebView2 status')); sys.exit(r.returncode)" $exe $mode $result
+          }
+          Write-Output 'Persisted isolated synthetic WebView2 value across two app and browser processes; probe profile removed'
+
+      - name: Generate independent normal MP4 controls
+        id: fixtures
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
+          if ((Get-FileHash $font -Algorithm SHA256).Hash -ine '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5') { throw 'Unexpected font' }
+          $archive = Join-Path $root 'ffmpeg.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Unexpected FFmpeg' }
+          7z x $archive "-o$root" -y
+          $ffmpeg = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
+          $video = 'testsrc2=size=640x360:rate=25:duration=8'
+          & $ffmpeg -nostdin -v error -f lavfi -i $video -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=8' -c:v libx264 -pix_fmt yuv420p -c:a aac -ac 2 -shortest -movflags +faststart (Join-Path $root 'with-audio.mp4')
+          & $ffmpeg -nostdin -v error -f lavfi -i $video -c:v libx264 -pix_fmt yuv420p -an -movflags +faststart (Join-Path $root 'video-only.mp4')
+
+      - name: Exercise video-only Windows GUI control
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
+          $root = $env:RUNNER_TEMP
+          python -B tests/standard_vod/windows_mf_gui.py (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'video-only.mp4')
+
+      - name: Independently exercise the audio-and-video Windows GUI
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
+          $root = $env:RUNNER_TEMP
+          python -B tests/standard_vod/windows_mf_gui.py --audio (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'with-audio.mp4')
+
+      - name: Compile optional process-scoped WASAPI probe
+        if: always() && steps.validation.outcome == 'success'
+        continue-on-error: true
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual C++ tools not found for optional probe' }
+          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          $probe = Join-Path $env:RUNNER_TEMP 'process-audio.exe'
+          $obj = Join-Path $env:RUNNER_TEMP 'process-audio.obj'
+          $command = 'call "{0}" -arch=x64 && cl /nologo /EHsc /O2 /Fo"{1}" /Fe"{2}" tests\standard_vod\windows_process_audio.cpp ole32.lib mmdevapi.lib' -f $dev, $obj, $probe
+          cmd.exe /d /c $command
+          if ($LASTEXITCODE -ne 0) { throw 'Optional WASAPI probe build failed' }
+
+      - name: Search and play separately tracked synthetic HLS in Windows
+        id: watch
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
+          $root = $env:RUNNER_TEMP
+          python -B tests/standard_vod/windows_watch_gui.py (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'service-watch') --audio-probe (Join-Path $root 'process-audio.exe')
+
+      - name: Try the direct anonymous watch and HLS grant
+        if: always() && github.ref_name == 'feat/v053-official-login-20261209' && steps.validation.outcome == 'success'
+        run: |
+          python -B tools/toolchain/development.py v -- -cc gcc -o (Join-Path $env:RUNNER_TEMP 'guest-probe.exe') tests/standard_vod/windows_guest_probe.v
+          if ($LASTEXITCODE -ne 0) { throw 'Guest probe compilation failed' }
+          & (Join-Path $env:RUNNER_TEMP 'guest-probe.exe')
+          if ($LASTEXITCODE -eq 3) {
+            python -B tests/standard_vod/windows_direct_https.py
+          } elseif ($LASTEXITCODE -ne 0) {
+            throw 'Guest probe failed'
+          }
+
+      - name: Build and once launch the ordinary Windows package
+        id: ordinary
+        if: always() && (github.ref_name == 'feat/v053-official-login-20261209' || github.ref_name == 'feat/v053-comment-follow-20261210') && steps.validation.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.watch.outcome == 'success'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $stage = Join-Path $env:RUNNER_TEMP 'portable-v'
+          New-Item -ItemType Directory $stage | Out-Null
+          $toolchain = '.toolchain/v0.5.3'
+          $exe = Join-Path $stage 'NiconicoDesktopV.exe'
+          python -B tools/toolchain/development.py build --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'NotoSansCJKjp-Regular.otf') $stage
+          Copy-Item docs/windows-portable-check.md (Join-Path $stage 'README.md')
+          $licenses = Join-Path $stage 'licenses'
+          New-Item -ItemType Directory $licenses | Out-Null
+          Copy-Item "$toolchain/distribution/v/LICENSE" (Join-Path $licenses 'V.txt')
+          Copy-Item "$toolchain/modules/ui/LICENSE" (Join-Path $licenses 'vlang-ui.txt')
+          Copy-Item "$toolchain/distribution/v/thirdparty/mbedtls/LICENSE" (Join-Path $licenses 'Mbed-TLS.txt')
+          Move-Item (Join-Path $stage 'WebView2-LICENSE.txt'), (Join-Path $stage 'WebView2-NOTICE.txt') $licenses
+          $ofl = Join-Path $licenses 'Noto-OFL.txt'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/LICENSE' -OutFile $ofl
+          if ((Get-FileHash $ofl -Algorithm SHA256).Hash -ine '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2') { throw 'Unexpected font license' }
+          @("Source $env:GITHUB_SHA", 'Official V 0.5.3 and pinned official V UI; D3D11; Windows Media Foundation; production WebView2') | Set-Content -Encoding utf8 (Join-Path $stage 'BUILD.txt')
+          python -B tests/standard_vod/windows_portable_smoke.py $exe
+          Get-ChildItem $stage -Recurse -File | Sort-Object FullName | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant(), $_.FullName.Substring($stage.Length + 1)
+          } | Set-Content -Encoding utf8 (Join-Path $stage 'SHA256SUMS.txt')
+          Write-Output "Ordinary executable SHA-256 $((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant())"
+
+      - name: Publish exact-source Windows verification package
+        if: always() && steps.ordinary.outcome == 'success'
+        id: portable
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: NiconicoDesktopV-win-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/portable-v/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Report package digest
+        if: always() && steps.portable.outcome == 'success'
+        run: |
+          "Windows portable package: ${{ steps.portable.outputs.artifact-url }}" >> $env:GITHUB_STEP_SUMMARY
+          "Artifact SHA-256: ${{ steps.portable.outputs.artifact-digest }}" >> $env:GITHUB_STEP_SUMMARY
