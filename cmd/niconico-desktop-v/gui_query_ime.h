@@ -10,49 +10,88 @@
 // Per catalog HWND, on the Sokol window thread. The GUI window owns the
 // callback target for the lifetime of the native window.
 typedef bool (*NicoImeEvent)(void *, int, unsigned short *, int, int);
+typedef bool (*NicoImeLocate)(void *, int, void *);
 enum { NICO_IME_TARGET, NICO_IME_MARK, NICO_IME_RESULT, NICO_IME_CLEAR, NICO_IME_PLACE };
 typedef struct {
     void *window;
     NicoImeEvent event;
+    NicoImeLocate locate;
     bool active, result;
     RECT caret;
 } NicoQueryIme;
 
 static LRESULT CALLBACK nico_query_subclass(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 
+// GetWindowSubclass requires a comctl32 v6 manifest. Keep the catalog's
+// window-local state accessible on the default Windows activation context.
+static const WCHAR nico_ime_property[] = L"NicoDesktopV.QueryIME";
 static NicoQueryIme *nico_query_ime(HWND hwnd) {
-    DWORD_PTR ref;
-    return GetWindowSubclass(hwnd, nico_query_subclass, 1, &ref) ? (NicoQueryIme *)ref : NULL;
+    return (NicoQueryIme *)GetPropW(hwnd, nico_ime_property);
 }
 
-static bool nico_ime_attach(HWND hwnd, void *window, NicoImeEvent event) {
+static bool nico_ime_attach(HWND hwnd, void *window, NicoImeEvent event, NicoImeLocate locate) {
+    if (!hwnd || nico_query_ime(hwnd)) return false;
     NicoQueryIme *ime = (NicoQueryIme *)calloc(1, sizeof *ime);
     if (!ime) return false;
     ime->window = window;
     ime->event = event;
-    if (SetWindowSubclass(hwnd, nico_query_subclass, 1, (DWORD_PTR)ime)) return true;
+    ime->locate = locate;
+    if (SetPropW(hwnd, nico_ime_property, (HANDLE)ime)) {
+        if (SetWindowSubclass(hwnd, nico_query_subclass, 1, (DWORD_PTR)ime)) return true;
+        RemovePropW(hwnd, nico_ime_property);
+    }
     free(ime);
     return false;
 }
 
 // Convert the GUI's scrolled logical caret into the HWND's actual client space.
 // Use the current dimensions so a DPI or monitor change needs no fixed scale.
-static void nico_ime_position(HWND hwnd, int x, int y, int line, int width, int height) {
-    NicoQueryIme *ime = nico_query_ime(hwnd);
+typedef struct { HWND hwnd; RECT caret, field; } NicoImeBounds;
+
+static bool nico_ime_bounds(NicoImeBounds *b, int x, int y, int line, int width, int height,
+                            int fx, int fy, int fw, int fh) {
     RECT area;
-    if (!ime || !ime->active || width <= 0 || height <= 0 || line <= 0 ||
-        !GetClientRect(hwnd, &area) || area.right <= 0 || area.bottom <= 0) return;
+    if (width <= 0 || height <= 0 || line <= 0 || fw <= 0 || fh <= 0 ||
+        !GetClientRect(b->hwnd, &area) || area.right <= 0 || area.bottom <= 0) return false;
+    SetRect(&b->field, MulDiv(fx, area.right, width), MulDiv(fy, area.bottom, height),
+            MulDiv(fx + fw, area.right, width), MulDiv(fy + fh, area.bottom, height));
+    if (!IntersectRect(&b->field, &area, &b->field)) return false;
     int left = MulDiv(x, area.right, width), top = MulDiv(y, area.bottom, height);
-    RECT caret = {left, top, left + 1, MulDiv(y + line, area.bottom, height)};
-    if (EqualRect(&ime->caret, &caret)) return;
+    if (left < b->field.left) left = b->field.left;
+    if (left >= b->field.right) left = b->field.right - 1;
+    SetRect(&b->caret, left, top, left + 1, MulDiv(y + line, area.bottom, height));
+    return IntersectRect(&b->caret, &b->caret, &b->field) != 0;
+}
+
+// IMR_QUERYCHARPOSITION uses composition-relative UTF-16 offsets and screen
+// coordinates. ImmSetCandidateWindow instead expects client coordinates.
+static bool nico_ime_query(HWND hwnd, NicoQueryIme *ime, IMECHARPOSITION *pos) {
+    NicoImeBounds b = {.hwnd = hwnd};
+    POINT origin = {0};
+    if (!pos || pos->dwSize < sizeof *pos || pos->dwCharPos > 65536 ||
+        !ime->locate(ime->window, (int)pos->dwCharPos, &b) || !ClientToScreen(hwnd, &origin))
+        return false;
+    pos->pt.x = origin.x + b.caret.left;
+    pos->pt.y = origin.y + b.caret.top;
+    pos->cLineHeight = b.caret.bottom - b.caret.top;
+    pos->rcDocument = b.field;
+    OffsetRect(&pos->rcDocument, origin.x, origin.y);
+    return true;
+}
+
+static void nico_ime_position(HWND hwnd) {
+    NicoQueryIme *ime = nico_query_ime(hwnd);
+    NicoImeBounds b = {.hwnd = hwnd};
+    if (!ime || !ime->active || !ime->locate(ime->window, -1, &b) ||
+        EqualRect(&ime->caret, &b.caret)) return;
     HIMC context = ImmGetContext(hwnd);
     if (!context) return;
     CANDIDATEFORM form = {0};
     form.dwStyle = CFS_EXCLUDE;
-    form.ptCurrentPos.x = left;
-    form.ptCurrentPos.y = top;
-    form.rcArea = caret;
-    ime->caret = caret;
+    form.ptCurrentPos.x = b.caret.left;
+    form.ptCurrentPos.y = b.caret.top;
+    form.rcArea = b.caret;
+    ime->caret = b.caret;
     ImmSetCandidateWindow(context, &form);
     ImmReleaseContext(hwnd, context);
 }
@@ -110,11 +149,17 @@ static LRESULT CALLBACK nico_query_subclass(HWND hwnd, UINT msg, WPARAM wp, LPAR
     switch (msg) {
     case WM_NCDESTROY:
         RemoveWindowSubclass(hwnd, nico_query_subclass, id);
+        RemovePropW(hwnd, nico_ime_property);
         free(ime);
         break;
     case WM_KILLFOCUS:
     case WM_LBUTTONDOWN:
         if (ime->active) nico_ime_cancel(hwnd);
+        break;
+    case WM_IME_REQUEST:
+        if (wp == IMR_QUERYCHARPOSITION && GetFocus() == hwnd &&
+            ime->event(ime->window, NICO_IME_TARGET, NULL, 0, 0))
+            return nico_ime_query(hwnd, ime, (IMECHARPOSITION *)lp);
         break;
     case WM_IME_SETCONTEXT:
         if (wp && ime->event(ime->window, NICO_IME_TARGET, NULL, 0, 0))
