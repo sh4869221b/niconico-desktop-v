@@ -79,10 +79,14 @@ fn (mut desktop Desktop) poll_catalog_stream() bool {
 	}
 	if job := player.comments_job {
 		select {
-			timeline := <-job {
+			batch := <-job {
 				player.comments_job = none
-				player.gui.send(GuiWatchCommand{ kind: 'comments', comments: gui_watch_comment_batch(timeline) })
-				player.view.log('service-comments ${timeline.len()}')
+				player.gui.send(GuiWatchCommand{
+					kind: 'comments'
+					comment_report: batch.report
+					comments: gui_watch_comment_batch(batch.timeline)
+				})
+				player.view.log('service-comments ${batch.timeline.len()}')
 			}
 			else {
 			}

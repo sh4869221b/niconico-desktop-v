@@ -514,6 +514,8 @@ fn gui_foundation_comments(mut view GuiFoundation, width f32, height f32, mut wi
 		content:  [
 			gui_japanese(if view.watch == unsafe { nil } && (view.player.trace != none || view.preview) {
 				'合成コメント'
+			} else if view.watch != unsafe { nil } {
+				view.watch.comment_heading
 			} else {
 				'コメント一覧'
 			}, 18, gui.theme().text_style.color),

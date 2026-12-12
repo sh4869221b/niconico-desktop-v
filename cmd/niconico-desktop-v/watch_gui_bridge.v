@@ -2,6 +2,7 @@ module main
 
 import danmaku
 import json2
+import niconico
 
 // V 0.5.3's Windows os.Process creates a 64 KiB anonymous stdin pipe.
 // An acknowledgement is required before sending the next smaller packet.
@@ -19,6 +20,7 @@ struct GuiWatchCommand {
 	relay string
 	resume ?ResumeStream
 	comments []GuiWatchComment
+	comment_report niconico.CommentReport
 }
 
 struct GuiWatchComment {

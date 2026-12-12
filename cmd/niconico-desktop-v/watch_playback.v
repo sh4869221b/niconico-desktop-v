@@ -30,7 +30,7 @@ mut:
 	view &FoundationView = &FoundationView{}
 	panel &ui.SubWindow = unsafe { nil }
 	job ?chan ProviderWatchResult
-	comments_job ?chan danmaku.Timeline
+	comments_job ?chan niconico.CommentBatch
 	saved_comment_view ?ManualCommentView
 	resume ?ResumeStream
 	video string
@@ -111,6 +111,8 @@ fn (mut player WatchPlayback) reset(window &ui.Window) {
 	player.reset_stream()
 	follow := player.video == '' || player.view.comments.model.following()
 	player.view.comments.set_comment_timeline(window, danmaku.Timeline{}, follow)
+	mut heading := window.get_or_panic[ui.Label]('comments-heading')
+	heading.set_text('コメント')
 }
 
 fn (mut desktop Desktop) close_service_player(button &ui.Button) {
@@ -244,7 +246,7 @@ fn (mut player WatchPlayback) request_watch(client niconico.WatchClient, cookie 
 }
 
 fn (mut player WatchPlayback) queue_watch_comments(client niconico.WatchClient, source niconico.AuthorizedStream) {
-	job := chan danmaku.Timeline{cap: 1}
+	job := chan niconico.CommentBatch{cap: 1}
 	player.comments_job = job
 	spawn request_service_comments(client, source, job)
 }
@@ -262,9 +264,8 @@ fn request_service_stream(client niconico.WatchClient, video string, cookie stri
 }
 
 fn request_service_comments(client niconico.WatchClient, source niconico.AuthorizedStream,
-	job chan danmaku.Timeline) {
-	timeline := client.stream_comments(source) or { danmaku.Timeline{} }
-	job <- timeline
+	job chan niconico.CommentBatch) {
+	job <- client.comment_batch(source)
 }
 
 fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
@@ -293,11 +294,13 @@ fn (mut desktop Desktop) poll_service_player(window &ui.Window) {
 	}
 	if job := player.comments_job {
 		select {
-			timeline := <-job {
+			batch := <-job {
 				player.comments_job = none
-				player.apply_service_comments(window, timeline)
+				player.apply_service_comments(window, batch.timeline)
+				mut heading := window.get_or_panic[ui.Label]('comments-heading')
+				heading.set_text(comment_heading(batch.report, 'コメント'))
 				if player.view.trace != none {
-					player.view.log('service-comments ${timeline.len()}')
+					player.view.log('service-comments ${batch.timeline.len()}')
 				}
 			}
 			else {}

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from windows_mf_gui import Probe, check_fullscreen, choose_speed, region_colors
 from windows_presentation import Desktop
 from windows_visitor import decoys, verify_decoys
-from windows_watch_gui import CUE_TIMES, VIDEO_ID, media, upstream, wheel_down
+from windows_watch_gui import CUE_TIMES, SECOND_VIDEO, VIDEO_ID, media, upstream, wheel_down
 
 
 def has_rows(probe, label, count):
@@ -186,6 +186,36 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
                 catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 2))
                 print('Visitor guest-only search, D3D11 HLS, audio track, comments, memory NG 60 -> 40 -> 60',
                       flush=True)
+                assert player.rows('service-comment-result') == [['0', '0', '0', '1', '60']]
+                player_trace.rename(work / 'reopened-player.trace')
+                # A large cumulative counter is not a promise that any rows
+                # were returned. Each quality change starts a fresh generation.
+                tile = catalog.until(lambda: next((row for row in reversed(catalog.rows('catalog-card'))
+                                                   if row[0] == SECOND_VIDEO), None))
+                desk.user.SetForegroundWindow(catalog_hwnd)
+                desk.click(catalog_hwnd, *map(int, tile[1:3]))
+                catalog.until(lambda: has_rows(catalog, 'gui-child', 3))
+                second = SimpleNamespace(pid=int(catalog.rows('gui-child')[-1][0]))
+                hwnd = catalog.until(lambda: desk.window(second))
+                desk.user.SetForegroundWindow(hwnd)
+                buttons = player.until(lambda: next(iter(player.rows('service-gui-controls')), None))
+                expected_reports = [['1', '0', '2', '1', '0'], ['22', '403', '2', '0', '0'],
+                                    ['3', '0', '2', '1', '2']]
+                for i, expected in enumerate(expected_reports, 1):
+                    if i > 1:
+                        desk.click(hwnd, *map(int, buttons[2:4]))
+                    player.until(lambda: has_rows(player, 'service-comment-result', i))
+                    assert player.rows('service-comment-result') == expected_reports[:i]
+                    frames = len(player.rows('mf-frame'))
+                    player.until(lambda: has_rows(player, 'mf-frame', frames + 4))
+                    assert not player.rows('service-watch-failure')
+                    player.until(lambda: ng_state([0, 0, -1, 0]) if i < 3 else
+                                 any(row[3] == '2' for row in player.rows('mf-ng')) or None)
+                assert requests.count('other-comments') == 3 and 'signed-watch' not in requests
+                desk.post(hwnd, 0x0010)
+                catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 3))
+                print('Second guest video: empty C01, HTTP C22/403, mixed C03 with two valid rows; MF kept rendering',
+                      flush=True)
                 return
             controls = player.until(lambda: ng_state([0, 1, -1, 40]))
             assert player.rows('service-comments') == [['60']]
@@ -324,7 +354,7 @@ def main():
         # Also exercise the split Japanese batch with the guest endpoint.
         # Setting signed=True here would change the required cookie and watch route.
         with upstream(files, denied=denied, signed=signed, catalog=True,
-                      long_comments=args.visitor) as (port, requests, pairs):
+                      long_comments=args.visitor, two_videos=args.visitor and not denied) as (port, requests, pairs):
             exercise(args.app, args.font, case, port, requests, pairs, denied=denied, signed=signed,
                      visitor=args.visitor)
 

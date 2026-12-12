@@ -17,6 +17,7 @@ struct GuiWatchChild {
 	read_pipe voidptr
 	write_pipe voidptr
 mut:
+	comment_heading string = 'コメント一覧'
 	generation u64
 	video string
 	title string
@@ -109,11 +110,21 @@ fn gui_apply_watch_commands(mut view GuiFoundation, mut window gui.Window) {
 					gui_open_watch_session(mut view)
 				}
 				'comments' {
-					timeline := gui_watch_decode_comments(cmd.comments) or { return }
+					timeline := gui_watch_decode_comments(cmd.comments) or {
+						child.comment_heading = 'コメント取得失敗 C41'
+						window.update_window()
+						return
+					}
 					gui_install_watch_comments(mut view, timeline)
+					child.comment_heading = comment_heading(cmd.comment_report, 'コメント一覧')
 					view.player.log('service-comments ${timeline.len()}')
+					$if watch_ui_probe ? {
+						r := cmd.comment_report
+						view.player.log('service-comment-result ${int(r.state)} ${r.status} ${r.targets} ${r.threads} ${timeline.len()}')
+					}
 				}
 				'failure' {
+					child.comment_heading = 'コメント一覧'
 					view.player.clear()
 					view.player.failure = cmd.message
 					child.requesting = false
@@ -145,6 +156,7 @@ fn gui_prepare_watch(mut view GuiFoundation, mut window gui.Window, command GuiW
 		view.speed_index = normal_speed_index
 		view.speed_notice = ''
 	}
+	child.comment_heading = 'コメント取得中…'
 	child.restore_scroll = none
 	view.comment_scroll_target = none
 	view.comment_scroll_pending = true

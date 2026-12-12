@@ -19,6 +19,7 @@ from windows_presentation import Desktop
 
 
 VIDEO_ID = 'sm987650001'
+SECOND_VIDEO = 'sm987650002'
 TITLE = 'Synthetic search and watch'
 CUE_TIMES = [start + i * 12 for start in (100, 2530, 3750, 5270, 6490) for i in range(12)]
 ART_HOST = 'nicovideo.cdn.nimg.jp'
@@ -92,7 +93,7 @@ def media(ffmpeg, root):
 
 
 @contextmanager
-def upstream(files, denied=False, signed=False, catalog=False, long_comments=False):
+def upstream(files, denied=False, signed=False, catalog=False, long_comments=False, two_videos=False):
     requests = []
     pairs = []
 
@@ -121,7 +122,9 @@ def upstream(files, denied=False, signed=False, catalog=False, long_comments=Fal
         def do_GET(self):
             path = urlsplit(self.path).path
             watch_variant = 'v3' if signed else 'v3_guest'
-            watch_path = f'/fixture/www.nicovideo.jp/api/watch/{watch_variant}/{VIDEO_ID}'
+            alternate = two_videos and path.endswith('/' + SECOND_VIDEO)
+            media_id = SECOND_VIDEO if alternate else VIDEO_ID
+            watch_path = f'/fixture/www.nicovideo.jp/api/watch/{watch_variant}/{media_id}'
             if path != watch_path and self.headers.get('Cookie', '').startswith('user_session='):
                 return self.send_error(400)
             if path == '/fixture/snapshot.search.nicovideo.jp/api/v2/snapshot/video/contents/search':
@@ -131,6 +134,10 @@ def upstream(files, denied=False, signed=False, catalog=False, long_comments=Fal
                     requests.append('catalog:' + ':'.join(query.get(key, [''])[0] for key in
                                                           ('_sort', '_offset', 'targets')))
                     code, total, rows = catalog_snapshot(query)
+                    if two_videos:
+                        for video in rows:
+                            if video['contentId'] == SECOND_VIDEO:
+                                video['commentCounter'] = 5_700_000
                     body = {'meta': {'status': code, 'totalCount': total}, 'data': rows}
                     return self.send(code, json.dumps(body).encode(), 'application/json')
                 data = {'meta': {'status': 200, 'totalCount': 1},
@@ -163,8 +170,9 @@ def upstream(files, denied=False, signed=False, catalog=False, long_comments=Fal
                 requests.append('signed-watch' if signed else 'guest')
                 if denied:
                     return self.api({}, 403)
+                targets = [{'id': '123', 'fork': 'main'}, {'id': '456', 'fork': 'owner'}] if alternate else []
                 return self.api({
-                    'video': {'id': VIDEO_ID, 'title': TITLE},
+                    'video': {'id': media_id, 'title': TITLE},
                     'client': {'watchTrackId': 'fixture'},
                     'media': {'domand': {
                         'videos': [{'id': 'v-high', 'isAvailable': True, 'qualityLevel': 100},
@@ -174,7 +182,8 @@ def upstream(files, denied=False, signed=False, catalog=False, long_comments=Fal
                         'accessRightKey': 'fixture-key',
                     }},
                     'comment': {'nvComment': {'server': 'https://public.nvcomment.nicovideo.jp',
-                                               'threadKey': 'fixture-thread', 'params': {'targets': []}}},
+                                               'threadKey': 'other-thread' if alternate else 'fixture-thread',
+                                               'params': {'targets': targets}}},
                 })
             name = path.removeprefix('/fixture/delivery.domand.nicovideo.jp/')
             if name in files:
@@ -188,14 +197,33 @@ def upstream(files, denied=False, signed=False, catalog=False, long_comments=Fal
         def do_POST(self):
             path = urlsplit(self.path).path
             payload = self.rfile.read(int(self.headers.get('Content-Length', '0')))
-            if path == f'/fixture/nvapi.nicovideo.jp/v1/watch/{VIDEO_ID}/access-rights/hls':
+            if path == f'/fixture/nvapi.nicovideo.jp/v1/watch/{VIDEO_ID}/access-rights/hls' or (
+                    two_videos and path == f'/fixture/nvapi.nicovideo.jp/v1/watch/{SECOND_VIDEO}/access-rights/hls'):
                 expected = 'user_session=synthetic-watch-session' if signed else None
                 if self.headers.get('X-Access-Right-Key') != 'fixture-key' or self.headers.get('Cookie') != expected:
                     return self.send_error(403)
                 pairs.append(json.loads(payload)['outputs'])
                 return self.api({'contentUrl': 'https://delivery.domand.nicovideo.jp/master.m3u8'}, 201, True)
             if path == '/fixture/public.nvcomment.nicovideo.jp/v1/threads':
-                if self.headers.get('Cookie') or json.loads(payload)['threadKey'] != 'fixture-thread':
+                request = json.loads(payload)
+                if self.headers.get('Cookie') or self.headers.get('Authorization'):
+                    return self.send_error(403)
+                if two_videos and request['threadKey'] == 'other-thread':
+                    if request['params'] != {'language': 'ja-jp', 'targets': [
+                            {'id': '123', 'fork': 'main'}, {'id': '456', 'fork': 'owner'}]}:
+                        return self.send_error(400)
+                    requests.append('other-comments')
+                    attempt = requests.count('other-comments')
+                    if attempt == 1:
+                        return self.api({'threads': [{'comments': []}]})
+                    if attempt == 2:
+                        return self.api({}, 403)
+                    return self.api({'threads': [{'comments': [
+                        {'vposMs': 0, 'body': '合成A', 'commands': ['ue', 'non printable']},
+                        {'vposMs': 100, 'body': 'invalid\rrow'},
+                        {'vposMs': 180, 'body': '合成B', 'commands': ['yellow']},
+                    ]}]})
+                if request['threadKey'] != 'fixture-thread':
                     return self.send_error(403)
                 requests.append('comments')
                 changed = requests.count('comments') >= 3
