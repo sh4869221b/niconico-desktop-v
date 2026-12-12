@@ -39,5 +39,9 @@ fn launch() !int {
 	child.run()
 	defer { child.close() }
 	child.wait()
-	return child.code
+	if child.code != 0 {
+		eprintln('Login QA: 起動または処理を中止しました [${child.code}]')
+		return 1
+	}
+	return 0
 }

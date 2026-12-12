@@ -1,6 +1,6 @@
 # Windows x64 公式ログイン専用 QA 版
 
-この検証用 ZIP は、V 版の通常カタログと公式 WebView2 のログイン画面を専用の保存先で起動します。対象は Windows 10/11 x64、ローカル NTFS、WebView2 Runtime 導入済みの環境です。
+この検証用 ZIP は、V 版の通常カタログと公式 WebView2 のログイン画面を専用の保存先で起動します。対象は Windows 10/11 x64、標準の AppData\Local を使うローカル NTFS、WebView2 Runtime 導入済みの環境です。
 
 1. Actions の ZIP の SHA-256 を確認し、新しい空のローカルフォルダーに展開します。既存版のフォルダー、同期フォルダー、共有フォルダーは避けます。
 2. **Start-LoginQA.exe** を引数なしで起動し、タイトルが **Niconico Desktop V - Login QA** であることを確認します。初回は「設定」で未ログイン表示を確認します。ログイン済み、保存先の警告、起動失敗があればそこで終了します。
