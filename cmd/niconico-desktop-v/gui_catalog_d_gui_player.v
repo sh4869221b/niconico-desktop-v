@@ -64,7 +64,7 @@ fn run_gui_catalog(font string, mut desktop Desktop) {
 		account_fixture: catalog_account_fixture(desktop)
 	}
 	mut window := gui.window(
-		title:        'Niconico Desktop V'
+		title:        if visitor_build() { 'Niconico Desktop V - Visitor' } else { 'Niconico Desktop V' }
 		width:        1020
 		height:       710
 		state:        state

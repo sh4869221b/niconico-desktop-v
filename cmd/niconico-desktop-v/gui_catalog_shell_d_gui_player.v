@@ -35,7 +35,8 @@ struct CatalogSearchView {
 
 fn gui_catalog_panel_button(catalog &GuiCatalog, panel CatalogPanel, focus u32, text string,
 	id string) gui.View {
-	enabled := catalog.panel != panel || (panel == .search && catalog.history.len > 0)
+	enabled := !(visitor_build() && panel in [.saved, .bookmarks])
+		&& (catalog.panel != panel || (panel == .search && catalog.history.len > 0))
 	return gui_catalog_button(id, focus, text, enabled,
 		fn [panel, focus] (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
 			mut state := w.state[GuiCatalog]()
@@ -115,6 +116,7 @@ fn gui_catalog_shell_key(e &gui.Event, mut w gui.Window) {
 }
 
 fn gui_catalog_has_account(catalog &GuiCatalog) bool {
+	if visitor_build() { return false }
 	if catalog.account_fixture { return true }
 	$if windows && amd64 && official_signin ? {
 		return !catalog.desktop.service_probe && !catalog.desktop.fixture
@@ -123,6 +125,7 @@ fn gui_catalog_has_account(catalog &GuiCatalog) bool {
 }
 
 fn gui_catalog_account_text(catalog &GuiCatalog) string {
+	if visitor_build() { return 'ゲスト検証・ログインと保存は無効' }
 	if catalog.desktop.account_job != none {
 		return if catalog.account_kind in [.sign_in, .settings] {
 			'公式アカウント画面を表示中…'
@@ -393,6 +396,7 @@ fn gui_catalog_open_saved(mut catalog GuiCatalog, index int) {
 }
 
 fn catalog_account_fixture(desktop &Desktop) bool {
+	if visitor_build() { return false }
 	$if watch_ui_probe ? {
 		return desktop.service_probe && os.getenv('NICO_CATALOG_TEST_ACCOUNT') == '1'
 	}
@@ -424,6 +428,9 @@ fn gui_catalog_shell_probe(mut catalog GuiCatalog, w &gui.Window) {
 		mut player := catalog.desktop.watch_player
 		if !catalog.desktop.service_probe || player.view.trace == none { return }
 		mut lines := []string{}
+		if visitor_build() {
+			lines << 'visitor-probe ${os.getpid()} ${int(catalog.desktop.library.store != none)} ${int(gui_catalog_has_account(catalog))}'
+		}
 		for id in ['catalog-back', 'catalog-saved', 'catalog-settings', 'catalog-save', 'catalog-signin',
 			'catalog-account', 'catalog-recheck', 'catalog-saved-panel', 'catalog-bookmarks',
 			'catalog-bookmarks-panel', 'catalog-bookmark-url', 'catalog-bookmark-save', 'catalog-links',

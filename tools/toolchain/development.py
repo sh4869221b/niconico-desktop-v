@@ -121,6 +121,7 @@ def main():
     build.add_argument('--output', type=Path, required=True)
     build.add_argument('--d3d11', action='store_true', help='explicitly select Windows D3D11')
     build.add_argument('--gui-player', action='store_true', help='use vlang/gui for local playback')
+    build.add_argument('--visitor', action='store_true', help='build the Windows guest-only GUI and bootstrap')
     build.add_argument('flags', nargs=REMAINDER)
     args = parser.parse_args()
     root = args.root.resolve()
@@ -136,6 +137,10 @@ def main():
         if args.d3d11 and os.name != 'nt':
             parser.error('--d3d11 is for Windows builds')
         output = args.output.resolve()
+        if args.visitor and (not args.gui_player or not args.d3d11
+                             or output.name != 'NiconicoDesktopV-Visitor.exe'
+                             or 'official_signin' in flags):
+            parser.error('Use --gui-player --d3d11 --output <folder>/NiconicoDesktopV-Visitor.exe without sign-in')
         output.parent.mkdir(parents=True, exist_ok=True)
         backend = ('-d', 'sokol_d3d11') if args.d3d11 else ()
         gui_player = ('-d', 'gui_player') if args.gui_player else ()
@@ -148,7 +153,13 @@ def main():
                 parser.error(f'Unexpected GUI gg source SHA-256 {actual_gg_sha}. '
                              'Prepare a fresh isolated root with setup --gui-player')
         signin = ()
-        if os.name == 'nt':
+        if args.visitor:
+            signin = ('-d', 'gui_visitor')
+            launcher = output.with_name('Start-Visitor.exe')
+            probe = ('-d', 'watch_ui_probe') if 'watch_ui_probe' in flags else ()
+            subprocess.run([binary, '-path', MODULE_PATH, *BUILD_FLAGS, *probe, '-o', launcher,
+                            PROJECT / 'cmd/gui-visitor'], check=True, env=env, cwd=PROJECT)
+        elif os.name == 'nt':
             ensure_webview2(output.parent)
             if 'official_signin' not in flags:
                 signin = ('-d', 'official_signin')

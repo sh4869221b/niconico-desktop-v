@@ -1,5 +1,6 @@
 module main
 
+import danmaku
 import gui
 import librarymodel
 import math
@@ -16,6 +17,7 @@ mut:
 }
 
 fn gui_load_rules(fixture bool) GuiCommentNG {
+	if visitor_build() { return GuiCommentNG{} }
 	failed := GuiCommentNG{ notice: 'NG設定を読み込めません' }
 	path := library_directory(fixture, false) or { return failed }
 	store := librarymodel.open_store(path) or { return failed }
@@ -59,8 +61,12 @@ fn gui_edit_rule(mut view GuiFoundation, rule string, block bool) {
 			ng.notice = 'NG設定を保存できません'
 			return
 		}
-	} else if view.watch == unsafe { nil } {
+	} else if visitor_build() || view.watch == unsafe { nil } {
 		if block && rule !in ng.rules {
+			if visitor_build() && ng.rules.len >= danmaku.max_blocked_users {
+				ng.notice = 'NG登録数の上限です'
+				return
+			}
 			ng.rules << rule
 		} else if !block {
 			ng.rules = ng.rules.filter(it != rule)
@@ -107,7 +113,9 @@ fn gui_ng_manager(mut view GuiFoundation, width f32, height f32, mut w gui.Windo
 		view.ng.items = []gui.ListBoxOption{cap: view.ng.rules.len}
 		for i, rule in view.ng.rules {
 			scope := rule.all_before('/')
-			label := if scope == '*' {
+			label := if visitor_build() {
+				'この再生のみ'
+			} else if scope == '*' {
 				'全動画'
 			} else if view.watch == unsafe { nil } {
 				'この再生のみ'

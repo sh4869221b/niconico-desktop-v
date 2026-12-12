@@ -66,6 +66,7 @@ fn load_desktop_library(fixture bool, portable bool) DesktopLibrary {
 }
 
 fn library_directory(fixture bool, portable bool) !string {
+	if visitor_build() { return error('visitor has no persistent library') }
 	if !fixture {
 		$if windows {
 			if portable {
@@ -373,6 +374,7 @@ fn fixture_resource(target niconico.Resource) []app.Video {
 }
 
 fn (desktop &Desktop) last_viewed_text(video app.Video) string {
+	if visitor_build() { return 'ゲスト検証中・履歴は保存しません' }
 	id := if desktop.fixture { fixture_library_ids[video.id] } else { video.id }
 	if visit := desktop.library.snapshot.last_viewed(id) {
 		return '前回視聴 ' + visit.watched_at().local().format()

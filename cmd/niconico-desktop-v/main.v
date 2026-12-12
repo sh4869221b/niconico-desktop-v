@@ -7,6 +7,10 @@ import os
 import playback
 import ui
 
+$if gui_visitor ? {
+	import visitor
+}
+
 $if windows && amd64 && official_signin ? {
 	import officiallogin
 }
@@ -40,7 +44,26 @@ mut:
 	watch_player &WatchPlayback = &WatchPlayback{}
 }
 
+fn visitor_build() bool {
+	$if gui_visitor ? {
+		return true
+	} $else {
+		return false
+	}
+}
+
 fn main() {
+	$if gui_visitor ? {
+		$if official_signin ? {
+			$compile_error('visitor must not include WebView2')
+		}
+		if !visitor.accepts(os.args[1..]) {
+			exit(1)
+		}
+		visitor.check_environment() or { exit(1) }
+	} $else {
+		if '--visitor' in os.args { exit(1) }
+	}
 	portable := '--portable' in os.args
 	if portable {
 		$if !(windows && amd64) {
@@ -112,13 +135,14 @@ fn main() {
 	mut service_probe := false
 	gui_stream := '--gui-stream' in os.args
 	$if watch_ui_probe ? {
-		service_probe = os.args.len in [3, 4] && os.args[1] == '--watch-ui-fixture'
+		service_probe = (os.args.len in [3, 4] || (visitor_build() && os.args.len == 5))
+			&& os.args[1] == '--watch-ui-fixture'
 	}
 	if gui_stream && !gui_catalog_supported(service_probe) {
 		eprintln('--gui-stream は Windows x64 D3D11 の試験ビルドで使用できます。')
 		exit(1)
 	}
-	if !service_probe && os.args[1..].any(it !in ['--fixture', '--portable', '--gui-stream'] && !it.starts_with('--backend=')) {
+	if !visitor_build() && !service_probe && os.args[1..].any(it !in ['--fixture', '--portable', '--gui-stream'] && !it.starts_with('--backend=')) {
 		eprintln('対応していない起動オプションです。')
 		exit(1)
 	}
@@ -136,7 +160,7 @@ fn main() {
 		exit(1)
 	}
 	fixture := '--fixture' in os.args
-	mut client := if fixture || portable || service_probe {
+	mut client := if visitor_build() || fixture || portable || service_probe {
 		niconico.new_client()
 	} else {
 		public_client() or {
@@ -162,11 +186,11 @@ fn main() {
 		backend: backend
 		backend_factory: playback.NativeFactory{backend: backend}
 		portable: portable
-		library: load_desktop_library(fixture || service_probe, portable)
+		library: if visitor_build() { DesktopLibrary{} } else { load_desktop_library(fixture || service_probe, portable) }
 		session: if fixture { app.new_demo_session() } else { app.Session{} }
 	}
 	$if watch_ui_probe ? {
-		if service_probe && os.getenv('NICO_WATCH_SYNTHETIC_SESSION') == '1' {
+		if !visitor_build() && service_probe && os.getenv('NICO_WATCH_SYNTHETIC_SESSION') == '1' {
 			desktop.account.status = .signed_in
 			desktop.account_cookie = 'synthetic-watch-session'
 		}
@@ -738,7 +762,7 @@ fn display_description(raw string) string {
 }
 
 fn japanese_font() !string {
-	override := os.getenv('NICONICO_UI_FONT')
+	override := if visitor_build() { '' } else { os.getenv('NICONICO_UI_FONT') }
 	path := if override != '' {
 		override
 	} else {

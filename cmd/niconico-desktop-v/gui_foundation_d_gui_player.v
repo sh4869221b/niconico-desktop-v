@@ -72,7 +72,9 @@ fn run_gui_foundation_window(mut view GuiFoundation, trace_env string) {
 		}
 	}
 	mut window := gui.window(
-		title:        if view.watch != unsafe { nil } {
+		title:        if visitor_build() {
+			'Niconico Desktop V - Visitor • 配信プレイヤー'
+		} else if view.watch != unsafe { nil } {
 			'Niconico Desktop V • 配信プレイヤー'
 		} else {
 			'Niconico Desktop V • Media Foundation'

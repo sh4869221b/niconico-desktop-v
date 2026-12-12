@@ -25,7 +25,7 @@ fn (mut desktop Desktop) start_catalog_stream(video string, title string, resume
 		player.gui.send(GuiWatchCommand{ kind: 'failure', message: err.msg() })
 		return true
 	}
-	player.request_watch(desktop.watch_client, desktop.account_cookie)
+	player.request_watch(desktop.watch_client, if visitor_build() { '' } else { desktop.account_cookie })
 	return true
 }
 
