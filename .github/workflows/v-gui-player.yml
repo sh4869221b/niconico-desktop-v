@@ -5,13 +5,14 @@ on:
     branches: [main]
   push:
     # Dedicated pre-PR artifact ref. Product branches use the pull_request event.
-    branches: [ci/v-gui-first-pr-validation-20261212, qa/v-gui-inline-ime-20261212]
+    branches: [ci/v-gui-first-pr-validation-20261212, qa/v-gui-inline-ime-geometry-20261212]
 
 permissions:
   contents: read
 
 jobs:
   windows-player:
+    if: github.ref_name != 'qa/v-gui-inline-ime-geometry-20261212'
     runs-on: windows-2022
     timeout-minutes: 22
     defaults:
@@ -152,6 +153,7 @@ jobs:
           python -X utf8 -B tests/gui_player/windows_debug.py $debugger $exe $font (Join-Path $root 'gui-startup-debug.trace')
 
   windows-zip:
+    if: github.ref_name != 'qa/v-gui-inline-ime-geometry-20261212'
     runs-on: windows-2022
     timeout-minutes: 15
     defaults:
@@ -203,6 +205,7 @@ jobs:
           "ZIP SHA-256: ${{ steps.bundle.outputs.sha256 }}" >> $env:GITHUB_STEP_SUMMARY
 
   linux-texture:
+    if: github.ref_name != 'qa/v-gui-inline-ime-geometry-20261212'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -243,7 +246,7 @@ jobs:
           /usr/bin/python3 -B tests/gui_player/catalog_library.py "$RUNNER_TEMP/NiconicoDesktopV" "$RUNNER_TEMP/NotoSansCJKjp-Regular.otf"
 
   windows-composition:
-    if: github.ref_name == 'qa/v-gui-inline-ime-20261212'
+    if: github.ref_name == 'qa/v-gui-inline-ime-geometry-20261212'
     runs-on: windows-2022
     timeout-minutes: 14
     defaults:
@@ -251,6 +254,12 @@ jobs:
         shell: pwsh
     steps:
       - *windows_checkout
+      - name: Check default IME dispatch and synthetic 125 percent placement on an off-origin window
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $test = Join-Path $env:RUNNER_TEMP 'ime-dispatch.exe'
+          & 'C:\mingw64\bin\gcc.exe' -std=c11 -Wall -Wextra -Werror -O2 tests/standard_vod/windows_ime_dispatch.c -o $test -lcomctl32 -limm32
+          & $test
       - name: Check for an available Japanese input method on the hosted worker
         shell: powershell
         run: |
