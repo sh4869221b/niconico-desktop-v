@@ -862,6 +862,7 @@ fn gui_catalog_probe(mut catalog GuiCatalog, win &gui.Window) {
 				})
 			}
 			catalog.logged_controls = true
+			player.view.log('catalog-focus ${int(win.has_focus())}')
 			player.view.log('catalog-controls ${coords.map(it.str()).join(' ')}')
 		}
 		video := catalog.desktop.session.selected_video() or { return }

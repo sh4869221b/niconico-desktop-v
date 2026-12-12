@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 from threading import Event
+from time import monotonic
 from types import SimpleNamespace
 
 from windows_mf_gui import Probe, check_fullscreen, choose_speed, region_colors
@@ -30,6 +31,31 @@ def list_state(probe):
         follow, row, offset = rows[-1]
         return int(follow), int(row), float(offset)
     return None
+
+
+def reopen_thumbnail(desk, catalog, hwnd, x, y, expected, video):
+    # PostMessage does not activate a window. vlang/gui drops left clicks until
+    # its focus event has arrived, even when the old child has already exited.
+    deadline = monotonic() + 12  # Share the previous launch timeout across all stages.
+    activated = desk.user.SetForegroundWindow(hwnd)
+    phase = 'catalog focus'
+    try:
+        catalog.until(lambda: desk.user.GetForegroundWindow() == hwnd
+                      and catalog.rows('catalog-focus')[-1:] == [['1']] or None, deadline - monotonic())
+        desk.click(hwnd, x, y)
+        phase = 'thumbnail dispatch'
+        catalog.until(lambda: has_rows(catalog, 'catalog-play', expected), deadline - monotonic())
+        assert catalog.rows('catalog-play')[-1] == ['thumbnail', video]
+        phase = 'player launch'
+        catalog.until(lambda: has_rows(catalog, 'gui-child', expected), deadline - monotonic())
+        assert len(catalog.rows('gui-child')) == len(catalog.rows('catalog-play')) == expected
+    except AssertionError:
+        print(f'Reopen failed at {phase}, activated={bool(activated)}, '
+              f'foreground={desk.user.GetForegroundWindow() == hwnd}, '
+              f'focus={catalog.rows("catalog-focus")[-3:]}, '
+              f'plays={len(catalog.rows("catalog-play"))}, children={len(catalog.rows("gui-child"))}',
+              flush=True)
+        raise
 
 
 def assert_history_after_restart(command, env, work, desk, expected):
@@ -228,9 +254,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
             desk.post(hwnd, 0x0010)
             catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
             player_trace.rename(work / 'first-player.trace')
-            desk.user.SetForegroundWindow(catalog_hwnd)
-            desk.click(catalog_hwnd, tx, ty)
-            catalog.until(lambda: has_rows(catalog, 'gui-child', 2))
+            reopen_thumbnail(desk, catalog, catalog_hwnd, tx, ty, 2, VIDEO_ID)
             reopened = SimpleNamespace(pid=int(catalog.rows('gui-child')[-1][0]))
             assert reopened.pid != child.pid
             hwnd = catalog.until(lambda: desk.window(reopened))
@@ -248,9 +272,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
                 # were returned. Each quality change starts a fresh generation.
                 tile = catalog.until(lambda: next((row for row in reversed(catalog.rows('catalog-card'))
                                                    if row[0] == SECOND_VIDEO), None))
-                desk.user.SetForegroundWindow(catalog_hwnd)
-                desk.click(catalog_hwnd, *map(int, tile[1:3]))
-                catalog.until(lambda: has_rows(catalog, 'gui-child', 3))
+                reopen_thumbnail(desk, catalog, catalog_hwnd, *map(int, tile[1:3]), 3, SECOND_VIDEO)
                 second = SimpleNamespace(pid=int(catalog.rows('gui-child')[-1][0]))
                 hwnd = catalog.until(lambda: desk.window(second))
                 desk.user.SetForegroundWindow(hwnd)
@@ -377,12 +399,10 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         assert requests.count('search') == 1
         assert read_history(work) == first_history
         assert len(catalog.rows('catalog-history-recorded')) == 1
-        desk.user.SetForegroundWindow(catalog_hwnd)
-        desk.click(catalog_hwnd, tx, ty)
-        catalog.until(lambda: has_rows(catalog, 'gui-child', 2))
+        player_trace.rename(work / 'first-player.trace')
+        reopen_thumbnail(desk, catalog, catalog_hwnd, tx, ty, 2, VIDEO_ID)
         next_child = SimpleNamespace(pid=int(catalog.rows('gui-child')[-1][0]))
         assert next_child.pid != child.pid
-        assert catalog.rows('catalog-play')[-1] == ['thumbnail', VIDEO_ID]
         next_hwnd = catalog.until(lambda: desk.window(next_child))
         player.until(lambda: player.clock(lambda at, paused, seeking, ended: at >= .5 and not paused))
         desk.post(next_hwnd, 0x0010)

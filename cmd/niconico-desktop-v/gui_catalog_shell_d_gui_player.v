@@ -95,6 +95,11 @@ fn gui_catalog_restore_search(mut catalog GuiCatalog, mut w gui.Window) {
 
 fn gui_catalog_shell_key(e &gui.Event, mut w gui.Window) {
 	mut state := w.state[GuiCatalog]()
+	$if watch_ui_probe ? {
+		if state.desktop.service_probe && e.typ in [.focused, .unfocused] {
+			state.desktop.watch_player.view.log('catalog-focus ${int(w.has_focus())}')
+		}
+	}
 	gui_catalog_tile_input(mut state, e, mut w)
 	if e.typ != .key_down { return }
 	gui_catalog_card_key(mut state, e, mut w)
