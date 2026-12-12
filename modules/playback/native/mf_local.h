@@ -201,8 +201,17 @@ static HRESULT nico_mf_play(NicoMf *p) { return IMFMediaEngine_Play(p->engine); 
 static HRESULT nico_mf_pause(NicoMf *p) { return IMFMediaEngine_Pause(p->engine); }
 static HRESULT nico_mf_volume(NicoMf *p, double level) { return IMFMediaEngine_SetVolume(p->engine, level); }
 static HRESULT nico_mf_rate(NicoMf *p, double requested, double *actual) {
-    HRESULT hr = IMFMediaEngine_SetPlaybackRate(p->engine, requested);
+    // Play() may restore the engine's default after a paused seek. Keep the
+    // session default and current speed together, including on rejection.
+    double previous = IMFMediaEngine_GetDefaultPlaybackRate(p->engine);
+    HRESULT hr = IMFMediaEngine_SetDefaultPlaybackRate(p->engine, requested);
+    if (SUCCEEDED(hr)) {
+        hr = IMFMediaEngine_SetPlaybackRate(p->engine, requested);
+        if (FAILED(hr)) IMFMediaEngine_SetDefaultPlaybackRate(p->engine, previous);
+    }
     *actual = IMFMediaEngine_GetPlaybackRate(p->engine);
+    if (SUCCEEDED(hr) && *actual != requested)
+        IMFMediaEngine_SetDefaultPlaybackRate(p->engine, *actual);
     return hr;
 }
 static HRESULT nico_mf_seek(NicoMf *p, double at) {
