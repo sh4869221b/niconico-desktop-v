@@ -1,0 +1,34 @@
+--- a/vlib/gg/gg.c.v
++++ b/vlib/gg/gg.c.v
+@@ -503,8 +503,29 @@
+ }
+ 
+ fn gg_event_fn(ce voidptr, user_data voidptr) {
+-	// e := unsafe { &sapp.Event(ce) }
+-	mut e := unsafe { &Event(ce) }
++	// A V Event has a different layout from the native C sapp_event in V3.
++	native := unsafe { &sapp.Event(ce) }
++	mut e := &Event{
++		frame_count:        native.frame_count
++		typ:                native.type
++		key_code:           KeyCode(native.key_code)
++		char_code:          native.char_code
++		key_repeat:         native.key_repeat
++		modifiers:          native.modifiers
++		mouse_button:       MouseButton(native.mouse_button)
++		mouse_x:            native.mouse_x
++		mouse_y:            native.mouse_y
++		mouse_dx:           native.mouse_dx
++		mouse_dy:           native.mouse_dy
++		scroll_x:           native.scroll_x
++		scroll_y:           native.scroll_y
++		num_touches:        native.num_touches
++		touches:            native.touches
++		window_width:       native.window_width
++		window_height:      native.window_height
++		framebuffer_width:  native.framebuffer_width
++		framebuffer_height: native.framebuffer_height
++	}
+ 	mut ctx := unsafe { &Context(user_data) }
+ 	if ctx.ui_mode {
+ 		ctx.refresh_ui()

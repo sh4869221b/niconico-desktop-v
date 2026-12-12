@@ -1,0 +1,107 @@
+diff --git a/render_layout_tree.v b/render_layout_tree.v
+index 24694c2..2255234 100644
+--- a/render_layout_tree.v
++++ b/render_layout_tree.v
+@@ -376,10 +376,19 @@ fn render_image(mut shape Shape, clip DrawClip, mut window Window) {
+ 		shape.disabled = true
+ 		return
+ 	}
+-	loaded_image := window.load_image(shape.resource) or {
+-		log.error('${@FILE_LINE} > ${err.msg()}')
+-		emit_error_placeholder(shape.x, shape.y, shape.width, shape.height, mut window)
+-		return
++	loaded_image := if id := shape.image_cache_id {
++		mut ctx := window.context()
++		image := ctx.get_cached_image_by_idx(id)
++		if !image.ok {
++			return
++		}
++		image
++	} else {
++		window.load_image(shape.resource) or {
++			log.error('${@FILE_LINE} > ${err.msg()}')
++			emit_error_placeholder(shape.x, shape.y, shape.width, shape.height, mut window)
++			return
++		}
+ 	}
+ 	emit_renderer(DrawImage{
+ 		x:           shape.x
+diff --git a/shape.v b/shape.v
+index b373d51..664a42a 100644
+--- a/shape.v
++++ b/shape.v
+@@ -12,6 +12,7 @@ pub mut:
+ 	// String fields (16 bytes)
+ 	id       string // Unique identifier assigned by the user
+ 	resource string // Image path or SVG source (discriminated by shape_type)
++	image_cache_id ?int // Existing gg texture owned by the window context
+ 
+ 	// Optional sub-structs (nil when unused)
+ 	events &EventHandlers   = unsafe { nil } // Event handlers
+diff --git a/view_image.v b/view_image.v
+index 496654b..8618b69 100644
+--- a/view_image.v
++++ b/view_image.v
+@@ -20,6 +20,7 @@ pub struct ImageCfg {
+ pub:
+ 	id        string
+ 	src       string
++	image_cache_id ?int // Render an existing gg image instead of loading a path.
+ 	on_click  fn (&Layout, mut Event, mut Window)    = unsafe { nil }
+ 	on_hover  fn (mut Layout, mut Event, mut Window) = unsafe { nil }
+ 	invisible bool
+@@ -29,6 +30,27 @@ fn (mut iv ImageView) generate_layout(mut window Window) Layout {
+ 	// window.stats.increment_layouts()
+ 	window.stats.increment_image_views()
+ 
++	if id := iv.image_cache_id {
++		mut ctx := window.context()
++		image := ctx.get_cached_image_by_idx(id)
++		if !image.ok {
++			return Layout{
++				shape: &Shape{shape_type: .rectangle, id: iv.id, width: iv.width, height: iv.height}
++			}
++		}
++		mut layout := Layout{
++			shape: &Shape{
++				shape_type: .image
++				id: iv.id
++				image_cache_id: id
++				width: if iv.width > 0 { iv.width } else { image.width }
++				height: if iv.height > 0 { iv.height } else { image.height }
++			}
++		}
++		apply_fixed_sizing_constraints(mut layout.shape)
++		return layout
++	}
++
+ 	mut image_path := iv.src
+ 	is_url := iv.src.starts_with('http://') || iv.src.starts_with('https://')
+ 
+@@ -306,6 +328,7 @@ pub fn image(cfg ImageCfg) View {
+ 	return ImageView{
+ 		id:         cfg.id
+ 		src:        cfg.src
++		image_cache_id: cfg.image_cache_id
+ 		width:      cfg.width
+ 		min_width:  cfg.min_width
+ 		max_width:  cfg.max_width
+diff --git a/window_api.v b/window_api.v
+index 8acc031..559deda 100644
+--- a/window_api.v
++++ b/window_api.v
+@@ -107,6 +107,14 @@ pub fn (_ &Window) get_dropped_file_paths() []string {
+ 	return paths.filter(it.len > 0)
+ }
+ 
++// add_font_file registers an application font after the text system is initialized.
++pub fn (mut window Window) add_font_file(path string) ! {
++	if window.text_system == unsafe { nil } {
++		return error('text system is not initialized')
++	}
++	window.text_system.add_font_file(path)!
++}
++
+ // get_text_width gets the width of the text in logical units
+ pub fn (mut window Window) get_text_width(text string, text_style TextStyle) f32 {
+ 	return text_width(text, text_style, mut window)

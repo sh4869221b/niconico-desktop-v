@@ -1,0 +1,33 @@
+module gui
+
+fn test_inline_cursor_translates_utf16_units_to_utf8_boundaries() {
+	s := 'x日🎵ほ'
+	assert inline_ime_bytes(s, 0)? == 0
+	assert inline_ime_bytes(s, 1)? == 1
+	assert inline_ime_bytes(s, 2)? == 4
+	assert inline_ime_bytes(s, 3) == none
+	assert inline_ime_bytes(s, 4)? == 8
+	assert inline_ime_bytes(s, 5)? == s.len
+	assert inline_ime_bytes(s, 6) == none
+}
+
+fn test_inline_preview_replaces_only_the_selected_runes() {
+	mut w := &Window{}
+	w.view_state.id_focus = 101
+	mut imap := state_map[u32, InputState](mut w, ns_input, cap_many)
+	for selection in [[1, 3], [3, 1], [1, 1]] {
+		imap.set(101, InputState{
+			cursor_pos: 1
+			select_beg: u32(selection[0])
+			select_end: u32(selection[1])
+		})
+		value := '前🎵字後'
+		start, end := w.inline_range(value)
+		assert start == '前'.len
+		if selection[0] == selection[1] {
+			assert start == end
+		} else {
+			assert value[..start] + 'にほん' + value[end..] == '前にほん後'
+		}
+	}
+}

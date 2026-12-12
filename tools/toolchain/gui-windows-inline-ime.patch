@@ -1,0 +1,135 @@
+diff --git a/ime.v b/ime.v
+index bb28eee..57fe998 100644
+--- a/ime.v
++++ b/ime.v
+@@ -6,6 +6,7 @@ module gui
+ // is created lazily because the native window handle is not ready
+ // during init_fn.
+ // Linux IME: pending vglyph overlay support; overlay stays nil.
++import gg
+ import sokol.sapp
+ import vglyph
+ 
+@@ -194,3 +195,83 @@ fn ime_focused_text_shape(w &Window) ?Shape {
+ 	}
+ 	return none
+ }
++
++// Windows single-line input. Preview is layout-only. Keep the selection and
++// committed value intact until the input's normal edit callback accepts a result.
++fn (w &Window) inline_range(value string) (int, int) {
++	state := state_read_or[u32, InputState](w, ns_input, w.id_focus(), InputState{})
++	if state.select_beg != state.select_end {
++		first, last := u32_sort(state.select_beg, state.select_end)
++		return rune_to_byte_index(value, int(first)), rune_to_byte_index(value, int(last))
++	}
++	at := rune_to_byte_index(value, state.cursor_pos)
++	return at, at
++}
++
++pub fn (w &Window) inline_ime_display(value string) string {
++	if !w.text_system.is_composing() {
++		return value
++	}
++	start, end := w.inline_range(value)
++	return value[..start] + w.text_system.composition.preedit_text + value[end..]
++}
++
++// IMM offsets count UTF-16 units, VGlyph offsets count UTF-8 bytes.
++fn inline_ime_bytes(text string, units int) ?int {
++	mut count := 0
++	mut bytes := 0
++	for ch in text.runes_iterator() {
++		if count == units { return bytes }
++		count += if ch > 0xffff { 2 } else { 1 }
++		if count > units { return none }
++		bytes += ch.length_in_bytes()
++	}
++	if count != units { return none }
++	return bytes
++}
++
++pub fn (mut w Window) inline_ime_update(value string, marked string, cursor int) {
++	w.text_system.reset_ime_state()
++	if marked.len > 0 {
++		start, _ := w.inline_range(value)
++		w.text_system.composition.start(start)
++		w.text_system.composition.set_marked_text(marked, inline_ime_bytes(marked, cursor) or { marked.len })
++	}
++	input_mark_cursor_reveal(w.id_focus(), mut w)
++	w.update_window()
++}
++
++pub fn (mut w Window) inline_ime_commit(text string) {
++	w.text_system.reset_ime_state()
++	ime_on_commit(text, w)
++	w.update_window()
++}
++
++fn (w &Window) inline_cursor(shape &Shape, fallback int) int {
++	if w.is_focus(shape.id_focus) && w.text_system != unsafe { nil } && w.text_system.is_composing() {
++		return byte_to_rune_index(shape.tc.text, w.text_system.composition.get_document_cursor_pos())
++	}
++	return fallback
++}
++
++pub fn (mut w Window) inline_ime_caret(at int) ?gg.Rect {
++	layout := find_layout_by_id_focus(&w.layout, w.id_focus()) or { return none }
++	text := input_find_text_layout(&layout, w.id_focus()) or { return none }
++	shape := text.shape
++	if !shape.has_text_layout() { return none }
++	state := input_state_or_default(w.id_focus(), mut w)
++	mut pos := if shape.tc.text_is_placeholder { 0 } else { w.inline_cursor(shape, state.cursor_pos) }
++	if at >= 0 && w.text_system.is_composing() {
++		cs := w.text_system.composition
++		offset := inline_ime_bytes(cs.preedit_text, at) or { return none }
++		pos = byte_to_rune_index(shape.tc.text, cs.preedit_start + offset)
++	} else if at > 0 {
++		return none
++	}
++	rect := text_cursor_rect_for_position(shape, pos, mut w)
++	return gg.Rect{
++		x: shape.x + shape.padding_left() + text_layout_render_offset_x(shape, mut w) + rect.x
++		y: shape.y + shape.padding_top() + rect.y
++		height: rect.height
++	}
++}
+diff --git a/render_text.v b/render_text.v
+index bc85875..6521603 100644
+--- a/render_text.v
++++ b/render_text.v
+@@ -160,8 +160,10 @@ fn render_text_style_state(shape &Shape) RenderTextStyleState {
+ }
+ 
+ fn render_text_selection_state(mut shape Shape, mut window Window) RenderTextSelectionState {
+-	beg := int(shape.tc.text_sel_beg)
+-	end := int(shape.tc.text_sel_end)
++	composing := window.is_focus(shape.id_focus) && window.text_system != unsafe { nil }
++		&& window.text_system.is_composing()
++	beg := if composing { 0 } else { int(shape.tc.text_sel_beg) }
++	end := if composing { 0 } else { int(shape.tc.text_sel_end) }
+ 	return RenderTextSelectionState{
+ 		line_height:   line_height(shape, mut window)
+ 		byte_beg:      rune_to_byte_index(shape.tc.text, beg)
+@@ -449,7 +451,7 @@ fn render_cursor(shape &Shape, _ DrawClip, mut window Window) {
+ 		cursor_pos := if shape.tc.text_is_placeholder {
+ 			0
+ 		} else {
+-			int_min(input_state.cursor_pos, utf8_str_visible_length(shape.tc.text))
++			window.inline_cursor(shape, int_min(input_state.cursor_pos, utf8_str_visible_length(shape.tc.text)))
+ 		}
+ 
+ 		if cursor_pos >= 0 {
+diff --git a/view_input.v b/view_input.v
+index 3d3498e..0a0acc3 100644
+--- a/view_input.v
++++ b/view_input.v
+@@ -688,7 +688,7 @@ fn input_apply_private_text_scroll_after_layout(text_layout Layout, mut root Lay
+ 			InputState{}
+ 		}
+ 		if input_state.reveal_cursor {
+-			target_x = text_private_cursor_scroll_x(input_state.cursor_pos, &text_layout,
++			target_x = text_private_cursor_scroll_x(w.inline_cursor(shape, input_state.cursor_pos), &text_layout,
+ 				current_x, mut w) or { return none }
+ 			clear_reveal = true
+ 		} else if !focused {

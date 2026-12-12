@@ -1,0 +1,80 @@
+name: V 0.5.3 development smoke
+
+on:
+  push:
+    branches: [dev/v0.5.3, feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210, feat/v-gui-player-parity-20261211]
+  pull_request:
+    branches: [dev/v0.5.3, main]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: github.repository == 'sh4869221b/niconico-desktop-v'
+    name: ${{ matrix.runner }} native smoke
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build headers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev
+
+      - name: Select Windows x64 GCC
+        if: runner.os == 'Windows'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $mingw = 'C:\mingw64\bin'
+          $gcc = Join-Path $mingw 'gcc.exe'
+          if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected x64 MinGW GCC' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $mingw
+
+      - name: Prepare the pinned development toolchain
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          python -B tools/toolchain/development.py setup
+
+      - name: Run modules and application tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tool = 'tools/toolchain/development.py'
+          if ($IsWindows) { $env:NICO_LOCAL_VOD_WINDOWS_TEST = $env:RUNNER_TEMP }
+          python -B $tool v -- -cc gcc test modules
+          python -B $tool v -- -cc gcc test cmd/niconico-desktop-v
+
+      - name: Build the application with the default renderer
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tool = 'tools/toolchain/development.py'
+          if ($IsWindows) {
+            $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+            python -B $tool build --output $exe
+            $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+            try {
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a Windows executable' }
+              $reader.BaseStream.Position = 0x3c
+              $reader.BaseStream.Position = $reader.ReadUInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Expected Windows x64' }
+              Write-Output 'Windows x64 PE header verified'
+            } finally {
+              $reader.Dispose()
+            }
+          } else {
+            python -B $tool build --output (Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV')
+          }

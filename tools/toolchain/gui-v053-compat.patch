@@ -1,0 +1,237 @@
+diff --git a/render_filters.v b/render_filters.v
+index 695ae02..f899d32 100644
+--- a/render_filters.v
++++ b/render_filters.v
+@@ -267,7 +267,7 @@ fn render_filter_content(renderers []Renderer, start_idx int, end_idx int, bbox_
+ 			gfx.destroy_buffer(window.filter_state.content_vbuf)
+ 		}
+ 		window.filter_state.content_vbuf = gfx.make_buffer(gfx.BufferDesc{
+-			size:  usize(buf_size)
++			size:  uint(buf_size)
+ 			usage: .dynamic
+ 			label: c'filter_content_vbuf'
+ 		})
+@@ -275,7 +275,7 @@ fn render_filter_content(renderers []Renderer, start_idx int, end_idx int, bbox_
+ 	}
+ 	gfx.update_buffer(window.filter_state.content_vbuf, gfx.Range{
+ 		ptr:  unsafe { verts.data }
+-		size: usize(buf_size)
++		size: uint(buf_size)
+ 	})
+ 
+ 	// Ortho projection mapping bbox to clip space
+diff --git a/shaders.v b/shaders.v
+index 491e88d..4b3f03e 100644
+--- a/shaders.v
++++ b/shaders.v
+@@ -714,7 +714,7 @@ fn ensure_filter_state(mut window Window) {
+ 	window.filter_state.quad_vbuf = gfx.make_buffer(gfx.BufferDesc{
+ 		data:  gfx.Range{
+ 			ptr:  unsafe { &quad_verts[0] }
+-			size: usize(sizeof(FilterVertex) * 6)
++			size: uint(sizeof(FilterVertex) * 6)
+ 		}
+ 		label: c'filter_quad_vbuf'
+ 	})
+diff --git a/stats.v b/stats.v
+index e2a1226..fd2b8a2 100644
+--- a/stats.v
++++ b/stats.v
+@@ -24,12 +24,12 @@ const stat_sub_div = '----------------------------------'
+ 
+ struct Stats {
+ mut:
+-	container_views usize
+-	text_views      usize
+-	image_views     usize
+-	rtf_views       usize
+-	layouts         usize
+-	max_renderers   usize
++	container_views uint
++	text_views      uint
++	image_views     uint
++	rtf_views       uint
++	layouts         uint
++	max_renderers   uint
+ }
+ 
+ @[if !prod]
+@@ -61,7 +61,7 @@ fn (mut stats Stats) increment_rtf_views() {
+ }
+ 
+ @[if !prod]
+-fn (mut stats Stats) update_max_renderers(count usize) {
++fn (mut stats Stats) update_max_renderers(count uint) {
+ 	$if !prod {
+ 		if count > stats.max_renderers {
+ 			stats.max_renderers = count
+@@ -152,14 +152,14 @@ fn (vs ViewState) view_state_stats() string {
+ 	tx << ''
+ 	tx << 'View State'
+ 	tx << stat_sub_div
+-	tx << 'image_map length         ${cm(usize(vs.image_map.len())):8}'
+-	tx << 'svg_cache length         ${cm(usize(vs.svg_cache.len())):8}'
+-	tx << 'markdown_cache length    ${cm(usize(vs.markdown_cache.len())):8}'
+-	tx << 'tree_state length        ${cm(usize(vs.tree_state.len())):8}'
+-	tx << 'registry namespaces      ${cm(usize(vs.registry.maps.len)):8}'
++	tx << 'image_map length         ${cm(uint(vs.image_map.len())):8}'
++	tx << 'svg_cache length         ${cm(uint(vs.svg_cache.len())):8}'
++	tx << 'markdown_cache length    ${cm(uint(vs.markdown_cache.len())):8}'
++	tx << 'tree_state length        ${cm(uint(vs.tree_state.len())):8}'
++	tx << 'registry namespaces      ${cm(uint(vs.registry.maps.len)):8}'
+ 	for ns, m in vs.registry.meta {
+ 		count := vs.registry.entry_count(ns)
+-		tx << '  ${ns:-25} ${cm(usize(count)):8} [${m.type_tag}]'
++		tx << '  ${ns:-25} ${cm(uint(count)):8} [${m.type_tag}]'
+ 	}
+ 	return tx.join('\n')
+ }
+@@ -175,24 +175,24 @@ fn (window &Window) context_stats() string {
+ 	tx << ''
+ 	tx << 'gg Context'
+ 	tx << stat_sub_div
+-	tx << 'frames drawn ${cm(usize(window.context().frame)):20}'
++	tx << 'frames drawn ${cm(uint(window.context().frame)):20}'
+ 	tx << 'window size  ${win_size:20}'
+ 	tx << 'screen size  ${scr_size:20}'
+ 	tx << 'scale        ${window.ui.scale:20}'
+ 	return tx.join('\n')
+ }
+ 
+-fn cm(num usize) string {
++fn cm(num uint) string {
+ 	if num < 1000 {
+ 		return num.str()
+ 	}
+ 	return cm(num / 1000) + ',${(num % 1000):03u}'
+ }
+ 
+-fn cmkb(num usize) string {
++fn cmkb(num uint) string {
+ 	return cm(num / 1024)
+ }
+ 
+-fn cmmb(num usize) string {
++fn cmmb(num uint) string {
+ 	return cm(num / (1024 * 1024))
+ }
+diff --git a/titlebar.c.v b/titlebar.c.v
+index a8a7a31..ee7724e 100644
+--- a/titlebar.c.v
++++ b/titlebar.c.v
+@@ -16,8 +16,8 @@ $if windows {
+ 	#flag -ldwmapi
+ }
+ 
+-// HRESULT DwmSetWindowAttribute(HWND handle, int attr, int* isDarkMode, int size);
+-fn C.DwmSetWindowAttribute(voidptr, u32, &u8, u32)
++// The SDK accepts a pointer to bytes. Attribute 20 requires a Win32 BOOL.
++fn C.DwmSetWindowAttribute(voidptr, u32, voidptr, u32)
+ 
+ // titlebar_dark set the window titlebar to be dark or light, api is from dwmapi.h, windows 10+ only
+ pub fn titlebar_dark(dark bool) {
+@@ -25,7 +25,8 @@ pub fn titlebar_dark(dark bool) {
+ 		// set_theme() can run before sapp.run(); win32_get_hwnd() then
+ 		// aborts on `_sapp.valid`. Guard with isvalid().
+ 		if sapp.isvalid() {
+-			C.DwmSetWindowAttribute(sapp.win32_get_hwnd(), 20, &dark, sizeof(dark))
++			enabled := if dark { i32(1) } else { i32(0) }
++			C.DwmSetWindowAttribute(sapp.win32_get_hwnd(), 20, &enabled, sizeof(enabled))
+ 		}
+ 	}
+ }
+diff --git a/window_update.v b/window_update.v
+index bfa5f47..cfc328b 100644
+--- a/window_update.v
++++ b/window_update.v
+@@ -99,7 +99,7 @@ fn (mut window Window) update() {
+ 	window.unlock()
+ 	//--------------------------------------------
+ 
+-	window.stats.update_max_renderers(usize(window.renderers.len))
++	window.stats.update_max_renderers(uint(window.renderers.len))
+ }
+ 
+ fn (mut window Window) update_render_only() {
+@@ -112,7 +112,7 @@ fn (mut window Window) update_render_only() {
+ 	window.unlock()
+ 	//--------------------------------------------
+ 
+-	window.stats.update_max_renderers(usize(window.renderers.len))
++	window.stats.update_max_renderers(uint(window.renderers.len))
+ }
+ 
+ fn (mut window Window) build_renderers(background_color Color, clip_rect DrawClip) {
+diff --git a/view_input.v b/view_input.v
+index 25febcb..b32197c 100644
+--- a/view_input.v
++++ b/view_input.v
+@@ -81,6 +81,7 @@ pub:
+ 	pre_commit_transform  fn (string, string) ?string                         = unsafe { nil } // called before commit; return none to reject
+ 	post_commit_normalize fn (string, InputCommitReason) string               = unsafe { nil } // canonicalise committed text (e.g. trim)
+ 	on_text_changed       fn (&Layout, string, mut Window)                    = unsafe { nil } // fires on every keystroke (live)
++	read_text             fn (&Window) string                                = unsafe { nil } // read the latest edited text before another event
+ 	on_text_commit        fn (&Layout, string, InputCommitReason, mut Window) = unsafe { nil } // fires on enter or blur
+ 	on_enter              fn (&Layout, mut Event, mut Window)                 = unsafe { nil } // enter key; fires before on_text_commit
+ 	on_key_down           fn (&Layout, mut Event, mut Window)                 = unsafe { nil }
+@@ -125,6 +126,7 @@ struct InputRuntimeCfg {
+ 	pre_commit_transform  fn (string, string) ?string                         = unsafe { nil }
+ 	post_commit_normalize fn (string, InputCommitReason) string               = unsafe { nil }
+ 	on_text_changed       fn (&Layout, string, mut Window)                    = unsafe { nil }
++	read_text             fn (&Window) string                                = unsafe { nil }
+ 	on_text_commit        fn (&Layout, string, InputCommitReason, mut Window) = unsafe { nil }
+ 	on_enter              fn (&Layout, mut Event, mut Window)                 = unsafe { nil }
+ 	on_blur               fn (&Layout, mut Window) = unsafe { nil }
+@@ -154,6 +156,7 @@ fn input_runtime_cfg(cfg InputCfg) InputRuntimeCfg {
+ 		pre_commit_transform:  cfg.pre_commit_transform
+ 		post_commit_normalize: cfg.post_commit_normalize
+ 		on_text_changed:       cfg.on_text_changed
++		read_text:             cfg.read_text
+ 		on_text_commit:        cfg.on_text_commit
+ 		on_enter:              cfg.on_enter
+ 		on_blur:               cfg.on_blur
+@@ -174,6 +177,13 @@ fn input_runtime_cfg(cfg InputCfg) InputRuntimeCfg {
+ 	}
+ }
+ 
++fn (cfg InputRuntimeCfg) for_edit(w &Window) InputRuntimeCfg {
++	if cfg.read_text == unsafe { nil } {
++		return cfg
++	}
++	return InputRuntimeCfg{ ...cfg, text: cfg.read_text(w) }
++}
++
+ fn (cfg &InputRuntimeCfg) to_input_cfg() InputCfg {
+ 	return InputCfg{
+ 		text:                  cfg.text
+@@ -1143,8 +1153,8 @@ pub fn (cfg &InputCfg) redo(mut w Window) string {
+ // reason: closure capture — InputCfg is @[heap]; capturing it directly would
+ // cause GC false retention. InputRuntimeCfg holds only the needed fields.
+ // See CLAUDE.md §GC / Boehm False-Retention Rules.
+-fn make_input_on_char(cfg InputRuntimeCfg) fn (&Layout, mut Event, mut Window) {
+-	return fn [cfg] (layout &Layout, mut event Event, mut w Window) {
++fn make_input_on_char(snapshot InputRuntimeCfg) fn (&Layout, mut Event, mut Window) {
++	return fn [snapshot] (layout &Layout, mut event Event, mut w Window) {
+ 		if w.mouse_is_locked() {
+ 			return
+ 		}
+@@ -1155,6 +1165,7 @@ fn make_input_on_char(cfg InputRuntimeCfg) fn (&Layout, mut Event, mut Window) {
+ 			return
+ 		}
+ 		c := event.char_code
++		cfg := snapshot.for_edit(w)
+ 		if cfg.on_text_changed == unsafe { nil } {
+ 			return
+ 		}
+@@ -1236,8 +1247,9 @@ fn make_input_on_char(cfg InputRuntimeCfg) fn (&Layout, mut Event, mut Window) {
+ // IME-committed text into the input field and fires
+ // on_text_changed.
+ // reason: closure capture — same pattern as make_input_on_char.
+-fn make_input_on_ime_commit(cfg InputRuntimeCfg) fn (&Layout, string, mut Window) {
+-	return fn [cfg] (layout &Layout, text string, mut w Window) {
++fn make_input_on_ime_commit(snapshot InputRuntimeCfg) fn (&Layout, string, mut Window) {
++	return fn [snapshot] (layout &Layout, text string, mut w Window) {
++		cfg := snapshot.for_edit(w)
+ 		if cfg.on_text_changed == unsafe { nil } {
+ 			return
+ 		}
