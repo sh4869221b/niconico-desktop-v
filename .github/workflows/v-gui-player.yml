@@ -107,6 +107,14 @@ jobs:
             (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') `
             (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'gui-stream-watch')
 
+      - name: Verify catalog retry after service refusal and manual close
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          python -X utf8 -B tests/gui_player/windows_catalog_retry.py `
+            (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') `
+            (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'gui-catalog-retry')
+
       - name: Verify visitor-only startup, public HLS, child NG isolation and denied playback
         env:
           V_INPUT_TEST_HOST: ${{ runner.environment }}
