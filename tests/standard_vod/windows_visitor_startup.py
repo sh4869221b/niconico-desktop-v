@@ -14,36 +14,25 @@ from windows_watch_stream_gui import exercise
 from windows_watch_gui import media, upstream
 
 
-def fault_event(pid, exe):
-    # Only an Application Error for this job's binary and process. Never print
-    # whole events, dump files, command lines or addresses from another app.
-    query = r"""
-    $events = Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error';
-      Id=1000; StartTime=(Get-Date).AddMinutes(-1)} -ErrorAction SilentlyContinue
-    foreach ($event in $events) {
-      $fields = @{}
-      foreach ($item in ([xml]$event.ToXml()).Event.EventData.Data) { $fields[$item.Name] = $item.'#text' }
-      if ($fields.AppPath -eq $env:NICO_TEST_EXE -and [long]$fields.ProcessId -eq [long]$env:NICO_TEST_PID) {
-        [pscustomobject]@{module=$fields.ModuleName; code=$fields.ExceptionCode;
-          offset=$fields.FaultingOffset} | ConvertTo-Json -Compress
-        break
-      }
-    }
-    """
-    out = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', query],
-                         capture_output=True, text=True, timeout=10,
-                         env=dict(os.environ, NICO_TEST_EXE=str(exe), NICO_TEST_PID=str(pid)))
-    if not out.stdout.strip():
-        return 'no matching event'
-    event = json.loads(out.stdout)
-    if event['module'] == exe.name and event['offset']:
-        dump = subprocess.check_output([r'C:\mingw64\bin\objdump.exe', '-p', exe], text=True)
-        base = next(line.split()[1] for line in dump.splitlines() if line.startswith('ImageBase'))
-        address = int(base, 16) + int(event['offset'], 16)
-        location = subprocess.check_output([r'C:\mingw64\bin\addr2line.exe', '-f', '-i', '-e',
-                                            exe, hex(address)], text=True, timeout=15)
-        event['location'] = location.strip().splitlines()[:10]
-    return event
+def fault_frames(work, exe):
+    trace = work / 'catalog.trace.fault'
+    if not trace.exists():
+        print('missing fault observer', flush=True)
+        return
+    if not trace.stat().st_size:
+        return
+    dump = subprocess.check_output([r'C:\mingw64\bin\objdump.exe', '-p', exe], text=True)
+    base = next(line.split()[1] for line in dump.splitlines() if line.startswith('ImageBase'))
+    addresses = []
+    for row in trace.read_text().splitlines():
+        frame, module, offset = row.split()
+        print('fault frame', frame, module, offset, flush=True)
+        if module.lower() == exe.name.lower():
+            addresses.append(hex(int(base, 16) + int(offset, 16)))
+    if addresses:
+        symbols = subprocess.check_output([r'C:\mingw64\bin\addr2line.exe', '-f', '-i', '-a',
+                                           '-e', exe, *addresses], text=True, timeout=20)
+        print(symbols[:5500], flush=True)
 
 
 class Trial:
@@ -84,9 +73,7 @@ class Trial:
                             'mf-frame', 'service-pipe-closed', 'gui-child-closed')
                 if any(row.startswith(tag + ' ') for row in lines)}
         print(json.dumps(self.info), flush=True)
-        for name in self.handles:
-            if codes[name]:
-                print('fault', name, fault_event(self.info[name], exe), flush=True)
+        fault_frames(work, exe)
         return codes == dict(launcher=0, catalog=0, player=0)
 
 

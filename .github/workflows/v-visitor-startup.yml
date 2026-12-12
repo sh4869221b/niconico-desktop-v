@@ -54,7 +54,7 @@ jobs:
           Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Test encoder hash mismatch' }
           7z x $archive "-o$root"
-      - name: Build the original Visitor probe with unchanged flags
+      - name: Build the Visitor probe with a hosted-only stack observer
         env:
           V_INPUT_TEST_HOST: ${{ runner.environment }}
         run: |
@@ -63,7 +63,9 @@ jobs:
           $toolchain = Join-Path $root 'v053-gui'
           $stage = (New-Item -ItemType Directory (Join-Path $root 'visitor-probe')).FullName
           $visitor = Join-Path $stage 'NiconicoDesktopV-Visitor.exe'
-          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output $visitor -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe
+          Copy-Item tests/standard_vod/visitor_stack.h cmd/niconico-desktop-v
+          @('module main', '#include "@DIR/visitor_stack.h"') | Set-Content -Encoding ascii cmd/niconico-desktop-v/visitor_stack_windows.c.v
+          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output $visitor -- -keepc -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe
           Copy-Item tools/toolchain/gui-zip/fonts.conf $stage
           Copy-Item (Join-Path $root 'NotoSansCJKjp-Regular.otf') $stage
           python -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'tools/toolchain'); from package_windows_gui import copy_imports; copy_imports(Path(sys.argv[1]), Path('C:/msys64'), 'C:/mingw64/bin/objdump.exe')" $stage
