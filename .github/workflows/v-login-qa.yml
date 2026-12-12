@@ -1,7 +1,7 @@
-name: Isolated Windows WebView2 QA
+name: Windows offline LoginQA layout continuity
 on:
   push:
-    branches: [qa/v-gui-login-0924d9c]
+    branches: [qa/v-login-layout-synthetic-20261212]
 
 permissions:
   contents: read
@@ -9,17 +9,18 @@ permissions:
 jobs:
   profile:
     runs-on: windows-2022
-    timeout-minutes: 22
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [offline, manual]
+    timeout-minutes: 28
     defaults:
       run:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: fec79bfec6c323e45336f1cfaae56d94dd1ea079
+          path: prior
           persist-credentials: false
       - name: Expose the existing GCC and install the experimental text stack
         run: |
@@ -41,38 +42,39 @@ jobs:
           $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
           Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
           if ((Get-FileHash $font -Algorithm SHA256).Hash -ine '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5') { throw 'Font hash mismatch' }
-      - name: Build the QA launcher and dedicated catalog
+      - name: Build both pinned QA launchers and catalogs with offline probes
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected source revision' }
           $root = $env:RUNNER_TEMP
-          $stage = (New-Item -ItemType Directory (Join-Path $root 'gui-package')).FullName
           $toolchain = Join-Path $root 'v053-gui'
-          $exe = Join-Path $stage 'NiconicoDesktopV-LoginQA.exe'
-          $zip = Join-Path $root "NiconicoDesktopV-LoginQA-win-x64-$env:GITHUB_SHA.zip"
           $ofl = Join-Path $root 'Noto-OFL.txt'
           Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/LICENSE' -OutFile $ofl
           if ((Get-FileHash $ofl -Algorithm SHA256).Hash -ine '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2') { throw 'Unexpected font license' }
           python -B tools/toolchain/development.py --root $toolchain setup --gui-player
           if ((Get-Command gcc).Source -ne 'C:\mingw64\bin\gcc.exe') { throw 'Unexpected compiler' }
-          $launcher = Join-Path $stage 'Start-LoginQA.exe'
-          $variant = @('-d', 'login_qa')
-          if ('${{ matrix.variant }}' -eq 'offline') { $variant += @('-d','login_qa_ci') }
-          python -B tools/toolchain/development.py --root $toolchain v -- -prod -cc gcc -cflags '-fno-lto' @variant -o $launcher cmd/login-qa
-          $cflags = '-O3 -fno-lto -fno-strict-aliasing -fwrapv'
-          if ('${{ matrix.variant }}' -eq 'offline') {
-            $variant += @('-d','official_signin_probe','-d','watch_ui_probe','-d','mf_ui_probe')
-            $cflags += ' -DNICO_INLINE_IME_FIXTURE'
+          function Build-OfflineKit($source, $name, $sha, $opt) {
+            Push-Location $source
+            try {
+              if ((git rev-parse HEAD) -cne $sha) { throw 'Unexpected revision' }
+              Write-Host "Layout $name source=$sha guard=$(git rev-parse HEAD:modules/loginqa/guard.h) $opt"
+              $stage = (New-Item -ItemType Directory (Join-Path $root $name)).FullName
+              $zip = Join-Path $root "$name.zip"
+              $exe = Join-Path $stage 'NiconicoDesktopV-LoginQA.exe'
+              $launcher = Join-Path $stage 'Start-LoginQA.exe'
+              $variant = @('-d','login_qa','-d','login_qa_ci')
+              python -B tools/toolchain/development.py --root $toolchain v -- -prod -cc gcc -cflags '-fno-lto' @variant -o $launcher cmd/login-qa
+              $variant += @('-d','official_signin_probe','-d','watch_ui_probe','-d','mf_ui_probe')
+              $cflags = "$opt -fno-lto -fno-strict-aliasing -fwrapv -DNICO_INLINE_IME_FIXTURE"
+              python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags $cflags -gc boehm @variant
+              python -B tools/toolchain/package_windows_gui.py --login-qa --stage $stage --toolchain $toolchain `
+                --msys 'C:\msys64' --objdump 'C:\mingw64\bin\objdump.exe' `
+                --font (Join-Path $root 'NotoSansCJKjp-Regular.otf') --font-license $ofl `
+                --launcher tools/toolchain/gui-zip --zip $zip --commit $sha
+            } finally { Pop-Location }
           }
-          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags $cflags -gc boehm @variant
-          python -B tools/toolchain/package_windows_gui.py --login-qa --stage $stage --toolchain $toolchain `
-            --msys 'C:\msys64' --objdump 'C:\mingw64\bin\objdump.exe' `
-            --font (Join-Path $root 'NotoSansCJKjp-Regular.otf') --font-license $ofl `
-            --launcher tools/toolchain/gui-zip --zip $zip --commit $env:GITHUB_SHA
-          "LOGIN_QA_ZIP=$zip" >> $env:GITHUB_ENV
-          "LOGIN_QA_PROBE=$launcher" >> $env:GITHUB_ENV
-      - name: Check WebView2 persistence, GUI and player using synthetic state
-        if: matrix.variant == 'offline'
+          Build-OfflineKit 'prior' 'old-kit' 'fec79bfec6c323e45336f1cfaae56d94dd1ea079' '-O2'
+          Build-OfflineKit '.' 'new-kit' $env:GITHUB_SHA '-O3'
+      - name: Relaunch after ordinary synthetic guest use on an empty hosted store
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $root = $env:RUNNER_TEMP
@@ -81,15 +83,4 @@ jobs:
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Test encoder hash mismatch' }
           7z x $archive "-o$root"
           $encoder = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
-          python -X utf8 -B tests/gui_player/windows_login_qa.py --encoder $encoder --probe $env:LOGIN_QA_PROBE --zip $env:LOGIN_QA_ZIP --commit $env:GITHUB_SHA
-      - name: Check the extracted manual ZIP without signing in
-        if: matrix.variant == 'manual'
-        run: python -X utf8 -B tests/gui_player/windows_login_qa.py --zip $env:LOGIN_QA_ZIP --commit $env:GITHUB_SHA
-      - name: Upload only the verified manual ZIP
-        if: success() && matrix.variant == 'manual'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          path: ${{ env.LOGIN_QA_ZIP }}
-          archive: false
-          if-no-files-found: error
-          retention-days: 7
+          python -X utf8 -B tests/gui_player/windows_login_layout.py --encoder $encoder
