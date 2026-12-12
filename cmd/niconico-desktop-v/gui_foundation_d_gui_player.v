@@ -135,7 +135,7 @@ fn gui_foundation_init(mut window gui.Window) {
 		gui_comment_tick(mut view.player.comments, 260)
 		view.player.label = '合成テクスチャ • 日本語コメント'
 	} else if view.path != '' {
-		view.player.open(view.path)
+		view.player.open(view.path, volume: gui_effective_volume(view))
 	}
 	window.update_view(gui_foundation_layout)
 	view.player.log('mf-gui-initialized')
@@ -375,13 +375,14 @@ fn gui_volume_control(view &GuiFoundation) gui.View {
 				value:     f32(view.volume * 100)
 				on_change: fn (value f32, mut _ gui.Event, mut win gui.Window) {
 					mut state := win.state[GuiFoundation]()
-					state.volume = f64(value) / 100
+					next := f64(value) / 100
 					if mut session := state.player.session {
-						session.set_volume(gui_effective_volume(state)) or {
+						session.set_volume(if state.muted { 0.0 } else { next }) or {
 							state.player.failure = err.msg()
 							return
 						}
 					}
+					state.volume = next
 					state.player.log('mf-volume ${state.volume:.2f}')
 				}
 			),
@@ -410,8 +411,11 @@ fn gui_effective_volume(view &GuiFoundation) f64 {
 
 fn gui_toggle_mute(mut view GuiFoundation) {
 	if mut session := view.player.session {
+		session.set_volume(if view.muted { view.volume } else { 0.0 }) or {
+			view.player.failure = err.msg()
+			return
+		}
 		view.muted = !view.muted
-		session.set_volume(gui_effective_volume(view)) or { view.player.failure = err.msg() }
 		view.player.log('mf-mute ${int(view.muted)} ${gui_effective_volume(view):.2f}')
 	}
 }
@@ -615,7 +619,7 @@ fn gui_foundation_open(_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {
 	view.speed_index = normal_speed_index
 	view.speed_notice = ''
 	view.restore_speed = false
-	view.player.open(view.path)
+	view.player.open(view.path, volume: gui_effective_volume(view))
 	view.status = playback.Status{}
 }
 
@@ -649,11 +653,8 @@ fn gui_reopen_foundation(mut view GuiFoundation) {
 		gui_open_watch_session(mut view)
 		return
 	}
-	view.player.reopen()
+	view.player.reopen(volume: gui_effective_volume(view))
 	view.restore_speed = view.speed_index != normal_speed_index
-	if mut session := view.player.session {
-		session.set_volume(gui_effective_volume(view)) or { view.player.failure = err.msg() }
-	}
 }
 
 fn gui_foundation_stop(_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {
@@ -791,6 +792,12 @@ fn gui_foundation_update(_ f32, data voidptr) {
 	}
 	mut player := view.player
 	if player.trace != none && !player.controls_logged {
+		if volume := window.find_layout_by_id('mf-volume') {
+			if mute := window.find_layout_by_id('mf-mute') {
+				v, m := volume.shape, mute.shape
+				player.log('mf-audio-controls ${int(v.x)} ${int(v.y + v.height / 2)} ${int(v.width)} ${int(m.x + m.width / 2)} ${int(m.y + m.height / 2)}')
+			}
+		}
 		if rate := window.find_layout_by_id('mf-rate') {
 			s := rate.shape
 			player.log('mf-rate-control ${int(s.x + s.width / 2)} ${int(s.y + s.height / 2)}')

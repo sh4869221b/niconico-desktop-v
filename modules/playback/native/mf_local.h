@@ -63,7 +63,24 @@ typedef struct NicoMf {
     HMODULE platform;
     NicoMFShutdown shutdown;
     BOOL com, mf, warp;
+#ifdef NICO_MF_VOLUME_PROBE
+    BOOL volume_reported;
+#endif
 } NicoMf;
+
+#ifdef NICO_MF_VOLUME_PROBE
+#include <stdio.h>
+static void nico_mf_report_volume(NicoMf *p, const char *phase) {
+    wchar_t path[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"NICO_MF_VOLUME_TRACE", path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    FILE *trace = _wfopen(path, L"ab");
+    if (trace) {
+        fprintf(trace, "%s %.8f\n", phase, IMFMediaEngine_GetVolume(p->engine));
+        fclose(trace);
+    }
+}
+#endif
 
 static void nico_mf_close(NicoMf *player) {
     if (!player) return;
@@ -84,9 +101,11 @@ static void nico_mf_close(NicoMf *player) {
     free(player);
 }
 
-static HRESULT nico_mf_open(const BYTE *data, UINT size, const wchar_t *relay_url, NicoMf **out, int *step) {
+static HRESULT nico_mf_open(const BYTE *data, UINT size, const wchar_t *relay_url,
+                            double volume, int paused, NicoMf **out, int *step) {
     *out = NULL;
     *step = 1;
+    if (!(volume >= 0.0 && volume <= 1.0)) return E_INVALIDARG;
     NicoMf *p = calloc(1, sizeof(*p));
     if (!p) return E_OUTOFMEMORY;
     IMFAttributes *attrs = NULL;
@@ -145,8 +164,11 @@ static HRESULT nico_mf_open(const BYTE *data, UINT size, const wchar_t *relay_ur
                                     &IID_IMFMediaEngineClassFactory, (void **)&factory))) goto finish;
     if (FAILED(hr = IMFMediaEngineClassFactory_CreateInstance(factory, 0, attrs, &p->engine))) goto finish;
     *step = 7;
-    if (FAILED(hr = IMFMediaEngine_SetAutoPlay(p->engine, TRUE))
-        || FAILED(hr = IMFMediaEngine_SetVolume(p->engine, 0.75))) goto finish;
+    if (FAILED(hr = IMFMediaEngine_SetVolume(p->engine, volume))
+        || FAILED(hr = IMFMediaEngine_SetAutoPlay(p->engine, !paused))) goto finish;
+#ifdef NICO_MF_VOLUME_PROBE
+    nico_mf_report_volume(p, "source");
+#endif
     if (relay_url) {
         name = SysAllocString(relay_url);
         hr = name ? IMFMediaEngine_SetSource(p->engine, name) : E_OUTOFMEMORY;
@@ -181,6 +203,12 @@ static void nico_mf_state(NicoMf *p, NicoMfState *state) {
     state->position = IMFMediaEngine_GetCurrentTime(e);
     state->duration = IMFMediaEngine_GetDuration(e);
     state->ready = IMFMediaEngine_GetReadyState(e) >= 2 /* HAVE_CURRENT_DATA */;
+#ifdef NICO_MF_VOLUME_PROBE
+    if (state->ready && !p->volume_reported) {
+        nico_mf_report_volume(p, "ready");
+        p->volume_reported = TRUE;
+    }
+#endif
     state->paused = IMFMediaEngine_IsPaused(e);
     state->seeking = IMFMediaEngine_IsSeeking(e);
     state->seek_pending = pending || InterlockedCompareExchange(&p->notify->seek_pending, 0, 0);

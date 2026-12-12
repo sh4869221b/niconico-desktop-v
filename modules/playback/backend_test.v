@@ -41,3 +41,12 @@ fn test_factory_rejects_unsupported_sources_without_opening_a_session() {
 		}
 	}
 }
+
+fn test_start_options_keep_the_default_and_explicit_zero_distinct() {
+	legacy := Source{kind: .local_mp4}
+	assert legacy.start.volume == 0.75
+	assert !legacy.start.paused
+	muted := Source{kind: .authorized_relay, start: StartOptions{volume: 0, paused: true}}
+	assert muted.start.volume == 0
+	assert muted.start.paused
+}
