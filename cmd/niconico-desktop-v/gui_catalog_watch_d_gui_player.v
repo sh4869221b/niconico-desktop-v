@@ -49,6 +49,7 @@ fn (mut desktop Desktop) drop_catalog_stream() {
 	mut player := desktop.watch_player
 	if player.gui != unsafe { nil } {
 		player.gui.stop()
+		player.gui.retry_video = ''
 		player.history_pending = false
 		player.video = ''
 		player.reset_stream()

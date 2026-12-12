@@ -13,7 +13,7 @@ from catalog_shell import Probe, session
 from windows_mf_gui import check_fullscreen
 from windows_presentation import Screen
 from windows_watch_gui import SECOND_VIDEO, VIDEO_ID, catalog_snapshot, media, upstream
-from windows_watch_stream_gui import read_history
+from windows_watch_stream_gui import read_history, wait_for_child_close
 
 
 def reference_snapshot(query):
@@ -67,12 +67,13 @@ def exercise(app, font, files, work):
             controls = player.until(lambda: next(iter(player.rows('service-gui-controls')), None))
             return hwnd, tuple(map(int, controls[11:13]))
 
-        def returned(attempt, view='detail'):
-            catalog.until(lambda: len(catalog.rows('gui-child-closed')) == attempt or None)
+        def returned(attempt, generation, view='detail'):
+            wait_for_child_close(catalog, attempt, generation)
+            assert len(catalog.rows('gui-child-closed')) == attempt
             assert desk.window(catalog.process) == ui.window
             current = catalog.rows('catalog-view')[-1]
             assert (current if view == 'detail' else current[:2]) == [view, VIDEO_ID]
-            assert requests.count('guest') == attempt
+            assert requests.count('guest') == generation
             trace.rename(work / f'player-{attempt}.trace')
 
         activate(ui.window)
@@ -112,7 +113,7 @@ def exercise(app, font, files, work):
             assert catalog.rows('catalog-play')[-1] == ['thumbnail', ids[i]]
             player.until(lambda: player.rows('service-watch-failure') or None)
             desk.click(hwnd, *close)
-            returned(i + 1, 'results')
+            returned(i + 1, i + 1, 'results')
             expected = list(plain)
             expected[i] = reference[i]
             check_cards(*expected)
@@ -131,7 +132,7 @@ def exercise(app, font, files, work):
             # The catalog is in front for the pixel check. WM_CLOSE works
             # without forcing a second foreground handoff to the player.
             desk.post(hwnd, 0x0010)
-            returned(3, 'results')
+            returned(3, 3, 'results')
         finally:
             gate.set()
         check_cards(*plain)
@@ -150,7 +151,7 @@ def exercise(app, font, files, work):
         retry = int(catalog.rows('catalog-detail')[-1][3])
         assert not pairs and not player.rows('mf-frame') and not read_history(work)
         desk.click(hwnd, *close)
-        returned(4)
+        returned(4, 4)
         assert int(catalog.rows('catalog-detail')[-1][3]) == retry
         print(f'403 returned to detail, play center {original} -> retry {retry}, no grant or visit', flush=True)
 
@@ -168,26 +169,65 @@ def exercise(app, font, files, work):
         player.until(lambda: player.rows('mf-frame') or None)
         check_fullscreen(desk, hwnd, player)
         catalog.until(lambda: len(catalog.rows('catalog-history-recorded')) == 1 or None)
-        desk.post(hwnd, 0x0010)
-        returned(5)
         assert int(catalog.rows('catalog-detail')[-1][3]) == original
         visits = read_history(work)
         assert len(visits) == 1 and visits[0]['video_id'] == VIDEO_ID
-        print(f'Retry reached HLS at {at:.3f}s, Esc restored window, close left original play action', flush=True)
+        print(f'Retry reached HLS at {at:.3f}s and Esc restored the window', flush=True)
+
+        refusals.append(403)
+        quality = player.rows('service-gui-controls')[-1][2:4]
+        desk.click(hwnd, *map(int, quality))
+        player.until(lambda: player.rows('service-watch-failure') == [['6']] or None)
+        catalog.until(lambda: int(catalog.rows('catalog-detail')[-1][3]) == retry or None)
+        assert len(pairs) == 1 and len(catalog.rows('gui-child')) == 5
+        assert len(catalog.rows('catalog-history-recorded')) == 1
+        assert read_history(work) == visits
+        desk.post(hwnd, 0x0010)
+        returned(5, 6)
+        assert int(catalog.rows('catalog-detail')[-1][3]) == retry
+        print('Quality change refused in generation 6, retry offered and original visit preserved', flush=True)
 
         gate.clear()
         try:
             hwnd, close = open_player(6)
-            catalog.until(lambda: requests.count('guest') == 6 or None)
+            catalog.until(lambda: requests.count('guest') == 7 or None)
             assert not player.rows('mf-frame') and not player.rows('service-watch-failure')
             desk.click(hwnd, *close)
-            returned(6)
+            returned(6, 7)
         finally:
             gate.set()
         assert int(catalog.rows('catalog-detail')[-1][3]) == original
         assert read_history(work) == visits
         assert len(catalog.rows('catalog-history-recorded')) == 1
         print('User closed while preparing, no retry label or extra visit', flush=True)
+
+        hwnd, close = open_player(7)
+        player.until(lambda: player.rows('service-watch-failure') == [['8']] or None)
+        catalog.until(lambda: int(catalog.rows('catalog-detail')[-1][3]) == retry or None)
+        desk.click(hwnd, *close)
+        returned(7, 8)
+        assert int(catalog.rows('catalog-detail')[-1][3]) == retry
+
+        activate(ui.window)
+        ui.button('settings')
+        catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'settings' or None)
+        ui.button('recheck')
+        catalog.until(lambda: ['recheck', 'unavailable'] in catalog.rows('catalog-account-result') or None)
+        ui.key('Escape')
+        catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'search' or None)
+        assert int(catalog.rows('catalog-detail')[-1][3]) == retry
+        ui.button('settings')
+        catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'settings' or None)
+        ui.button('account')
+        catalog.until(lambda: ['settings', 'signed_out'] in catalog.rows('catalog-account-result') or None)
+        ui.key('Escape')
+        catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'search' or None)
+        catalog.until(lambda: int(catalog.rows('catalog-detail')[-1][3]) == original or None)
+        assert catalog.rows('catalog-view')[-1] == ['detail', VIDEO_ID]
+        assert requests.count('guest') == 8 and len(pairs) == 1
+        assert read_history(work) == visits
+        print('Offline recheck kept retry; synthetic account reset cleared it without another playback or visit',
+              flush=True)
 
 
 if __name__ == '__main__':
