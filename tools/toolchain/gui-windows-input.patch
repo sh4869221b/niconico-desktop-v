@@ -1,0 +1,43 @@
+diff --git a/event_handlers.v b/event_handlers.v
+index bc01949..d5a9548 100644
+--- a/event_handlers.v
++++ b/event_handlers.v
+@@ -67,4 +67,20 @@ fn keydown_handler(layout &Layout, mut e Event, mut w Window) {
+ 		return
+ 	}
++	$if windows {
++		// Win32 Sokol drops WM_CHAR values below 32. Route only these
++		// unhandled shortcuts back through the focused input's edit path.
++		if e.modifiers == .ctrl && e.key_code in [.a, .c, .v]
++			&& layout.shape.a11y_role in [.text_field, .text_area] && w.is_focus(layout.shape.id_focus) {
++			mut shortcut := Event{
++				...e
++				typ:       .char
++				key_code:  .invalid
++				char_code: u32(e.key_code) & 0x1f
++			}
++			char_handler(layout, mut shortcut, mut w)
++			e.is_handled = shortcut.is_handled
++			return
++		}
++	}
+ 	// Fallback: scroll keys for focusable scroll containers
+ 	if layout.shape.id_scroll > 0 {
+diff --git a/view_text_xtra.v b/view_text_xtra.v
+index bec6c1c..9f98d1d 100644
+--- a/view_text_xtra.v
++++ b/view_text_xtra.v
+@@ -551,5 +551,5 @@ fn collapse_spaces(text string) string {
+ // is unavailable.
+ pub fn from_clipboard() string {
+-	$if !android && !ios {
++	$if !windows && !android && !ios {
+ 		if os.getenv('DISPLAY') == '' && os.getenv('WAYLAND_DISPLAY') == '' {
+ 			return ''
+@@ -570,5 +570,5 @@ pub fn from_clipboard() string {
+ pub fn to_clipboard(s ?string) bool {
+ 	if s != none {
+-		$if !android && !ios {
++		$if !windows && !android && !ios {
+ 			if os.getenv('DISPLAY') == '' && os.getenv('WAYLAND_DISPLAY') == '' {
+ 				return false

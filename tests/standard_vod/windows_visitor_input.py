@@ -51,19 +51,20 @@ def ctrl(desk, hwnd, letter):
     send(desk, hwnd, [Key(17), Key(ord(letter)), Key(ord(letter), 0, 2), Key(17, 0, 2)])
 
 
-def prepare_clipboard(desk):
+def prepare_clipboard(desk, case):
     before = desk.user.GetClipboardSequenceNumber()
+    seed = 'placeholder' if case == 'copy' else TAG
     subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-Command',
                     "Add-Type -AssemblyName System.Windows.Forms; "
-                    f"[System.Windows.Forms.Clipboard]::SetText('{TAG}')"], check=True, timeout=15)
+                    f"[System.Windows.Forms.Clipboard]::SetText('{seed}')"], check=True, timeout=15)
     assert desk.user.GetClipboardSequenceNumber() != before
 
 
 def run_case(launcher, work, case):
     work.mkdir()
     desk = Desktop()
-    if case in ('paste', 'replace'):
-        prepare_clipboard(desk)
+    if case in ('paste', 'replace', 'copy'):
+        prepare_clipboard(desk, case)
     env = dict(os.environ, NICO_WATCH_UI_TRACE=str(work / 'catalog.trace'))
     state = decoys(work, env)
     with upstream({}, catalog=True) as (port, requests, pairs):
@@ -88,10 +89,17 @@ def run_case(launcher, work, case):
             elif case == 'unicode':
                 send(desk, hwnd, [Key(0, ord(ch), flags) for ch in TAG for flags in (4, 6)])
             else:
-                if case == 'replace':
-                    desk.post(hwnd, 0x0102, ord('x'), 1)
+                if case in ('replace', 'copy'):
+                    for ch in (TAG if case == 'copy' else 'x'):
+                        desk.post(hwnd, 0x0102, ord(ch), 1)
                     time.sleep(.2)
                     ctrl(desk, hwnd, 'A')
+                if case == 'copy':
+                    before = desk.user.GetClipboardSequenceNumber()
+                    ctrl(desk, hwnd, 'C')
+                    probe.until(lambda: desk.user.GetClipboardSequenceNumber() != before or None)
+                    send(desk, hwnd, [Key(8), Key(8, 0, 2)])  # backspace over the selection
+                    time.sleep(.2)
                 ctrl(desk, hwnd, 'V')
             # Let real keyboard input drain before posting a mouse click. A
             # successful exact tag request proves the whole string arrived once.
@@ -127,7 +135,7 @@ def main():
     assert launcher.name == 'Start-Visitor.exe'
     with tempfile.TemporaryDirectory() as root:
         failed = []
-        for case in ['char', 'ime-result', 'unicode', 'paste', 'replace']:
+        for case in ['char', 'ime-result', 'unicode', 'paste', 'replace', 'copy']:
             ok = run_case(launcher, Path(root) / case, case)
             print(f'Guest exact Japanese tag via {case}: {ok}', flush=True)
             if not ok:
