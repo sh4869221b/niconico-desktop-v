@@ -101,9 +101,11 @@ static void nico_mf_close(NicoMf *player) {
     free(player);
 }
 
-static HRESULT nico_mf_open(const BYTE *data, UINT size, const wchar_t *relay_url, NicoMf **out, int *step) {
+static HRESULT nico_mf_open(const BYTE *data, UINT size, const wchar_t *relay_url,
+                            double volume, int paused, NicoMf **out, int *step) {
     *out = NULL;
     *step = 1;
+    if (!(volume >= 0.0 && volume <= 1.0)) return E_INVALIDARG;
     NicoMf *p = calloc(1, sizeof(*p));
     if (!p) return E_OUTOFMEMORY;
     IMFAttributes *attrs = NULL;
@@ -162,8 +164,8 @@ static HRESULT nico_mf_open(const BYTE *data, UINT size, const wchar_t *relay_ur
                                     &IID_IMFMediaEngineClassFactory, (void **)&factory))) goto finish;
     if (FAILED(hr = IMFMediaEngineClassFactory_CreateInstance(factory, 0, attrs, &p->engine))) goto finish;
     *step = 7;
-    if (FAILED(hr = IMFMediaEngine_SetAutoPlay(p->engine, TRUE))
-        || FAILED(hr = IMFMediaEngine_SetVolume(p->engine, 0.75))) goto finish;
+    if (FAILED(hr = IMFMediaEngine_SetVolume(p->engine, volume))
+        || FAILED(hr = IMFMediaEngine_SetAutoPlay(p->engine, !paused))) goto finish;
 #ifdef NICO_MF_VOLUME_PROBE
     nico_mf_report_volume(p, "source");
 #endif

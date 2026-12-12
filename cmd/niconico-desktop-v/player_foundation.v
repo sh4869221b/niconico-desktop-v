@@ -107,13 +107,13 @@ fn (mut view FoundationView) open_button(button &ui.Button) {
 	view.open(button.ui.window.get_or_panic[ui.TextBox]('mf-path').get_text())
 }
 
-fn (mut view FoundationView) open(path string) {
+fn (mut view FoundationView) open(path string, start playback.StartOptions) {
 	if path == '' { return }
 	view.clear()
 	view.selected_path = path
 	view.stopped = false
 	view.failure = ''
-	view.session = view.factory.open(playback.Source{kind: .local_mp4, path: path}) or {
+	view.session = view.factory.open(playback.Source{kind: .local_mp4, path: path, start: start}) or {
 		view.failure = err.msg()
 		return
 	}
@@ -132,23 +132,23 @@ fn (mut view FoundationView) close(_ &ui.Window) {
 	view.clear()
 }
 
-fn (mut view FoundationView) open_relay() {
+fn (mut view FoundationView) open_relay(start playback.StartOptions) {
 	view.clear()
 	view.stopped = false
 	view.failure = ''
-	view.session = view.factory.open(playback.Source{kind: .authorized_relay, relay: view.relay}) or {
+	view.session = view.factory.open(playback.Source{kind: .authorized_relay, relay: view.relay, start: start}) or {
 		view.failure = err.msg()
 		return
 	}
 }
 
-fn (mut view FoundationView) reopen() {
+fn (mut view FoundationView) reopen(start playback.StartOptions) {
 	if view.remote {
 		if view.relay != unsafe { nil } && view.relay.alive() {
-			view.open_relay()
+			view.open_relay(start)
 		}
 	} else {
-		view.open(view.selected_path)
+		view.open(view.selected_path, start)
 	}
 }
 

@@ -35,6 +35,11 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_WATCH_UI_TRACE=str(catalog_trace),
                NICONICO_FIXTURE_LIBRARY_DIR=str(work.resolve()),
                NICO_GUI_WATCH_TRACE=str(player_trace))
+    check_volume = os.environ.get('CHECK_MF_START_VOLUME') == '1' and not signed and not denied
+    if check_volume:
+        from windows_mf_volume import levels
+        native = work / 'native-volume.trace'
+        env['NICO_MF_VOLUME_TRACE'] = str(native)
     if signed:
         env['NICO_WATCH_SYNTHETIC_SESSION'] = '1'
     desk = Desktop()
@@ -218,8 +223,22 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
         assert pairs[:2] == [[['v-low', 'a'], ['v-high', 'a']], [['v-low', 'a']]], pairs
         assert len(catalog.rows('gui-child')) == 1
 
+        if check_volume:
+            key(desk, hwnd, ord('M'), 0x32)
+            player.until(lambda: player.rows('mf-mute')[-1] == ['1', '0.00'] or None)
         desk.click(hwnd, qx, qy)
         player.until(lambda: has_rows(player, 'service-comments', 3))
+        if check_volume:
+            player.until(lambda: len(levels(native)) >= 6 or None)
+            rows = levels(native)
+            print(f'HLS native startup and ready volumes {rows}, slider {volume}', flush=True)
+            assert len(rows) == 6
+            for index, wanted in enumerate((.75, volume, 0)):
+                source, ready = rows[2*index:2*index+2]
+                assert source[0] == 'source' and ready[0] == 'ready'
+                assert abs(source[1] - wanted) < .006 and abs(ready[1] - wanted) < .006
+            player.until(lambda: player.clock(lambda at, paused, seeking, ended:
+                                              paused and not seeking and abs(seek - at) < .35))
         changed = player.until(lambda: state if (state := list_state(player)) and state[:2] == (0, -1)
                                and state[2] == 0 else None)
         assert pairs[-1] == [['v-high', 'a']], pairs
