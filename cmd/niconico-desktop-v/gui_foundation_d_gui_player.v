@@ -973,6 +973,12 @@ fn gui_mf_controls(mut player FoundationView, window &gui.Window) {
 			player.log('mf-viewport ${int(s.x)} ${int(s.y)} ${int(s.width)} ${int(s.height)}')
 		}
 	}
+	if volume := window.find_layout_by_id('mf-volume') {
+		if mute := window.find_layout_by_id('mf-mute') {
+			v, m := volume.shape, mute.shape
+			player.log('mf-audio-controls ${int(v.x)} ${int(v.y + v.height / 2)} ${int(v.width)} ${int(m.x + m.width / 2)} ${int(m.y + m.height / 2)}')
+		}
+	}
 	player.log('mf-controls ${coordinates.map(it.str()).join(' ')} ${window.context().scale}')
 	if button := window.find_layout_by_id('mf-fullscreen') {
 		s := button.shape

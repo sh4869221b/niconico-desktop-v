@@ -2,7 +2,7 @@ name: Windows local MF audio evidence
 
 on:
   push:
-    branches: [feat/v-mf-audio-manual-20261212]
+    branches: [feat/v-mf-start-volume-20261212]
 
 permissions:
   contents: read
@@ -49,7 +49,7 @@ jobs:
           $encoder = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
           $stage = (New-Item -ItemType Directory (Join-Path $root 'audio-stage')).FullName
           & $encoder -nostdin -v error -f lavfi -i 'testsrc2=size=640x360:rate=25:duration=24' -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=24' -c:v libx264 -threads:v 1 -pix_fmt yuv420p -c:a aac -ac 2 -b:a 128k -shortest -movflags +faststart (Join-Path $stage 'tone.mp4')
-      - name: Build the unchanged local app and the process-only runner
+      - name: Build the local app and the process-only runner
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected revision' }
@@ -59,7 +59,7 @@ jobs:
           $exe = Join-Path $stage 'NiconicoDesktopV-GUI.exe'
           $toolchain = Join-Path $root 'v053-gui'
           python -B tools/toolchain/development.py --root $toolchain setup --gui-player
-          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe
+          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -fno-lto -fno-strict-aliasing -fwrapv -DNICO_MF_VOLUME_PROBE' -gc boehm -d mf_ui_probe
           $appHash = (Get-FileHash $exe).Hash.ToLowerInvariant()
           $toneHash = (Get-FileHash (Join-Path $stage 'tone.mp4')).Hash.ToLowerInvariant()
           Write-Host "app=$appHash tone=$toneHash"
@@ -109,19 +109,10 @@ jobs:
             exit 0
           }
           if ($code -ne 0) { throw "Verification failed ($code)" }
-      - name: Upload only the checked companion ZIP
-        id: artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          path: ${{ steps.kit.outputs.path }}
-          archive: false
-          if-no-files-found: error
-          retention-days: 5
-      - name: Record the exact kit
+      - name: Check native volume before source assignment and at first readiness
         run: |
-          "Commit $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
-          "Download ${{ steps.artifact.outputs.artifact-url }}" >> $env:GITHUB_STEP_SUMMARY
-          "SHA-256 ${{ steps.kit.outputs.sha256 }}" >> $env:GITHUB_STEP_SUMMARY
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -X utf8 -B tests/standard_vod/windows_mf_volume.py (Join-Path $env:RUNNER_TEMP 'audio-check')
 
       - name: Build and verify the measurement-only ZIP
         id: manual
