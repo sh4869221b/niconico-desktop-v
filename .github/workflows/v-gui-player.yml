@@ -95,6 +95,9 @@ jobs:
             (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') `
             (Join-Path $root 'local-playback.mp4') (Join-Path $root 'local-volume')
 
+      - name: Check HLS player close events with unit tests
+        run: python -B -m unittest discover -s tests/standard_vod -p test_windows_watch_close.py -v
+
       - name: Open synthetic HLS from the catalog in the opt-in GUI player
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
