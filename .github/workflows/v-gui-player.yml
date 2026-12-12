@@ -139,7 +139,7 @@ jobs:
           python -X utf8 -B tests/gui_player/windows_debug.py $debugger $exe $font (Join-Path $root 'gui-startup-debug.trace')
 
   windows-zip:
-    if: github.ref_name == 'feat/v-gui-stream-playback-20261210' || github.ref_name == 'feat/v-gui-player-parity-20261211'
+    if: github.ref_name == 'feat/v-gui-stream-playback-20261210' || github.ref_name == 'feat/v-gui-player-parity-20261211' || github.ref_name == 'feat/v-gui-visitor-input-20261212'
     runs-on: windows-2022
     timeout-minutes: 15
     defaults:
