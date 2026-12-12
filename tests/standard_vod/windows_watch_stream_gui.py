@@ -18,6 +18,22 @@ def has_rows(probe, label, count):
     return True if len(probe.rows(label)) >= count else None
 
 
+def wait_for_child_close(catalog, number, generation):
+    def closed():
+        rows = catalog.rows('gui-child-closed')
+        if len(rows) < number:
+            return None
+        expected = [str(generation), '0']
+        assert rows[number - 1] == expected, (
+            f'close {number}: expected generation {generation} with exit code 0, '
+            f'observed {rows[number - 1]}'
+        )
+        return True
+
+    catalog.until(closed)
+    print(f'Player close {number}: generation {generation}, exit code 0', flush=True)
+
+
 def key(desktop, hwnd, virtual, scan):
     value = (scan << 16) | 1
     desktop.post(hwnd, 0x0100, virtual, value)
@@ -196,7 +212,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
             assert read_history(restart_library or work) == (prior if restart_library else [])
             assert requests.count('account') == 1
             desk.post(hwnd, 0x0010)
-            catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
+            wait_for_child_close(catalog, 1, 1)
             print(f'Playback refused, account={final}, no new history', flush=True)
             return
 
@@ -205,7 +221,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
             assert not player.rows('mf-frame') and 'guest' in requests and not pairs
             assert not catalog.rows('catalog-history-recorded') and not read_history(work)
             desk.click(hwnd, cx, cy)
-            catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
+            wait_for_child_close(catalog, 1, 1)
             assert desk.window(catalog_process) == catalog_hwnd and desk.window(child) is None
             print('Denied watch displayed its error and returned to the catalog with no HLS grant', flush=True)
             return
@@ -254,7 +270,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
             # A new process loads a normal rule and forgets a visitor rule.
             # Do not let old probe output satisfy this.
             desk.post(hwnd, 0x0010)
-            catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
+            wait_for_child_close(catalog, 1, 1)
             player_trace.rename(work / 'first-player.trace')
             desk.user.SetForegroundWindow(catalog_hwnd)
             desk.click(catalog_hwnd, tx, ty)
@@ -267,7 +283,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
                 player.until(lambda: ng_state([0, 0, -1, 60]))
                 assert requests.count('guest') == 2 and 'signed-watch' not in requests
                 desk.post(hwnd, 0x0010)
-                catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 2))
+                wait_for_child_close(catalog, 2, 2)
                 print('Visitor guest-only search, D3D11 HLS, audio track, comments, memory NG 60 -> 40 -> 60',
                       flush=True)
                 assert player.rows('service-comment-result') == [['0', '0', '0', '1', '60']]
@@ -297,7 +313,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
                                  any(row[3] == '2' for row in player.rows('mf-ng')) or None)
                 assert requests.count('other-comments') == 3 and 'signed-watch' not in requests
                 desk.post(hwnd, 0x0010)
-                catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 3))
+                wait_for_child_close(catalog, 3, 5)
                 print('Second guest video: empty C01, HTTP C22/403, mixed C03 with two valid rows; MF kept rendering',
                       flush=True)
                 return
@@ -315,7 +331,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
             player.until(lambda: ng_state([0, 0, -1, 60]))
             print('Isolated HLS NG add, fresh player and removal: 60 -> 40 -> 40 -> 60', flush=True)
             desk.post(hwnd, 0x0010)
-            catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 2))
+            wait_for_child_close(catalog, 2, 2)
             assert requests.count('account') == 1 and requests.count('signed-watch') == len(pairs) == 2
             assert 'guest' not in requests and 'wrong-watch-route' not in requests
             print('One validated synthetic sign-in, two signed HLS plays, Japanese comments, '
@@ -402,12 +418,14 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         frames = player.rows('mf-frame')
         assert len(frames) >= 15 and all(row[2] == '1' for row in frames)
         desk.click(hwnd, cx, cy)
-        catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
+        wait_for_child_close(catalog, 1, 3)
         assert desk.window(process) == catalog_hwnd and desk.window(child) is None
         assert catalog.rows('catalog-view')[-1] == initial_view
         assert requests.count('search') == 1
         assert read_history(work) == first_history
         assert len(catalog.rows('catalog-history-recorded')) == 1
+        # The reopened child must supply its own clock sample before closing.
+        player_trace.rename(work / 'first-player.trace')
         desk.user.SetForegroundWindow(catalog_hwnd)
         desk.click(catalog_hwnd, tx, ty)
         catalog.until(lambda: has_rows(catalog, 'gui-child', 2))
@@ -417,7 +435,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         next_hwnd = catalog.until(lambda: desk.window(next_child))
         player.until(lambda: player.clock(lambda at, paused, seeking, ended: at >= .5 and not paused))
         desk.post(next_hwnd, 0x0010)
-        catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 2))
+        wait_for_child_close(catalog, 2, 4)
         catalog.until(lambda: has_rows(catalog, 'catalog-history-recorded', 2))
         updated_history = read_history(work)
         assert len(updated_history) == 1 and updated_history[0]['video_id'] == VIDEO_ID
