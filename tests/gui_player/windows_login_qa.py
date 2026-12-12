@@ -27,9 +27,9 @@ def local_data():
     return Path(folder.value)
 
 
-def run(app, env, *args, success=True):
+def run(app, env, *args, expected=0):
     result = subprocess.run([app, *args], cwd=app.parent, env=env, timeout=45)
-    assert result.returncode == (0 if success else 1), (args[:1], result.returncode)
+    assert result.returncode == expected, (args[:1], result.returncode)
 
 
 def junction(path, target):
@@ -38,14 +38,13 @@ def junction(path, target):
 
 
 def reject_bad_profiles(app, env, root, ordinary):
-    run(app, dict(env, WEBVIEW2_USER_DATA_FOLDER=str(ordinary)), success=False)
-    run(app, env, '--portable', success=False)
-    # A direct GUI launch with a mismatched profile must fail even after setup.
+    run(app, dict(env, WEBVIEW2_USER_DATA_FOLDER=str(ordinary)), expected=1)
+    run(app, env, '--portable', expected=1)
     junction(root, ordinary)
-    run(app, env, success=False)
+    run(app, env, expected=1)
     root.rmdir()
     root.mkdir()
-    run(app, env, success=False)
+    run(app, env, expected=1)
     root.rmdir()
     print('Override, unsupported entry, junction to synthetic normal profile and unowned root refused',
           flush=True)
@@ -81,7 +80,7 @@ def lifecycle(app, env, root, ordinary):
     run(app, env, '--qa-write')
     assert (web / 'EBWebView').is_dir()
     print('Synthetic .test marker stored by the dedicated WebView2 controller', flush=True)
-    run(app.with_name('NiconicoDesktopV-LoginQA.exe'), env, '--gui-stream', success=False)
+    run(app.with_name('NiconicoDesktopV-LoginQA.exe'), env, '--gui-stream', expected=12)
     with catalog(app, env, root) as (probe, ui):
         account(probe, 'startup')
         assert probe.rows('catalog-library-state')[-1][0] == '0'
@@ -131,16 +130,16 @@ def lifecycle(app, env, root, ordinary):
           flush=True)
     alias = web / 'alias'
     junction(alias, ordinary)
-    run(app, env, '--qa-read', success=False)
+    run(app, env, '--qa-read', expected=1)
     alias.rmdir()
     linked = library / 'linked'
     os.link(ordinary / 'NiconicoDesktopV' / 'library.json', linked)
-    run(app, env, '--qa-read', success=False)
+    run(app, env, '--qa-read', expected=1)
     linked.unlink()
     moved = root / 'moved'
     web.rename(moved)
     web.mkdir()
-    run(app, env, '--qa-read', success=False)
+    run(app, env, '--qa-read', expected=1)
     web.rmdir()
     moved.rename(web)
     run(app, env, '--qa-read')
@@ -156,7 +155,7 @@ def kit_smoke(app, env, root):
                        '--official-login-check', 'v_profile_probe', 'NicoV-LoginQA-20261212-CI'):
             assert all(marker.encode(enc) not in data for enc in ('ascii', 'utf-16-le')), marker
     assert 'https://account.nicovideo.jp/login'.encode('utf-16-le') in binary.read_bytes()
-    run(app, env, '--qa-write', success=False)
+    run(app, env, '--qa-write', expected=1)
     for attempt in range(2):
         process = subprocess.Popen([app], cwd=app.parent, env=env)
         try:
@@ -177,7 +176,7 @@ def kit_smoke(app, env, root):
                 raise AssertionError(f'QA GUI startup failed, exit={process.poll()}')
             assert (root / 'NiconicoDesktopV/.library.lock').is_file()
             if attempt == 0:
-                run(app, env, success=False)
+                run(app, env, expected=1)
             desk.post(hwnd, 0x0010)
             assert process.wait(timeout=15) == 0
             time.sleep(3)

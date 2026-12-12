@@ -2,6 +2,7 @@
 #define NICO_LOGIN_QA_GUARD_H
 #include <windows.h>
 #include <shlobj.h>
+#include <userenv.h>
 #include <wchar.h>
 
 // WebView2 can replace the requested data folder before the environment callback.
@@ -81,9 +82,18 @@ done:
 
 static BOOL nico_qa_root(wchar_t *root, BOOL launcher) {
     wchar_t path[MAX_PATH];
+    // Shell folders containing %USERPROFILE% can expand differently in our
+    // sanitized process. Resolve only the OS directory name on every launch,
+    // and require the launcher's known folder to match the standard layout.
+    // The pseudo-handle refers to this process; no other process is opened.
+    DWORD capacity = MAX_PATH;
     if (!nico_qa_policy_clear() ||
-        FAILED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_DONT_VERIFY, NULL, 0, root)) ||
-        wcslen(root) < 4 || wcslen(root) > MAX_PATH - 80 || root[1] != L':' || root[2] != L'\\') return FALSE;
+        !GetUserProfileDirectoryW(GetCurrentProcessToken(), root, &capacity) ||
+        wcslen(root) < 4 || wcslen(root) > MAX_PATH - 100 || root[1] != L':' || root[2] != L'\\') return FALSE;
+    wcscat(root, L"\\AppData\\Local");
+    if (launcher &&
+        (FAILED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_DONT_VERIFY, NULL, 0, path)) ||
+         wcscmp(path, root))) return FALSE;
     wchar_t drive[] = {root[0], L':', L'\\', 0};
     wchar_t fs[32];
     if (GetDriveTypeW(drive) != DRIVE_FIXED ||
@@ -136,16 +146,23 @@ static BOOL nico_qa_root(wchar_t *root, BOOL launcher) {
     }
     CloseHandle(marker);
     if (!valid) return FALSE;
-    if (launcher) {
-        unsigned remaining = 50000;
-        if (!nico_qa_tree(root, 0, &remaining)) return FALSE;
-        wcscpy(path, root);
-        wcscat(path, L"\\LoginQA.lock");
-        HANDLE guard = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_ALWAYS,
-            FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-        if (guard == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(guard, &info) ||
-            info.nNumberOfLinks != 1 || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return FALSE;
-    }
+    return TRUE;
+}
+
+// Keep the exclusive guard with the catalog, even if the launcher closes.
+// The GUI validates the tree itself before opening the library or browser.
+static BOOL nico_qa_catalog(const wchar_t *root) {
+    wchar_t path[MAX_PATH];
+    BY_HANDLE_FILE_INFORMATION info;
+    if (wcslen(root) > MAX_PATH - 32) return FALSE;
+    unsigned remaining = 50000;
+    if (!nico_qa_tree(root, 0, &remaining)) return FALSE;
+    wcscpy(path, root);
+    wcscat(path, L"\\LoginQA.lock");
+    HANDLE guard = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_ALWAYS,
+        FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (guard == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(guard, &info) ||
+        info.nNumberOfLinks != 1 || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return FALSE;
     return TRUE;
 }
 #endif

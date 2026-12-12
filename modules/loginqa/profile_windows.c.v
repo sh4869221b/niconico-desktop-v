@@ -3,7 +3,9 @@ module loginqa
 import os
 import visitor
 
+#flag -D_WIN32_WINNT=0x0A00
 #flag -ladvapi32
+#flag -luserenv
 #flag -lshell32
 #flag -I @VMODROOT/modules/loginqa
 #include "guard.h"
@@ -13,6 +15,7 @@ $if login_qa_ci ? {
 }
 
 fn C.nico_qa_root(&u16, bool) bool
+fn C.nico_qa_catalog(&u16) bool
 fn C.GetWindowsDirectoryW(&u16, u32) u32
 
 pub fn environment(launcher bool) !map[string]string {
@@ -44,5 +47,8 @@ pub fn check(args []string) ! {
 	expected := environment(false)!
 	for name, value in expected {
 		if os.getenv(name) != value { return error('QA environment mismatch') }
+	}
+	if args[0] != '--gui-watch-child' && !C.nico_qa_catalog(expected['LOCALAPPDATA'].to_wide()) {
+		return error('QA profile is busy or unsafe')
 	}
 }

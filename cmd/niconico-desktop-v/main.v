@@ -62,13 +62,18 @@ fn main() {
 		}
 		loginqa.check(os.args[1..]) or {
 			eprintln('Login QA: 専用の起動環境が必要です。')
-			exit(1)
+			exit(match err.msg() {
+				'QA storage unavailable' { 11 }
+				'QA environment mismatch' { 12 }
+				'QA profile is busy or unsafe' { 13 }
+				else { 14 }
+			})
 		}
 		$if login_qa_ci ? {
 			if os.args[1] in ['--qa-write', '--qa-read'] {
 				officiallogin.check_profile(os.args[1] == '--qa-read') or {
 					eprintln(err.msg())
-					exit(1)
+					exit(15)
 				}
 				return
 			}
