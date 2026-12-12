@@ -53,6 +53,7 @@ static int launch(const wstring &directory, const wstring &exe, const wstring &c
     STARTUPINFOW startup{sizeof(STARTUPINFOW)};
     PROCESS_INFORMATION process{};
     if (!SetEnvironmentVariableW(L"NICO_MF_TEST_TRACE", L"")
+        || !SetEnvironmentVariableW(L"NICO_MF_VOLUME_TRACE", L"")
         || !SetEnvironmentVariableW(L"FONTCONFIG_PATH", directory.c_str())
         || !SetEnvironmentVariableW(L"FONTCONFIG_FILE", (directory + L"\\fonts.conf").c_str())
         || !SetEnvironmentVariableW(L"NICONICO_UI_FONT", (directory + L"\\NotoSansCJKjp-Regular.otf").c_str())
@@ -96,11 +97,17 @@ static int measure(const wstring &exe, DWORD pid, unsigned long long start, bool
            "\"audio_service\":%lu,\"endpoint_builder\":%lu,\"render_hresult\":%lu,"
            "\"active_render\":%d,\"capture_hresult\":%lu,\"capture_frames\":%u,"
            "\"nonzero_frames\":%u,\"peak_s16\":%u,\"strong_left\":%u,\"strong_right\":%u,"
+           "\"band_left\":%d,\"band_right\":%d,\"quiet_frames\":%u,\"longest_quiet\":%u,"
+           "\"silent_frames\":%u,\"packets\":%u,\"wall_ms\":%u,\"timing_errors\":%u,\"qpc_rate\":%u,"
            "\"hz_left\":%u,\"hz_right\":%u,\"discontinuities\":%u,\"complete\":%d}\n",
            result, pid, tone ? "signal" : "silence", !host.unavailable(),
            host.audio, host.builder, static_cast<unsigned long>(host.hr), host.active_render,
            static_cast<unsigned long>(failure), stats.frames, stats.nonzero, stats.peak,
-           stats.strong[0], stats.strong[1], stats.hz(0), stats.hz(1), stats.gaps, complete);
+           stats.strong[0], stats.strong[1],
+           stats.strong[0] ? stats.band[0].strongest() : 0, stats.strong[1] ? stats.band[1].strongest() : 0,
+           stats.quiet_frames, stats.longest_quiet, stats.silent_frames, stats.packets,
+           stats.wall_ms, stats.timing_errors, stats.qpc_rate(),
+           stats.hz(0), stats.hz(1), stats.gaps, complete);
     return result;
 }
 

@@ -73,18 +73,22 @@ int capture(DWORD pid, AudioStats &stats, HRESULT *failure = nullptr) {
     hr = client->Start();
     if (FAILED(hr)) return unavailable("process capture start", hr, failure);
 
-    const auto until = GetTickCount64() + 1200;
+    const auto start = GetTickCount64();
+    const auto until = start + 1200;
     while (SUCCEEDED(hr) && GetTickCount64() < until) {
         UINT32 pending;
         while (GetTickCount64() < until && SUCCEEDED(hr = input->GetNextPacketSize(&pending)) && pending) {
             BYTE *buffer;
             UINT32 count;
             DWORD flags;
-            hr = input->GetBuffer(&buffer, &count, &flags, nullptr, nullptr);
+            UINT64 qpc = 0;
+            hr = input->GetBuffer(&buffer, &count, &flags, nullptr, &qpc);
             if (FAILED(hr)) break;
+            stats.packet(qpc, (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) != 0);
             if (stats.frames && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) ++stats.gaps;
             if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
-                stats.frames += count;
+                stats.silent_frames += count;
+                for (UINT32 frame = 0; frame < count; ++frame) stats.sample(0, 0);
             } else if (buffer) {
                 const auto *samples = reinterpret_cast<const short *>(buffer);
                 for (UINT32 frame = 0; frame < count; ++frame)
@@ -97,6 +101,7 @@ int capture(DWORD pid, AudioStats &stats, HRESULT *failure = nullptr) {
         }
         Sleep(10);
     }
+    stats.wall_ms = DWORD(GetTickCount64() - start);
     client->Stop();
     if (FAILED(hr)) return unavailable("process sample retrieval", hr, failure);
     return 0;
