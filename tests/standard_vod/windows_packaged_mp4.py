@@ -31,6 +31,29 @@ def video_color(desktop, hwnd):
         screen.close()
 
 
+def seek_track(desktop, hwnd, rect):
+    # Locate the seek track using its theme colors in the bottom control row.
+    # The clock and volume controls sit to the right of this crop.
+    x0, y0, width, height = 185, rect.bottom - 106, 275, 98
+    point = w.POINT(x0, y0)
+    assert desktop.user.ClientToScreen(hwnd, c.byref(point))
+    screen = Screen(desktop, width, height)
+    try:
+        assert desktop.gdi.BitBlt(screen.mem, 0, 0, width, height, screen.dc,
+                                  point.x, point.y, 0x00CC0020)
+        rows = []
+        for y in range(height):
+            pixels = [desktop.gdi.GetPixel(screen.mem, x, y) & 0xffffff
+                      for x in range(8, width, 10)]
+            active = pixels.count(0xf6e8da)  # Filled part of the seek track.
+            if active >= 4 and pixels[-2:] == [0xffffff, 0xffffff]:
+                rows.append(y)
+        assert rows and rows[-1] - rows[0] < 20, rows
+        return x0 + 14, y0 + rows[len(rows) // 2]
+    finally:
+        screen.close()
+
+
 def wait_for(test, proc, label, seconds=12):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -82,11 +105,11 @@ def launch_and_play(bundle, clip, desktop, seek):
         assert .2 < blue - red < 5, (red, blue)
         evidence = {'pid': pid, 'client': [rect.right, rect.bottom], 'red': red, 'blue': blue}
         if seek:
-            # Pause on the blue section, then use Home on the focused seek slider.
-            desktop.click(hwnd, rect.right // 2, rect.bottom // 2)
-            desktop.click(hwnd, int(rect.right * .48), rect.bottom - 29)
-            desktop.post(hwnd, 0x0100, 36, 0x01470001)
-            desktop.post(hwnd, 0x0101, 36, 0xc1470001)
+            # The clip stays blue to EOF. Red after a click near the start
+            # of the seek track therefore requires an actual backward seek.
+            x, y = seek_track(desktop, hwnd, rect)
+            print(json.dumps(dict(evidence, seek_click=[x, y])), flush=True)
+            desktop.click(hwnd, x, y)
             evidence['red_after_seek'] = await_color('red', 4)
         desktop.post(hwnd, 0x0010)
         assert proc.wait(timeout=10) == 0, proc.returncode
