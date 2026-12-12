@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 
-from windows_mf_gui import Probe, check_fullscreen, region_colors
+from windows_mf_gui import Probe, check_fullscreen, choose_speed, region_colors
 from windows_presentation import Desktop
 from windows_watch_gui import CUE_TIMES, VIDEO_ID, media, upstream, wheel_down
 
@@ -162,12 +162,16 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
         manual = player.until(lambda: state if (state := list_state(player)) and state[0] == 0
                               and state[1] >= 0 and state[1] != scrolled[1]
                               and abs(state[2] - scrolled[2]) < .03 else None)
+        choose_speed(desk, hwnd, player, 3, '1.25')
         desk.click(hwnd, qx, qy)
         player.until(lambda: has_rows(player, 'service-open', 2))
         player.until(lambda: has_rows(player, 'service-comments', 2))
         assert abs(float(player.rows('service-volume')[-1][0]) - volume) < .02
         restored = player.until(lambda: player.clock(lambda at, paused, seeking, ended:
                                                       abs(seek - at) < .35 and paused and not seeking))
+        player.until(lambda: has_rows(player, 'mf-rate', 2))
+        assert player.rows('mf-rate') == [['3', '1.25'], ['3', '1.25']]
+        print('HLS speed 1.25x restored after quality change while paused', flush=True)
         preserved = player.until(lambda: state if (state := list_state(player)) and state[:2] == manual[:2]
                                  and abs(state[2] - manual[2]) < .08 else None)
         assert pairs[:2] == [[['v-low', 'a'], ['v-high', 'a']], [['v-low', 'a']]], pairs

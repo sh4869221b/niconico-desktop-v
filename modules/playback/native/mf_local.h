@@ -200,6 +200,11 @@ static void nico_mf_state(NicoMf *p, NicoMfState *state) {
 static HRESULT nico_mf_play(NicoMf *p) { return IMFMediaEngine_Play(p->engine); }
 static HRESULT nico_mf_pause(NicoMf *p) { return IMFMediaEngine_Pause(p->engine); }
 static HRESULT nico_mf_volume(NicoMf *p, double level) { return IMFMediaEngine_SetVolume(p->engine, level); }
+static HRESULT nico_mf_rate(NicoMf *p, double requested, double *actual) {
+    HRESULT hr = IMFMediaEngine_SetPlaybackRate(p->engine, requested);
+    *actual = IMFMediaEngine_GetPlaybackRate(p->engine);
+    return hr;
+}
 static HRESULT nico_mf_seek(NicoMf *p, double at) {
     if (at == IMFMediaEngine_GetCurrentTime(p->engine)) return S_OK;
     InterlockedExchange(&p->notify->seek_pending, 1);

@@ -44,6 +44,7 @@ fn C.nico_mf_play(&C.NicoMf) int
 fn C.nico_mf_pause(&C.NicoMf) int
 fn C.nico_mf_seek(&C.NicoMf, f64) int
 fn C.nico_mf_volume(&C.NicoMf, f64) int
+fn C.nico_mf_rate(&C.NicoMf, f64, &f64) int
 fn C.nico_mf_frame(&C.NicoMf, &u8, int, int, &i64) int
 
 @[heap]
@@ -140,6 +141,15 @@ fn (mut session FoundationSession) set_volume(level f64) ! {
 		return error('音量が範囲外です。')
 	}
 	check_hresult('で音量を変更できません', C.nico_mf_volume(session.native, level))!
+}
+
+fn (mut session FoundationSession) set_rate(rate f64) !f64 {
+	if session.native == unsafe { nil } || !math.is_finite(rate) || rate < 0.5 || rate > 2.0 {
+		return error('再生速度が範囲外です。')
+	}
+	mut actual := 0.0
+	check_hresult('で再生速度を変更できません', C.nico_mf_rate(session.native, rate, &actual))!
+	return actual
 }
 
 fn (mut session FoundationSession) frame(mut rgba []u8) !VideoTick {

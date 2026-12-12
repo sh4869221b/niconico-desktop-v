@@ -25,6 +25,7 @@ mut:
 	pause() !
 	seek(seconds f64) !
 	set_volume(level f64) !
+	set_rate(rate f64) !f64
 	frame(mut rgba []u8) !VideoTick
 	close()
 }

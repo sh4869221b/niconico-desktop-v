@@ -65,6 +65,20 @@ def check_fullscreen(desktop, hwnd, probe, button=False):
     print(f'Fullscreen {original} -> {monitor} -> {original}, Esc restored player', flush=True)
 
 
+def choose_speed(desktop, hwnd, probe, steps, expected):
+    x, y = map(int, probe.rows('mf-rate-control')[-1])
+    previous = len(probe.rows('mf-rate'))
+    desktop.click(hwnd, x, y)
+    # Select opens with the first option highlighted. Explicitly reach the top
+    # so the same interaction works after a prior selection.
+    for virtual, scan in [(38, 0x148)] * 7 + [(40, 0x150)] * steps + [(13, 0x1c)]:
+        value = (scan << 16) | 1
+        desktop.post(hwnd, 0x0100, virtual, value)
+        desktop.post(hwnd, 0x0101, virtual, 0xc0000000 | value)
+    probe.until(lambda: len(probe.rows('mf-rate')) > previous or None, 3)
+    assert probe.rows('mf-rate')[-1] == [str(steps), expected]
+
+
 def region_colors(desktop, hwnd, x, y):
     at = w.POINT(x - 110, y - 70)
     if not desktop.user.ClientToScreen(hwnd, c.byref(at)):
@@ -166,12 +180,21 @@ def main():
             pause = check.until(lambda: check.clock(lambda at, paused, seeking, ended: paused and not ended))
             if args.gui_player:
                 check_fullscreen(desktop, hwnd, check, button=not args.gui_keyboard)
+                choose_speed(desktop, hwnd, check, 4, '1.50')
             time.sleep(.25)
             assert abs(check.clock(lambda *_: True) - pause) < .08
             desktop.click(hwnd, rx + int(rw * .60), ry)
             sought = check.until(lambda: check.clock(lambda at, paused, seeking, ended: 4 < at < 6 and paused and not seeking))
             desktop.click(hwnd, play_x, play_y)
-            check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= sought + .3 and not paused))
+            at = check.until(lambda: check.clock(lambda at, paused, seeking, ended: at >= sought + .3 and not paused))
+            if args.gui_player:
+                start = time.monotonic()
+                time.sleep(.8)
+                current = check.clock(lambda t, paused, seeking, ended: not paused and not seeking)
+                measured = (current - at) / (time.monotonic() - start)
+                assert 1.23 < measured < 1.78, measured
+                print(f'MF requested 1.5x, measured {measured:.3f} media seconds per second', flush=True)
+                choose_speed(desktop, hwnd, check, 2, '1.00')
             desktop.click(hwnd, stop_x, stop_y)
             stopped = check.until(lambda: next(iter(check.rows('mf-stopped')), None))
             assert stopped == ['0'], stopped

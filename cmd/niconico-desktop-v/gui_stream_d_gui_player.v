@@ -142,6 +142,8 @@ fn gui_prepare_watch(mut view GuiFoundation, mut window gui.Window, command GuiW
 	}
 	if !same {
 		comments.blocked = map[string]bool{}
+		view.speed_index = normal_speed_index
+		view.speed_notice = ''
 	}
 	child.restore_scroll = none
 	view.comment_scroll_target = none
@@ -198,6 +200,7 @@ fn gui_install_watch_comments(mut view GuiFoundation, timeline danmaku.Timeline)
 
 fn gui_open_watch_session(mut view GuiFoundation) {
 	mut player := view.player
+	view.restore_speed = view.speed_index != normal_speed_index
 	player.clear()
 	player.stopped = false
 	player.failure = ''

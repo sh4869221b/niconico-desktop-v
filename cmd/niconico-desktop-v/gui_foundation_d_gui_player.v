@@ -38,6 +38,9 @@ mut:
 	watch                  &GuiWatchChild = unsafe { nil }
 	volume                 f64            = 0.75
 	muted                  bool
+	speed_index            int = normal_speed_index
+	restore_speed          bool
+	speed_notice           string
 	video_click            ?GuiVideoBox
 	video_press_x          f32
 	video_press_y          f32
@@ -191,9 +194,9 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 		comment_height
 	}
 	toolbar := if view.watch != unsafe { nil } {
-		gui_watch_heading(view)
+		gui_watch_heading(view, window)
 	} else {
-		gui_foundation_path(view)
+		gui_foundation_path(view, window)
 	}
 	mut list_window := unsafe { &gui.Window(window) }
 	panes := [gui_video_view(view, video_width, video_height),
@@ -212,7 +215,7 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 		padding: gui.Padding{12, 12, 12, 12}
 		content: [
 			toolbar,
-			gui_japanese(view.player.label, 16, gui.theme().text_style.color),
+			gui_japanese(view.player.label + view.speed_notice, 16, gui.theme().text_style.color),
 			body,
 			gui.row(
 				sizing:  gui.fill_fixed
@@ -264,7 +267,7 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 	)
 }
 
-fn gui_foundation_path(view &GuiFoundation) gui.View {
+fn gui_foundation_path(view &GuiFoundation, window &gui.Window) gui.View {
 	return gui.row(
 		sizing:  gui.fill_fixed
 		height:  40
@@ -292,12 +295,13 @@ fn gui_foundation_path(view &GuiFoundation) gui.View {
 				on_enter:        gui_foundation_open
 			),
 			gui_mf_button('mf-open', 202, 56, '開く', gui_foundation_open),
+			gui_speed_select(view, window),
 			gui_fullscreen_button(),
 		]
 	)
 }
 
-fn gui_watch_heading(view &GuiFoundation) gui.View {
+fn gui_watch_heading(view &GuiFoundation, window &gui.Window) gui.View {
 	quality := match view.watch.quality {
 		'economy' { '配信画質 軽量' }
 		'high' { '配信画質 高画質' }
@@ -316,6 +320,7 @@ fn gui_watch_heading(view &GuiFoundation) gui.View {
 				content: [gui_japanese(view.watch.title, 18, gui.theme().text_style.color)]
 			),
 			gui_mf_button('service-quality', 201, 144, quality, gui_request_watch_quality),
+			gui_speed_select(view, window),
 			gui_fullscreen_button(),
 			gui_mf_button('service-close', 202, 72, '閉じる', gui_close_watch),
 		]
@@ -588,6 +593,9 @@ fn gui_foundation_open(_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {
 		view.player.log('mf-open-request ${view.path.runes().len}')
 	}
 	if view.path == '' { return }
+	view.speed_index = normal_speed_index
+	view.speed_notice = ''
+	view.restore_speed = false
 	view.player.open(view.path)
 	view.status = playback.Status{}
 }
@@ -623,6 +631,7 @@ fn gui_reopen_foundation(mut view GuiFoundation) {
 		return
 	}
 	view.player.reopen()
+	view.restore_speed = view.speed_index != normal_speed_index
 	if mut session := view.player.session {
 		session.set_volume(gui_effective_volume(view)) or { view.player.failure = err.msg() }
 	}
@@ -748,6 +757,10 @@ fn gui_foundation_update(_ f32, data voidptr) {
 	gui_track_comment_scroll(mut view, mut window)
 	mut player := view.player
 	if player.trace != none && !player.controls_logged {
+		if rate := window.find_layout_by_id('mf-rate') {
+			s := rate.shape
+			player.log('mf-rate-control ${int(s.x + s.width / 2)} ${int(s.y + s.height / 2)}')
+		}
 		if view.watch == unsafe { nil } {
 			gui_mf_controls(mut player, window)
 		} else {
@@ -774,6 +787,13 @@ fn gui_foundation_update(_ f32, data voidptr) {
 			gui_restore_watch_position(mut view, mut session)
 		}
 		mut status := session.status()
+		if view.restore_speed && status.ready && !status.seeking && !status.seek_pending
+			&& player.seek_to == none && status.error_code == 0 {
+			requested := view.speed_index
+			view.speed_index = normal_speed_index
+			view.restore_speed = false
+			gui_change_speed(mut view, mut session, requested)
+		}
 		if target := player.seek_to {
 			if !view.seek_drag && !status.seeking && !status.seek_pending {
 				session.seek(target) or { player.failure = err.msg() }
