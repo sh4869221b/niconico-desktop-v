@@ -71,6 +71,24 @@ def test_desktop(app, font, work):
                     return image.convert('RGB').getpixel((0, 0)) == ART_RGB or None
 
             probe.until(drawn_artwork)
+            operation('windowsize', '--sync', wid, '700', '710')
+            probe.until(lambda: any(row[:2] == ['card-' + VIDEO_ID, '700']
+                                    and '1|投稿日時 2025-01-02 03:04 +09:00|ユーザーID 987650002|再生数 5000000000 コメント数 0'
+                                    in ' '.join(row[2:]) for row in probe.rows('catalog-metadata')) or None)
+            probe.until(lambda: any(row[:2] == ['card-sm987650002', '700']
+                                    and ' '.join(row[2:]).endswith('+09:00||')
+                                    for row in probe.rows('catalog-metadata')) or None)
+            narrow_card = next(row for row in reversed(probe.rows('catalog-card')) if row[0] == VIDEO_ID)
+            click((narrow_card[3], str(int(narrow_card[4]) + 24)))
+            operation('key', 'Tab', 'Tab', 'Return')
+            probe.until(lambda: any(row[:2] == ['detail', '700']
+                                    and ' '.join(row[2:]).endswith('再生数 5000000000 コメント数 0')
+                                    for row in probe.rows('catalog-metadata')) or None)
+            operation('key', 'Alt+Left')
+            probe.until(lambda: probe.rows('catalog-view')[-1][:2] == ['results', VIDEO_ID] or None)
+            operation('windowsize', '--sync', wid, '1020', '710')
+            probe.until(lambda: probe.rows('catalog-card')[-1] and next(
+                (row for row in reversed(probe.rows('catalog-card')) if row[0] == VIDEO_ID), None) == card or None)
             # Focus the card's metadata, leaving title and thumbnail actions distinct.
             click((card[3], str(int(card[4]) + 24)))
             operation('key', 'Down')
@@ -122,7 +140,7 @@ def test_desktop(app, font, work):
                 'catalog:+viewCounter:0:title,description,tags',
                 'catalog:+viewCounter:0:tagsExact',
             ], requests
-            assert requests.count('search') == 12 and 'thumbnail' in requests and not pairs, requests
+            assert requests.count('search') == 13 and 'thumbnail' in requests and not pairs, requests
             close_window(screen, wid)
             assert process.wait(timeout=8) == 0
         except (AssertionError, OSError, subprocess.SubprocessError):

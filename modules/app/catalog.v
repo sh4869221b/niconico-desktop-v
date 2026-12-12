@@ -8,6 +8,9 @@ pub:
 	tags        []string
 	posted_at   string
 	thumbnail_url string
+	publisher_label string
+	views ?i64
+	comments ?i64
 }
 
 pub enum SearchMode {

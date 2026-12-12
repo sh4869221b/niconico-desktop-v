@@ -57,6 +57,10 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
         card = catalog.until(lambda: next((row for row in catalog.rows('catalog-card')
                                            if row[0] == VIDEO_ID), None))
         tx, ty, dx, dy = map(int, card[1:5])
+        catalog.until(lambda: any(row[0] == 'card-' + VIDEO_ID
+                                  and ' '.join(row[2:]).endswith(
+                                      '1|投稿日時 2025-01-02 03:04 +09:00|ユーザーID 987650002|再生数 5000000000 コメント数 0')
+                                  for row in catalog.rows('catalog-metadata')) or None)
         initial_view = catalog.rows('catalog-view')[-1]
         if signed:
             desk.click(catalog_hwnd, dx, dy + 24)

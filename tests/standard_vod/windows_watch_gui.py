@@ -58,7 +58,9 @@ def catalog_snapshot(query):
         video_id = exact if exact else f'sm{987650001 + row}'
         description = ('Synthetic metadata and media sm987650033 mylist/987650001 '
                        'https://example.invalid/watch/sm987650099') if video_id == VIDEO_ID else ''
-        data.append({'contentId': video_id, 'title': TITLE if video_id == VIDEO_ID else f'Example {video_id}',
+        metadata = ({'userId': 987650002, 'viewCounter': 5000000000, 'commentCounter': 0}
+                    if video_id == VIDEO_ID else {'userId': None, 'commentCounter': None})
+        data.append({**metadata, 'contentId': video_id, 'title': TITLE if video_id == VIDEO_ID else f'Example {video_id}',
                      'description': description, 'tags': 'synthetic media',
                      'startTime': '2025-01-02T03:04:05+09:00', 'lengthSeconds': 8,
                      'thumbnailUrl': f'https://{ART_HOST}{ART_PATH}'})

@@ -124,6 +124,17 @@ fn load(client niconico.Client, req LookupRequest) !LookupReply {
 }
 
 fn display_video(video niconico.Video) app.Video {
+	publisher_label := if publisher := video.publisher {
+		if publisher.name != '' {
+			publisher.name
+		} else if publisher.kind == .channel {
+			'チャンネル ch' + publisher.id
+		} else {
+			'ユーザーID ' + publisher.id
+		}
+	} else {
+		''
+	}
 	return app.Video{
 		id:          video.id
 		title:       video.title
@@ -131,6 +142,9 @@ fn display_video(video niconico.Video) app.Video {
 		tags:        video.tags or { []string{} }
 		posted_at:   video.posted_at
 		thumbnail_url: video.thumbnail_url
+		publisher_label: publisher_label
+		views: video.views
+		comments: video.comments
 	}
 }
 

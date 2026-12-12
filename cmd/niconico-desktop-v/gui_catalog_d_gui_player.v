@@ -11,7 +11,7 @@ import time
 const catalog_page_size = 32
 const catalog_result_focus = u32(299)
 const catalog_result_scroll = u32(111)
-const catalog_card_height = f32(92)
+const catalog_card_height = f32(149)
 const catalog_card_focus_base = u32(300)
 
 struct CatalogTilePress {
@@ -277,7 +277,7 @@ fn gui_catalog_list(catalog &GuiCatalog, width f32) gui.View {
 	selected := catalog.desktop.session.selected_video() or { app.Video{} }
 	mut rows := []gui.View{cap: catalog_page_size}
 	for i, video in catalog.desktop.session.visible_videos() {
-		rows << gui_catalog_card(catalog, video, i, selected.id == video.id)
+		rows << gui_catalog_card(catalog, video, i, selected.id == video.id, width)
 	}
 	return gui.column(
 		id:         'catalog-results'
@@ -294,8 +294,10 @@ fn gui_catalog_list(catalog &GuiCatalog, width f32) gui.View {
 	)
 }
 
-fn gui_catalog_card(catalog &GuiCatalog, video app.Video, index int, selected bool) gui.View {
+fn gui_catalog_card(catalog &GuiCatalog, video app.Video, index int, selected bool, width f32) gui.View {
 	id := video.id
+	// Leave room for full-width Japanese glyphs beside the artwork.
+	chars := int(math.max(f32(12), (width - catalog_tile_width - 44) / 17))
 	tone := gui.Color{70, 88, 114, 255}
 	last_viewed := catalog.desktop.last_viewed_text(video)
 	note := if last_viewed.starts_with('前回視聴 ') {
@@ -365,7 +367,7 @@ fn gui_catalog_card(catalog &GuiCatalog, video app.Video, index int, selected bo
 						sizing:     gui.fill_fit
 						padding:    gui.Padding{3, 6, 3, 6}
 						h_align:    .left
-						content:    [gui_japanese(display_line(video.title, 54), 16,
+						content:    [gui_japanese(display_line(video.title, chars), 16,
 							gui.theme().text_style.color)]
 						on_click:   fn [id] (_ &gui.Layout, mut e gui.Event, mut w gui.Window) {
 							if e.mouse_button != .left { return }
@@ -373,12 +375,9 @@ fn gui_catalog_card(catalog &GuiCatalog, video app.Video, index int, selected bo
 							gui_catalog_open_title(mut state, id, mut w)
 						}
 					),
-					gui_japanese(if video.posted_at == '' {
-						'投稿日時不明'
-					} else {
-						'投稿日 ' + video.posted_at.all_before('T')
-					} + '　' + display_line(video.tags.join(' / '), 38), 13, tone),
-					gui_japanese(note, 13, tone),
+					gui_catalog_metadata(video, 'card-' + id, chars),
+					gui_japanese(display_line(video.tags.join(' / '), chars), 13, tone),
+					gui_japanese(display_line(note, chars), 13, tone),
 				]
 			),
 		]
@@ -544,12 +543,7 @@ fn gui_catalog_detail(catalog &GuiCatalog) gui.View {
 	}
 	mut contents := [
 		gui_japanese(display_line(video.title, 85), 22, gui.theme().text_style.color),
-		gui_japanese(if video.posted_at != '' {
-			video.posted_at.all_before('T')
-		} else {
-			'投稿日時不明'
-		},
-			14, gui.Color{70, 88, 114, 255}),
+		gui_catalog_metadata(video, 'detail', 70),
 		gui.button(
 			id:         'catalog-thumbnail'
 			id_focus:   112
@@ -841,6 +835,7 @@ fn gui_catalog_probe(mut catalog GuiCatalog, win &gui.Window) {
 			if state != player.last_list_probe {
 				player.last_list_probe = state
 				player.view.log('catalog-detail ${state}')
+				gui_catalog_metadata_probe('detail', video, win, mut player)
 			}
 		}
 	}
@@ -872,6 +867,9 @@ fn gui_catalog_card_probe(mut catalog GuiCatalog, w &gui.Window) {
 				catalog.card_probe = fingerprint
 				player.view.log('catalog-cards ${cards.len}')
 				for card in cards { player.view.log('catalog-card ${card}') }
+				for item in catalog.desktop.session.visible_videos() {
+					gui_catalog_metadata_probe('card-' + item.id, item, w, mut player)
+				}
 			}
 		} else if catalog.request.kind == .resource && catalog.view_probe != 'detail ${video.id}' {
 			catalog.view_probe = 'detail ${video.id}'
