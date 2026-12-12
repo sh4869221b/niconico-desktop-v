@@ -70,8 +70,8 @@ struct State {
     int frames = 0, audio = 0;
     double volume = .75;
     bool valid(bool pause, bool mute) const {
-        return ready && !ended && !seeking && audio && position > .6 && paused == pause
-            && muted == mute && volume == (mute ? 0.0 : .75);
+        return ready && !ended && !seeking && audio && position > .6 && paused == int(pause)
+            && muted == int(mute) && volume == (mute ? 0.0 : .75);
     }
 };
 
@@ -122,8 +122,13 @@ static int exercise(PROCESS_INFORMATION &app, const wchar_t *trace, bool unavail
         }
         const auto deadline = GetTickCount64() + (p.key ? 3000 : 12000);
         while (!state(trace).valid(p.pause, p.mute)) {
-            if (GetTickCount64() >= deadline || WaitForSingleObject(app.hProcess, 40) != WAIT_TIMEOUT)
+            if (GetTickCount64() >= deadline || WaitForSingleObject(app.hProcess, 40) != WAIT_TIMEOUT) {
+                auto last = state(trace);
+                printf("timeout clock=%.3f ready=%d pause=%d mute=%d frames=%d audio=%d window=%d\n",
+                       last.position, last.ready, last.paused, last.muted, last.frames, last.audio,
+                       int(player(app.dwProcessId) != nullptr));
                 return 1;
+            }
         }
         Sleep(400);
         auto before = state(trace);

@@ -41,10 +41,13 @@ def verify(archive, expected, commit):
 def package(args):
     if re.fullmatch(r'[0-9a-f]{40}', args.commit) is None:
         raise ValueError('Expected a full lowercase commit SHA')
-    files = list(args.stage.iterdir())
-    if {file.name for file in files} != STAGED or any(
-            not file.is_file() or file.is_symlink() for file in files):
-        raise ValueError(f'Unexpected stage contents, expected {sorted(STAGED)}')
+    # Compiler/linker side products must never enter the kit. Only copy exact
+    # named inputs to a fresh staging directory, even on a case-folding host.
+    print('Build directory entries:', sorted(f.name for f in args.stage.iterdir()))
+    files = [args.stage / name for name in sorted(STAGED)]
+    for file in files:
+        if not file.is_file() or file.is_symlink():
+            raise ValueError(f'Missing regular input {file.name}')
 
     with TemporaryDirectory(prefix='nico-audio-package-') as temporary:
         work = Path(temporary)

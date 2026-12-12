@@ -63,6 +63,7 @@ jobs:
           $appHash = (Get-FileHash $exe).Hash.ToLowerInvariant()
           $toneHash = (Get-FileHash (Join-Path $stage 'tone.mp4')).Hash.ToLowerInvariant()
           Write-Host "app=$appHash tone=$toneHash"
+          if ($toneHash -cne '2757b6650428aa5c60a4fa8da0b2759b83f4af0832e0f5140b39762c39b7af39') { throw 'Synthetic media changed' }
           @("#define APP_HASH `"$appHash`"", "#define TONE_HASH `"$toneHash`"") | Set-Content -Encoding ascii (Join-Path $root 'fixture_hashes.h')
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
