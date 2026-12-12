@@ -426,7 +426,10 @@ fn catalog_account_fixture_job(ticket u64, kind AccountJobKind, job chan Account
 fn gui_catalog_shell_probe(mut catalog GuiCatalog, w &gui.Window) {
 	$if watch_ui_probe ? {
 		mut player := catalog.desktop.watch_player
-		if !catalog.desktop.service_probe || player.view.trace == none { return }
+		$if !login_qa_ci ? {
+			if !catalog.desktop.service_probe { return }
+		}
+		if player.view.trace == none { return }
 		mut lines := []string{}
 		if visitor_build() {
 			lines << 'visitor-probe ${os.getpid()} ${int(catalog.desktop.library.store != none)} ${int(gui_catalog_has_account(catalog))}'

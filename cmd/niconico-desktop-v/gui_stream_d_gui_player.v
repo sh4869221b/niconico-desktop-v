@@ -154,6 +154,9 @@ fn gui_prepare_watch(mut view GuiFoundation, mut window gui.Window, command GuiW
 	}
 	if !same {
 		view.ng = gui_load_rules(command.fixture)
+		$if login_qa_ci ? {
+			view.player.log('qa-child-ng ${int(view.ng.store != none)} ${view.ng.rules.len}')
+		}
 		view.speed_index = normal_speed_index
 		view.speed_notice = ''
 	}

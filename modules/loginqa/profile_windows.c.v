@@ -1,0 +1,48 @@
+module loginqa
+
+import os
+import visitor
+
+#flag -ladvapi32
+#flag -lshell32
+#flag -I @VMODROOT/modules/loginqa
+#include "guard.h"
+
+$if login_qa_ci ? {
+	#flag -DNICO_LOGIN_QA_CI
+}
+
+fn C.nico_qa_root(&u16, bool) bool
+fn C.GetWindowsDirectoryW(&u16, u32) u32
+
+pub fn environment(launcher bool) !map[string]string {
+	for name in ['WEBVIEW2_USER_DATA_FOLDER', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS',
+		'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER', 'WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER',
+		'WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER'] {
+		if os.getenv(name) != '' { return error('WebView2 override') }
+	}
+	mut local := [260]u16{}
+	mut win := [260]u16{}
+	length := C.GetWindowsDirectoryW(&win[0], win.len)
+	if length == 0 || length >= win.len || !C.nico_qa_root(&local[0], launcher) {
+		return error('QA storage unavailable')
+	}
+	root := unsafe { string_from_wide(&local[0]) }
+	windows := unsafe { string_from_wide(&win[0]) }
+	bundle := os.dir(os.executable())
+	if !os.is_file(os.join_path(bundle, 'fonts.conf')) { return error('QA fonts missing') }
+	return visitor.environment(root, bundle, windows)
+}
+
+pub fn check(args []string) ! {
+	mut ok := args == ['--gui-stream'] || (args.len == 3 && args[0] == '--gui-watch-child')
+	$if login_qa_ci ? {
+		ok = ok || args == ['--qa-write'] || args == ['--qa-read']
+			|| (args.len == 3 && args[0] == '--watch-ui-fixture' && args[2] == '--gui-stream')
+	}
+	if !ok { return error('unsupported QA entry') }
+	expected := environment(false)!
+	for name, value in expected {
+		if os.getenv(name) != value { return error('QA environment mismatch') }
+	}
+}

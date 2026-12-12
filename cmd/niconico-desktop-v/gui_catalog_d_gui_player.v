@@ -64,7 +64,11 @@ fn run_gui_catalog(font string, mut desktop Desktop) {
 		account_fixture: catalog_account_fixture(desktop)
 	}
 	mut window := gui.window(
-		title:        if visitor_build() { 'Niconico Desktop V - Visitor' } else { 'Niconico Desktop V' }
+		title:        $if login_qa ? {
+			'Niconico Desktop V - Login QA'
+		} $else {
+			if visitor_build() { 'Niconico Desktop V - Visitor' } else { 'Niconico Desktop V' }
+		}
 		width:        1020
 		height:       710
 		state:        state
@@ -765,6 +769,9 @@ fn gui_catalog_update(_ f32, ptr voidptr) {
 		if desktop.account_cookie != result.cookie { desktop.drop_catalog_stream() }
 		desktop.account_cookie = result.cookie
 		catalog.account_error = result.window_failed
+		$if login_qa_ci ? {
+			desktop.watch_player.view.log('qa-account ${result.kind} ${result.status} ${int(result.window_failed)}')
+		}
 		if catalog.account_fixture {
 			desktop.watch_player.view.log('catalog-account-result ${result.kind} ${result.status}')
 		}
