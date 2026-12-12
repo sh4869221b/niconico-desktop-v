@@ -1,4 +1,5 @@
 """Observe normal local playback in an unmodified, verified Windows ZIP executable."""
+from collections import Counter
 import ctypes as c
 from ctypes import wintypes as w
 import json
@@ -34,7 +35,7 @@ def video_color(desktop, hwnd):
 def seek_track(desktop, hwnd, rect):
     # Locate the seek track using its theme colors in the bottom control row.
     # The clock and volume controls sit to the right of this crop.
-    x0, y0, width, height = 185, rect.bottom - 106, 275, 98
+    x0, y0, width, height = 185, rect.bottom - 148, 275, 146
     point = w.POINT(x0, y0)
     assert desktop.user.ClientToScreen(hwnd, c.byref(point))
     screen = Screen(desktop, width, height)
@@ -42,13 +43,17 @@ def seek_track(desktop, hwnd, rect):
         assert desktop.gdi.BitBlt(screen.mem, 0, 0, width, height, screen.dc,
                                   point.x, point.y, 0x00CC0020)
         rows = []
+        bands = {}
         for y in range(height):
             pixels = [desktop.gdi.GetPixel(screen.mem, x, y) & 0xffffff
                       for x in range(8, width, 10)]
+            colors = Counter(pixels)
+            if len(colors) > 1:
+                bands[hex(pixels[3]), hex(pixels[-2])] = y0 + y
             active = pixels.count(0xf6e8da)  # Filled part of the seek track.
             if active >= 4 and pixels[-2:] == [0xffffff, 0xffffff]:
                 rows.append(y)
-        assert rows and rows[-1] - rows[0] < 20, rows
+        assert rows and rows[-1] - rows[0] < 20, (rect.right, rect.bottom, rows, bands)
         return x0 + 14, y0 + rows[len(rows) // 2]
     finally:
         screen.close()
@@ -131,9 +136,9 @@ def main():
     bundle, clip = (Path(x).resolve(strict=True) for x in sys.argv[1:])
     assert clip.is_file() and clip.suffix == '.mp4'
     desktop = Desktop()
-    first = launch_and_play(bundle, clip, desktop, seek=True)
+    first = launch_and_play(bundle, clip, desktop, seek=False)
     print(json.dumps(first), flush=True)
-    reopened = launch_and_play(bundle, clip, desktop, seek=False)
+    reopened = launch_and_play(bundle, clip, desktop, seek=True)
     assert first['pid'] != reopened['pid']
     print(json.dumps(reopened), flush=True)
 
