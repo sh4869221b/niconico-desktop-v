@@ -105,6 +105,8 @@ jobs:
             (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'gui-stream-watch')
 
       - name: Verify visitor-only startup, public HLS, child NG isolation and denied playback
+        env:
+          V_INPUT_TEST_HOST: ${{ runner.environment }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $root = $env:RUNNER_TEMP
@@ -115,6 +117,7 @@ jobs:
           Copy-Item tools/toolchain/gui-zip/fonts.conf $stage
           Copy-Item (Join-Path $root 'NotoSansCJKjp-Regular.otf') $stage
           python -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'tools/toolchain'); from package_windows_gui import copy_imports; copy_imports(Path(sys.argv[1]), Path('C:/msys64'), 'C:/mingw64/bin/objdump.exe')" $stage
+          python -X utf8 -B tests/standard_vod/windows_visitor_input.py (Join-Path $stage 'Start-Visitor.exe')
           python -X utf8 -B tests/standard_vod/windows_watch_stream_gui.py --visitor `
             (Join-Path $stage 'Start-Visitor.exe') (Join-Path $stage 'NotoSansCJKjp-Regular.otf') `
             (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'visitor-stream-watch')
