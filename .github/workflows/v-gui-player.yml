@@ -2,7 +2,7 @@ name: V 0.5.3 vlang/gui playback migration
 
 on:
   push:
-    branches: [feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210]
+    branches: [feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210, feat/v-gui-player-parity-20261211]
 
 permissions:
   contents: read
@@ -121,7 +121,7 @@ jobs:
           python -X utf8 -B tests/gui_player/windows_debug.py $debugger $exe $font (Join-Path $root 'gui-startup-debug.trace')
 
   windows-zip:
-    if: github.ref_name == 'feat/v-gui-stream-playback-20261210'
+    if: github.ref_name == 'feat/v-gui-stream-playback-20261210' || github.ref_name == 'feat/v-gui-player-parity-20261211'
     runs-on: windows-2022
     timeout-minutes: 15
     defaults:
@@ -181,7 +181,7 @@ jobs:
       - name: Prepare X11 and text dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev libgl1-mesa-dri libpango1.0-dev libfontconfig1-dev libfribidi-dev libharfbuzz-dev libfreetype-dev libdbus-1-dev xvfb xdotool python3-pil imagemagick tesseract-ocr tesseract-ocr-eng openssl
+          sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libegl-dev libgl-dev libgl1-mesa-dri libpango1.0-dev libfontconfig1-dev libfribidi-dev libharfbuzz-dev libfreetype-dev libdbus-1-dev xvfb xdotool openbox x11-utils python3-pil imagemagick tesseract-ocr tesseract-ocr-eng openssl
       - name: Build and observe the GUI texture and Japanese overlay
         run: |
           set -euo pipefail
@@ -194,6 +194,7 @@ jobs:
           python3 -B tools/toolchain/development.py --root "$toolchain" setup --gui-player
           python3 -B tools/toolchain/development.py --root "$toolchain" build --gui-player --output "$exe" -- -d mf_ui_probe -d watch_ui_probe
           /usr/bin/python3 -B tests/gui_player/linux_texture.py "$exe" "$font"
+          /usr/bin/python3 -B tests/gui_player/linux_fullscreen.py "$exe" "$font"
       - name: Drive the normal catalog with synthetic responses
         run: |
           /usr/bin/python3 -B tests/guest_readiness/gui_smoke.py "$RUNNER_TEMP/NiconicoDesktopV" "$RUNNER_TEMP/NotoSansCJKjp-Regular.otf"

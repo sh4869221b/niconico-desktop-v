@@ -43,6 +43,28 @@ class Probe:
         return None
 
 
+def check_fullscreen(desktop, hwnd, probe, button=False):
+    def dimensions():
+        rect = w.RECT()
+        assert desktop.user.GetClientRect(hwnd, c.byref(rect))
+        return rect.right, rect.bottom
+
+    original = dimensions()
+    monitor = (desktop.user.GetSystemMetrics(0), desktop.user.GetSystemMetrics(1))
+    assert original != monitor
+    if button:
+        x, y = map(int, probe.rows('mf-fullscreen-control')[-1])
+        desktop.click(hwnd, x, y)
+    else:
+        desktop.post(hwnd, 0x0100, 0x7a, 0x00570001)  # F11
+        desktop.post(hwnd, 0x0101, 0x7a, 0xc0570001)
+    probe.until(lambda: dimensions() == monitor and probe.rows('mf-fullscreen') == [['1']] or None)
+    desktop.post(hwnd, 0x0100, 27, 0x00010001)
+    desktop.post(hwnd, 0x0101, 27, 0xc0010001)
+    probe.until(lambda: dimensions() == original and probe.rows('mf-fullscreen') == [['1'], ['0']] or None)
+    print(f'Fullscreen {original} -> {monitor} -> {original}, Esc restored player', flush=True)
+
+
 def region_colors(desktop, hwnd, x, y):
     at = w.POINT(x - 110, y - 70)
     if not desktop.user.ClientToScreen(hwnd, c.byref(at)):
@@ -142,6 +164,8 @@ def main():
             colors = check.until(lambda: n if (n := region_colors(desktop, hwnd, vx, vy)) >= 5 else None, 2)
             desktop.click(hwnd, play_x, play_y)
             pause = check.until(lambda: check.clock(lambda at, paused, seeking, ended: paused and not ended))
+            if args.gui_player:
+                check_fullscreen(desktop, hwnd, check, button=not args.gui_keyboard)
             time.sleep(.25)
             assert abs(check.clock(lambda *_: True) - pause) < .08
             desktop.click(hwnd, rx + int(rw * .60), ry)

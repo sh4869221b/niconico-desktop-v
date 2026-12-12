@@ -292,6 +292,7 @@ fn gui_foundation_path(view &GuiFoundation) gui.View {
 				on_enter:        gui_foundation_open
 			),
 			gui_mf_button('mf-open', 202, 56, '開く', gui_foundation_open),
+			gui_fullscreen_button(),
 		]
 	)
 }
@@ -315,9 +316,32 @@ fn gui_watch_heading(view &GuiFoundation) gui.View {
 				content: [gui_japanese(view.watch.title, 18, gui.theme().text_style.color)]
 			),
 			gui_mf_button('service-quality', 201, 144, quality, gui_request_watch_quality),
+			gui_fullscreen_button(),
 			gui_mf_button('service-close', 202, 72, '閉じる', gui_close_watch),
 		]
 	)
+}
+
+fn gui_fullscreen_button() gui.View {
+	return gui_mf_button('mf-fullscreen', 214, 120, if sapp.is_fullscreen() {
+		'全画面を解除'
+	} else {
+		'全画面'
+	}, fn (_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {
+		gui_toggle_fullscreen(mut window)
+	})
+}
+
+fn gui_toggle_fullscreen(mut window gui.Window) {
+	mut view := window.state[GuiFoundation]()
+	view.video_click = none
+	if view.seek_drag {
+		view.seek_drag = false
+		view.player.seek_to = none
+	}
+	sapp.toggle_fullscreen()
+	view.player.log('mf-fullscreen ${int(sapp.is_fullscreen())}')
+	window.update_window()
 }
 
 fn gui_volume_control(view &GuiFoundation) gui.View {
@@ -644,6 +668,11 @@ fn gui_foundation_event(e &gui.Event, mut window gui.Window) {
 	}
 	if e.typ != .key_down || e.modifiers != .none { return }
 	focus := window.id_focus()
+	if !e.key_repeat && (e.key_code == .f11 || (e.key_code == .escape && sapp.is_fullscreen())
+		|| (focus == 214 && e.key_code in [.enter, .kp_enter])) {
+		gui_toggle_fullscreen(mut window)
+		return
+	}
 	if focus == gui_seek_focus {
 		gui_player_seek_key(mut view, e.key_code)
 	} else if focus == gui_comment_focus {
@@ -893,5 +922,9 @@ fn gui_mf_controls(mut player FoundationView, window &gui.Window) {
 		}
 	}
 	player.log('mf-controls ${coordinates.map(it.str()).join(' ')} ${window.context().scale}')
+	if button := window.find_layout_by_id('mf-fullscreen') {
+		s := button.shape
+		player.log('mf-fullscreen-control ${int(s.x + s.width / 2)} ${int(s.y + s.height / 2)}')
+	}
 	player.controls_logged = true
 }

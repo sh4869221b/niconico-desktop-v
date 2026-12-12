@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 
-from windows_mf_gui import Probe, region_colors
+from windows_mf_gui import Probe, check_fullscreen, region_colors
 from windows_presentation import Desktop
 from windows_watch_gui import CUE_TIMES, VIDEO_ID, media, upstream, wheel_down
 
@@ -121,7 +121,9 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
             print('Synthetic signed-in watch displayed HLS and a multi-packet Japanese comment batch', flush=True)
             return
         desk.click(hwnd, ix, iy)
-        player.until(lambda: player.clock(lambda at, paused, seeking, ended: paused and not ended))
+        pause = player.until(lambda: player.clock(lambda at, paused, seeking, ended: paused and not ended))
+        check_fullscreen(desk, hwnd, player)
+        assert abs(player.clock(lambda at, paused, seeking, ended: paused and not ended) - pause) < .08
         key(desk, hwnd, 32, 0x39)
         player.until(lambda: player.clock(lambda at, paused, seeking, ended: not paused and not ended))
         desk.click(hwnd, px, py)
