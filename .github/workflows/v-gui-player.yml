@@ -223,6 +223,9 @@ jobs:
           curl --fail --silent --show-error --location 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' --output "$font"
           echo "68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5  $font" | sha256sum --check
           python3 -B tools/toolchain/development.py --root "$toolchain" setup --gui-player
+          # Exercise the pinned GUI's internal selection state without a system clipboard.
+          cp tests/toolchain/guest_query_selection.v.in "$toolchain/modules/gui/query_selection_test.v"
+          python3 -B tools/toolchain/development.py --root "$toolchain" v -- -cc gcc "$toolchain/modules/gui/query_selection_test.v"
           python3 -B tools/toolchain/development.py --root "$toolchain" build --gui-player --output "$exe" -- -d mf_ui_probe -d watch_ui_probe
           /usr/bin/python3 -B tests/gui_player/linux_texture.py "$exe" "$font"
           /usr/bin/python3 -B tests/gui_player/linux_fullscreen.py "$exe" "$font"
