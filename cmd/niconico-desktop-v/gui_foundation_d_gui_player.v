@@ -3,7 +3,7 @@ module main
 import danmaku
 import gg
 import gui
-import librarymodel
+import niconico
 import math
 import os
 import playback
@@ -581,7 +581,7 @@ fn gui_choose_comment(mut view GuiFoundation, row int) {
 		'この行はNG対象外'
 	} else if view.watch == unsafe { nil } {
 		'NG対象はこの再生のみ'
-	} else if librarymodel.is_public_comment_id(comment.user_key) {
+	} else if niconico.is_public_comment_id(comment.user_key) {
 		'NG対象は全動画'
 	} else {
 		'NG対象はこの動画のみ'

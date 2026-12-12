@@ -7,17 +7,13 @@ import niconico
 const ng_file = 'comment-ng-v1.txt'
 const ng_header = 'NiconicoDesktopV NG 1\n'
 
-pub fn is_public_comment_id(user string) bool {
-	return user.len > 0 && user.len <= 20 && user[0] != `0` && user.bytes().all(it.is_digit())
-}
-
 // Only canonical decimal public IDs apply across videos. The video ID
 // participates in the digest so anonymous identities cannot be linked by it.
 pub fn comment_rule(video string, user string) !string {
 	if user.len == 0 || user.len > 64 {
 		return LibraryError{ kind: .invalid_input }
 	}
-	public_id := is_public_comment_id(user)
+	public_id := niconico.is_public_comment_id(user)
 	scope := if public_id { '*' } else { video }
 	if !public_id && !ng_video(scope) {
 		return LibraryError{ kind: .invalid_input }

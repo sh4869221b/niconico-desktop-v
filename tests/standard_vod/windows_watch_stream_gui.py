@@ -127,6 +127,22 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
             player.until(lambda: ng_state([0, 1, -1, 40]))
             file = work / 'niconico-desktop-v-fixture' / 'comment-ng-v1.txt'
             assert 'fixture-user' not in file.read_text()
+            assert file.read_text().splitlines()[1].startswith(VIDEO_ID + '/')
+            # A fresh process must load the stored rule before displaying the
+            # same normalized batch. Do not let old probe output satisfy this.
+            desk.post(hwnd, 0x0010)
+            catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
+            player_trace.rename(work / 'first-player.trace')
+            desk.user.SetForegroundWindow(catalog_hwnd)
+            desk.click(catalog_hwnd, tx, ty)
+            catalog.until(lambda: has_rows(catalog, 'gui-child', 2))
+            reopened = SimpleNamespace(pid=int(catalog.rows('gui-child')[-1][0]))
+            assert reopened.pid != child.pid
+            hwnd = catalog.until(lambda: desk.window(reopened))
+            desk.user.SetForegroundWindow(hwnd)
+            controls = player.until(lambda: ng_state([0, 1, -1, 40]))
+            assert player.rows('service-comments') == [['60']]
+            assert not any(row[3] == '60' for row in player.rows('mf-ng'))
             desk.click(hwnd, *controls[:2])
             manager = player.until(lambda: ng_state([1, 1, -1, 40]))
             desk.click(hwnd, *manager[2:4])
@@ -136,9 +152,9 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
             assert file.read_text().splitlines() == ['NiconicoDesktopV NG 1']
             desk.click(hwnd, *manager[:2])
             player.until(lambda: ng_state([0, 0, -1, 60]))
-            print('Isolated HLS NG add and remove restored 60 comments from 40', flush=True)
+            print('Isolated HLS NG add, fresh player and removal: 60 -> 40 -> 40 -> 60', flush=True)
             desk.post(hwnd, 0x0010)
-            catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
+            catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 2))
             print('Synthetic signed-in watch displayed HLS and a multi-packet Japanese comment batch', flush=True)
             return
         desk.click(hwnd, ix, iy)

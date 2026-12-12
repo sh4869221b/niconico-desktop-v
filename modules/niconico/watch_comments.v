@@ -82,13 +82,19 @@ pub fn (c WatchClient) stream_comments(source AuthorizedStream) !danmaku.Timelin
 	return danmaku.decode_comments(json2.encode(output))
 }
 
+pub fn is_public_comment_id(user string) bool {
+	return user.len > 0 && user.len <= 20 && user[0] != `0` && user.bytes().all(it.is_digit())
+}
+
 fn comment_user_key(user string, commands []string) string {
-	if user.len == 0 || user.len > 64 || !user.bytes().all(it.is_alnum() || it in [`_`, `-`, `.`, `:`]) {
+	// Do not make unknown placeholders into shared block targets. Keep the
+	// comment itself even if the provider supplies no supported author key.
+	if user.starts_with('nvc:') || '184' in commands {
+		opaque := user.trim_string_left('nvc:')
+		if opaque.len == 27 && opaque.bytes().all(it.is_alnum() || it in [`_`, `-`]) {
+			return user
+		}
 		return ''
 	}
-	// An anonymous comment must never enter the cross-video public ID namespace.
-	if '184' in commands && user.bytes().all(it.is_digit()) {
-		return ''
-	}
-	return user
+	return if is_public_comment_id(user) { user } else { '' }
 }
