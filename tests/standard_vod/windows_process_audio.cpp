@@ -87,8 +87,7 @@ int capture(DWORD pid, AudioStats &stats, HRESULT *failure = nullptr) {
             stats.packet(qpc, (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) != 0);
             if (stats.frames && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) ++stats.gaps;
             if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
-                stats.silent_frames += count;
-                for (UINT32 frame = 0; frame < count; ++frame) stats.sample(0, 0);
+                stats.silent(count);
             } else if (buffer) {
                 const auto *samples = reinterpret_cast<const short *>(buffer);
                 for (UINT32 frame = 0; frame < count; ++frame)
