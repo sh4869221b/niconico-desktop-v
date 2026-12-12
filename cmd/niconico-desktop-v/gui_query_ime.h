@@ -120,8 +120,8 @@ static void nico_ime_cancel(HWND hwnd) {
 static bool nico_ime_read(HWND hwnd, NicoQueryIme *ime, WPARAM key, DWORD field) {
     bool result = field == GCS_RESULTSTR;
 #ifdef NICO_INLINE_IME_FIXTURE
-    if (key == 0xe001 || key == 0xe002)
-        return nico_ime_fixture(ime, key, field);
+    if (key >= 0xe001 && key <= 0xe004)
+        return nico_ime_fixture(hwnd, ime, key, field);
 #else
     (void)key;
 #endif

@@ -1,7 +1,8 @@
 """Dispatch synthetic Win32 IME lifecycle messages to a disposable guest catalog.
 
-Inline cases provide fixed UTF-16 fixture data via a test-only build flag. No IME context, candidate
-UI, keyboard layout, global input or clipboard is accessed by this test.
+Inline cases supply UTF-16 data to a test-only build. They do not select an IME,
+change a keyboard layout or use the clipboard. Only the hosted selection case
+uses SendInput for Ctrl+A, after the disposable visitor window has focus.
 """
 
 from argparse import ArgumentParser
@@ -17,6 +18,7 @@ from types import SimpleNamespace
 from windows_mf_gui import Probe
 from windows_presentation import Desktop, Screen
 from windows_visitor import decoys, verify_decoys
+from windows_visitor_input import ctrl
 from windows_watch_gui import upstream
 from windows_watch_stream_gui import key
 
@@ -48,6 +50,7 @@ def ink(desk, hwnd, left, center):
 
 def inline(case, desk, hwnd, probe, requests, coords):
     x, y = map(int, coords[:2])
+    replacing = case == 'inline-replace'
     # At the workflow's standard 1020x710 layout the query starts near 80.
     # Exclude the prefix and the blinking caret. Take only the field interior.
     def sample():
@@ -59,12 +62,15 @@ def inline(case, desk, hwnd, probe, requests, coords):
 
     def mark():
         desk.post(hwnd, WM_IME_STARTCOMPOSITION)
-        desk.post(hwnd, WM_IME_COMPOSITION, 0xE001, GCS_COMPSTR | 0x80)
+        desk.post(hwnd, WM_IME_COMPOSITION, 0xE003 if replacing else 0xE001, GCS_COMPSTR | 0x80)
 
-    for ch in '合成':
+    for ch in ('試験' if replacing else '合成'):
         desk.post(hwnd, 0x0102, ord(ch), 1)
     probe.until(lambda: len(sample()) < 8 or None, 4)
     baseline = sample()
+    if replacing:
+        ctrl(desk, hwnd, 'A')
+        probe.until(lambda: probe.rows('catalog-test-shortcut') or None)
     mark()
     try:
         pixels = probe.until(lambda: rendered(22), 3)
@@ -72,15 +78,23 @@ def inline(case, desk, hwnd, probe, requests, coords):
         raise AssertionError('No inline preedit appeared inside the query field') from err
     assert len(probe.rows('catalog-request')) == 1 and not requests
     key(desk, hwnd, VK_PROCESSKEY, BACKSPACE_SCAN)
-    if case == 'inline-cancel':
-        key(desk, hwnd, VK_PROCESSKEY, ESCAPE_SCAN)
-        desk.post(hwnd, WM_IME_COMPOSITION, 0, 0)
-        desk.post(hwnd, WM_IME_ENDCOMPOSITION)
+    if case in ('inline-cancel', 'inline-click'):
+        if case == 'inline-click':
+            desk.click(hwnd, x, y)
+        else:
+            key(desk, hwnd, VK_PROCESSKEY, ESCAPE_SCAN)
+            desk.post(hwnd, WM_IME_COMPOSITION, 0, 0)
+            desk.post(hwnd, WM_IME_ENDCOMPOSITION)
         probe.until(lambda: len(sample() - baseline) < 8 or None, 3)
         mark()
         probe.until(lambda: rendered(22), 3)
     key(desk, hwnd, VK_PROCESSKEY, ENTER_SCAN)
-    desk.post(hwnd, WM_IME_COMPOSITION, 0xE002, 0x800)  # GCS_RESULTSTR
+    # The fixture also requires IMR_QUERYCHARPOSITION for both ends of the
+    # visible composition, and validates three logical-to-client scales.
+    desk.post(hwnd, WM_IME_COMPOSITION, 0xE004 if replacing else 0xE002, 0x800)
+    if case == 'inline-duplicate':
+        for ch in 'タグ':
+            desk.post(hwnd, WM_IME_CHAR, ord(ch), 1)
     desk.post(hwnd, WM_IME_ENDCOMPOSITION)
     probe.until(lambda: len(sample() - baseline) < 60 or None, 3)
     print(f'{case}: added query ink pixels={pixels}, no premature submission', flush=True)
@@ -214,10 +228,9 @@ def main():
     assert launcher.name == 'Start-Visitor.exe'
     failed = []
     with tempfile.TemporaryDirectory() as root:
-        for lib, syms in [('comctl32', ['GetWindowSubclass', 'SetWindowSubclass', 'DefSubclassProc', 'RemoveWindowSubclass']), ('imm32', ['ImmGetContext', 'ImmSetCandidateWindow'])]:
-            dll = c.WinDLL(lib)
-            print(lib, {name: hasattr(dll, name) for name in syms}, flush=True)
-        for case in ('ordinary', 'commit', 'late', 'cancel', 'edit', 'inactive', 'inline-commit', 'inline-cancel'):
+        for case in ('ordinary', 'commit', 'late', 'cancel', 'edit', 'inactive',
+                     'inline-commit', 'inline-cancel', 'inline-click', 'inline-duplicate',
+                     'inline-replace'):
             try:
                 run_case(launcher, case, Path(root) / case)
             except AssertionError as error:
