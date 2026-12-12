@@ -92,7 +92,7 @@ def media(ffmpeg, root):
 
 
 @contextmanager
-def upstream(files, denied=False, signed=False, catalog=False):
+def upstream(files, denied=False, signed=False, catalog=False, long_comments=False):
     requests = []
     pairs = []
 
@@ -201,7 +201,7 @@ def upstream(files, denied=False, signed=False, catalog=False):
                 changed = requests.count('comments') >= 3
                 return self.api({'threads': [{'comments': [
                     {'vposMs': at,
-                     'body': ('合成コメント' * 27 + str(i)) if signed
+                     'body': ('合成コメント' * 27 + str(i)) if signed or long_comments
                      else ('Changed synthetic comment' if changed and i == len(CUE_TIMES) - 1
                            else f'Synthetic comment {i}'), 'userId': f'nvc:fixture-user-{i % 3:014d}',
                      'commands': [('ue', 'naka', 'shita')[i // 12 % 3], 'yellow']}

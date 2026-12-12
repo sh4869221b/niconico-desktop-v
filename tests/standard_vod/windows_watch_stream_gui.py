@@ -321,7 +321,10 @@ def main():
             continue
         case = args.work / name
         case.mkdir()
-        with upstream(files, denied=denied, signed=signed, catalog=True) as (port, requests, pairs):
+        # Also exercise the split Japanese batch with the guest endpoint.
+        # Setting signed=True here would change the required cookie and watch route.
+        with upstream(files, denied=denied, signed=signed, catalog=True,
+                      long_comments=args.visitor) as (port, requests, pairs):
             exercise(args.app, args.font, case, port, requests, pairs, denied=denied, signed=signed,
                      visitor=args.visitor)
 
