@@ -5,13 +5,14 @@ on:
     branches: [main]
   push:
     # Dedicated pre-PR artifact ref. Product branches use the pull_request event.
-    branches: [ci/v-gui-first-pr-validation-20261212]
+    branches: [ci/v-gui-first-pr-validation-20261212, qa/v-gui-feathericon-zip-20261212]
 
 permissions:
   contents: read
 
 jobs:
   windows-player:
+    if: github.ref_name != 'qa/v-gui-feathericon-zip-20261212'
     runs-on: windows-2022
     timeout-minutes: 22
     defaults:
@@ -203,6 +204,7 @@ jobs:
           "ZIP SHA-256: ${{ steps.bundle.outputs.sha256 }}" >> $env:GITHUB_STEP_SUMMARY
 
   linux-texture:
+    if: github.ref_name != 'qa/v-gui-feathericon-zip-20261212'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
