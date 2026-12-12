@@ -1,8 +1,11 @@
 name: V 0.5.3 vlang/gui playback migration
 
 on:
+  pull_request:
+    branches: [main]
   push:
-    branches: [feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210, feat/v-gui-player-parity-20261211, feat/v-gui-visitor-mf-combined-20261212]
+    # Dedicated pre-PR artifact ref. Product branches use the pull_request event.
+    branches: [ci/v-gui-first-pr-validation-20261212]
 
 permissions:
   contents: read
@@ -146,7 +149,6 @@ jobs:
           python -X utf8 -B tests/gui_player/windows_debug.py $debugger $exe $font (Join-Path $root 'gui-startup-debug.trace')
 
   windows-zip:
-    if: github.ref_name == 'feat/v-gui-stream-playback-20261210' || github.ref_name == 'feat/v-gui-player-parity-20261211' || github.ref_name == 'feat/v-gui-visitor-mf-combined-20261212'
     runs-on: windows-2022
     timeout-minutes: 15
     defaults:

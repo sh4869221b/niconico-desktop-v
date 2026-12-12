@@ -93,7 +93,8 @@ def media(ffmpeg, root):
 
 
 @contextmanager
-def upstream(files, denied=False, signed=False, catalog=False, long_comments=False, two_videos=False):
+def upstream(files, denied=False, signed=False, catalog=False, long_comments=False, two_videos=False,
+             watch_gate=None):
     requests = []
     pairs = []
 
@@ -168,6 +169,8 @@ def upstream(files, denied=False, signed=False, catalog=False, long_comments=Fal
                 if self.headers.get('Cookie') != expected:
                     return self.send_error(403)
                 requests.append('signed-watch' if signed else 'guest')
+                if watch_gate is not None and not watch_gate.wait(timeout=15):
+                    return self.api({}, 503)
                 if denied:
                     return self.api({}, 403)
                 targets = [{'id': '123', 'fork': 'main'}, {'id': '456', 'fork': 'owner'}] if alternate else []

@@ -21,7 +21,7 @@
 
 ## 合否の確認方法
 
-[GUI ワークフロー](https://github.com/sh4869221b/niconico-desktop-v/actions/workflows/v-gui-player.yml?query=branch%3Afeat%2Fv-gui-player-parity-20261211) で、確認するコミットと同じ実行を選びます。各項目の判定には実行済みのステップを使います。
+[GUI ワークフロー](https://github.com/sh4869221b/niconico-desktop-v/actions/workflows/v-gui-player.yml) で、確認するコミットと同じ実行を選びます。各項目の判定には実行済みのステップを使います。
 
 | 領域 | 自動試験の合格条件 | 残る確認や差分 |
 | --- | --- | --- |

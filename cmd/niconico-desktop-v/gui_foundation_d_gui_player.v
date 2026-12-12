@@ -859,6 +859,11 @@ fn gui_foundation_update(_ f32, data voidptr) {
 					mut context := window.context()
 					context.update_pixel_data(player.texture, player.rgba.data)
 					player.image = !seeking
+					if view.watch != unsafe { nil } && status.ready && !seeking
+						&& !view.watch.playing_reported && player.failure == '' && !visitor_build() {
+						view.watch.playing_reported = true
+						gui_report_watch(view, 'playing')
+					}
 					player.log('mf-frame ${tick.pts} ${status.position:.6f} ${int(status.audio)} ${int(status.warp)}')
 				}
 			}

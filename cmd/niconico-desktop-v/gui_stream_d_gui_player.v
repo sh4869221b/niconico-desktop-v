@@ -28,6 +28,7 @@ mut:
 	in_message bool
 	resume ?ResumeStream
 	last_report u64
+	playing_reported bool
 	requesting bool
 	saved ?GuiCommentViewport
 	restore_scroll ?f32
@@ -171,6 +172,7 @@ fn gui_prepare_watch(mut view GuiFoundation, mut window gui.Window, command GuiW
 	view.status = playback.Status{}
 	view.seek_drag = false
 	child.generation = command.generation
+	child.playing_reported = false
 	child.video = command.video
 	child.title = command.title
 	child.quality = command.quality

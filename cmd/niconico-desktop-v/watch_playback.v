@@ -35,6 +35,7 @@ mut:
 	resume ?ResumeStream
 	video string
 	stream_title string
+	history_pending bool
 	quality niconico.StreamQuality
 	refreshed bool
 	main_controls_logged bool

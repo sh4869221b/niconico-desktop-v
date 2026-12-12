@@ -1,6 +1,8 @@
 module main
 
+import librarymodel
 import niconico
+import time
 
 fn (mut desktop Desktop) start_catalog_stream(video string, title string, resume ?ResumeStream,
 	refresh bool) bool {
@@ -33,6 +35,7 @@ fn (mut desktop Desktop) drop_catalog_stream() {
 	mut player := desktop.watch_player
 	if player.gui != unsafe { nil } {
 		player.gui.stop()
+		player.history_pending = false
 		player.video = ''
 		player.reset_stream()
 	}
@@ -42,14 +45,21 @@ fn (mut desktop Desktop) poll_catalog_stream() bool {
 	mut player := desktop.watch_player
 	if !player.active() || player.gui == unsafe { nil } { return false }
 	reports := player.gui.pump(mut player.view)
+	mut changed := false
+	for report in reports {
+		if report.kind == 'playing' && report.generation == player.gui.generation {
+			changed = desktop.record_catalog_visit() || changed
+		}
+	}
 	if player.gui.process == unsafe { nil } {
+		player.history_pending = false
 		player.video = ''
 		player.reset_stream()
 		player.view.log('gui-child-closed ${player.gui.generation} ${player.gui.exit_code}')
 		return true
 	}
 	for report in reports {
-		if report.generation == player.gui.generation && player.video != '' && player.job == none {
+		if report.kind == 'quality' && report.generation == player.gui.generation && player.video != '' && player.job == none {
 			player.advance_quality()
 			desktop.start_catalog_stream(player.video, player.stream_title, report.resume, false)
 		}
@@ -96,7 +106,25 @@ fn (mut desktop Desktop) poll_catalog_stream() bool {
 		&& player.view.relay.failure() == .stream_url_expired && !player.refreshed {
 		desktop.start_catalog_stream(player.video, player.stream_title, player.position(), true)
 	}
-	return false
+	return changed
+}
+
+fn (mut desktop Desktop) record_catalog_visit() bool {
+	mut player := desktop.watch_player
+	if visitor_build() || !player.history_pending || player.video == '' { return false }
+	// A new user launch creates one visit. Quality and grant renewals keep the same visit.
+	player.history_pending = false
+	store := desktop.library.store or { return false }
+	desktop.library.snapshot = store.record_visit(librarymodel.VideoVisit{
+		video_id: player.video
+		name: player.stream_title
+		watched_at_ms: time.now().unix_milli()
+	}) or {
+		desktop.library.message = '視聴履歴を保存できませんでした'
+		return true
+	}
+	player.view.log('catalog-history-recorded ${player.gui.generation}')
+	return true
 }
 
 fn (mut desktop Desktop) open_catalog_source(source niconico.AuthorizedStream) {

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from threading import Event
 from types import SimpleNamespace
 
 from windows_mf_gui import Probe, check_fullscreen, choose_speed, region_colors
@@ -31,7 +32,45 @@ def list_state(probe):
     return None
 
 
-def exercise(app, font, work, port, requests, pairs, denied=False, signed=False, visitor=False):
+def assert_history_after_restart(command, env, work, desk, expected):
+    trace = work / 'catalog-restarted.trace'
+    process = subprocess.Popen(command, env=dict(env, NICO_WATCH_UI_TRACE=str(trace)))
+    hwnd = None
+    try:
+        probe = Probe(trace, process)
+        hwnd = probe.until(lambda: desk.window(process) or None)
+        desk.user.SetForegroundWindow(hwnd)
+        controls = probe.until(lambda: next(iter(probe.rows('catalog-controls')), None))
+        qx, qy, sx, sy = map(int, controls[:4])
+        desk.click(hwnd, qx, qy)
+        for ch in 'synthetic':
+            desk.post(hwnd, 0x0102, ord(ch), 1)
+        desk.click(hwnd, sx, sy)
+        card = probe.until(lambda: next((row for row in probe.rows('catalog-card')
+                                         if row[0] == VIDEO_ID), None))
+        desk.click(hwnd, *map(int, card[3:5]))
+        probe.until(lambda: any(row[:2] == [VIDEO_ID, '前回視聴']
+                                for row in probe.rows('catalog-library-video')) or None)
+        assert not probe.rows('catalog-history-recorded')
+        assert read_history(work) == expected
+    finally:
+        if hwnd and process.poll() is None:
+            desk.post(hwnd, 0x0010)
+        try:
+            assert process.wait(timeout=8) == 0
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=6)
+            raise
+
+
+def read_history(work):
+    path = work / 'niconico-desktop-v-fixture' / 'library.json'
+    return json.loads(path.read_text(encoding='utf-8'))['history'] if path.exists() else []
+
+
+def exercise(app, font, work, port, requests, pairs, denied=False, signed=False, visitor=False,
+             watch_gate=None):
     catalog_trace, player_trace = work / 'catalog.trace', work / 'player.trace'
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_WATCH_UI_TRACE=str(catalog_trace),
                NICONICO_FIXTURE_LIBRARY_DIR=str(work.resolve()),
@@ -54,6 +93,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
                                    stdout=output, stderr=subprocess.STDOUT)
     catalog, player = Probe(catalog_trace, process), Probe(player_trace, process)
     catalog_hwnd = None
+    updated_history = None
     try:
         catalog_process = process
         if visitor:
@@ -127,9 +167,15 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         controls = player.until(lambda: next(iter(player.rows('service-gui-controls')), None))
         px, py, qx, qy, rx, ry, rw, ix, iy, fx, fy, cx, cy, vx, vy, vw, lx, ly = map(int, controls)
 
+        if watch_gate is not None:
+            catalog.until(lambda: 'guest' in requests or None)
+            assert not read_history(work) and not player.rows('mf-frame') and not pairs
+            watch_gate.set()
+
         if denied:
             player.until(lambda: has_rows(player, 'service-watch-failure', 1))
             assert not player.rows('mf-frame') and 'guest' in requests and not pairs
+            assert not catalog.rows('catalog-history-recorded') and not read_history(work)
             desk.click(hwnd, cx, cy)
             catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
             assert desk.window(catalog_process) == catalog_hwnd and desk.window(child) is None
@@ -143,6 +189,11 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         colors = player.until(lambda: n if (n := region_colors(desk, hwnd, ix, iy)) >= 5 else None)
         player.until(lambda: has_rows(player, 'mf-overlay', 1))
         assert 'audio.m3u8' in requests
+        if not visitor:
+            catalog.until(lambda: has_rows(catalog, 'catalog-history-recorded', 1))
+            first_history = read_history(work)
+            assert len(first_history) == 1 and first_history[0]['video_id'] == VIDEO_ID
+            assert first_history[0]['watched_at_ms'] > 0 and first_history[0]['name']
         if signed or visitor:
             if visitor:
                 assert 'guest' in requests and 'signed-watch' not in requests and len(pairs) == 1
@@ -324,6 +375,8 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         assert desk.window(process) == catalog_hwnd and desk.window(child) is None
         assert catalog.rows('catalog-view')[-1] == initial_view
         assert requests.count('search') == 1
+        assert read_history(work) == first_history
+        assert len(catalog.rows('catalog-history-recorded')) == 1
         desk.user.SetForegroundWindow(catalog_hwnd)
         desk.click(catalog_hwnd, tx, ty)
         catalog.until(lambda: has_rows(catalog, 'gui-child', 2))
@@ -334,6 +387,10 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         player.until(lambda: player.clock(lambda at, paused, seeking, ended: at >= .5 and not paused))
         desk.post(next_hwnd, 0x0010)
         catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 2))
+        catalog.until(lambda: has_rows(catalog, 'catalog-history-recorded', 2))
+        updated_history = read_history(work)
+        assert len(updated_history) == 1 and updated_history[0]['video_id'] == VIDEO_ID
+        assert updated_history[0]['watched_at_ms'] > first_history[0]['watched_at_ms']
         print(json.dumps(dict(started=started, seek=seek, restored=restored, colors=colors, volume=volume,
                               manual=manual, preserved=preserved, changed=changed, frames=len(frames),
                               reopened=True, audio_track=True)), flush=True)
@@ -344,6 +401,8 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
                 print(tail.encode('ascii', 'backslashreplace').decode('ascii'), flush=True)
         raise
     finally:
+        if watch_gate is not None:
+            watch_gate.set()
         if catalog_hwnd and process.poll() is None:
             desk.post(catalog_hwnd, 0x0010)
         try:
@@ -355,6 +414,11 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         if visitor:
             assert process.returncode == 0
             verify_decoys(state)
+            assert not catalog.rows('catalog-history-recorded')
+    if updated_history is not None:
+        assert_history_after_restart(command, env, work, desk, updated_history)
+        print('View history created, unchanged by seek/quality, updated by a fresh play, and loaded after restart',
+              flush=True)
 
 
 def main():
@@ -374,10 +438,11 @@ def main():
         case.mkdir()
         # Also exercise the split Japanese batch with the guest endpoint.
         # Setting signed=True here would change the required cookie and watch route.
-        with upstream(files, denied=denied, signed=signed, catalog=True,
+        watch_gate = Event() if not visitor and not signed and not denied else None
+        with upstream(files, denied=denied, signed=signed, catalog=True, watch_gate=watch_gate,
                       long_comments=args.visitor, two_videos=args.visitor and not denied) as (port, requests, pairs):
             exercise(args.app, args.font, case, port, requests, pairs, denied=denied, signed=signed,
-                     visitor=args.visitor)
+                     visitor=args.visitor, watch_gate=watch_gate)
 
 
 if __name__ == '__main__':

@@ -122,13 +122,16 @@ fn (mut host GuiWatchHost) send(command GuiWatchCommand) {
 fn (mut host GuiWatchHost) pump(mut view FoundationView) []GuiWatchReport {
 	process := host.process
 	if process == unsafe { nil } { return []GuiWatchReport{} }
-	if !process.alive() {
-		host.stop()
-		return []GuiWatchReport{}
-	}
-	host.input += process.read() or {
-		host.stop()
-		return []GuiWatchReport{}
+	// Drain reports already written by a child that closed between catalog ticks.
+	exited := !process.alive()
+	for _ in 0 .. (if exited { 16 } else { 1 }) {
+		chunk := process.read() or {
+			if exited { break }
+			host.stop()
+			return []GuiWatchReport{}
+		}
+		if chunk == '' { break }
+		host.input += chunk
 	}
 	if host.input.len > 65_536 {
 		host.stop()
@@ -146,11 +149,15 @@ fn (mut host GuiWatchHost) pump(mut view FoundationView) []GuiWatchReport {
 			if report.generation == host.generation {
 				if report.kind == 'status' {
 					host.resume = report.resume
-				} else if report.kind == 'quality' {
+				} else if report.kind in ['quality', 'playing'] {
 					reports << report
 				}
 			}
 		}
+	}
+	if exited {
+		host.stop()
+		return reports
 	}
 	if host.expect_ack { return reports }
 	if host.offset >= host.transmit.len {
@@ -181,7 +188,7 @@ fn (mut host GuiWatchHost) pump(mut view FoundationView) []GuiWatchReport {
 		if code != 0 {
 			view.log('gui-pipe-write-failed ${code}')
 			host.stop()
-			return []GuiWatchReport{}
+			return reports
 		}
 		host.offset = end
 		host.expect_ack = true

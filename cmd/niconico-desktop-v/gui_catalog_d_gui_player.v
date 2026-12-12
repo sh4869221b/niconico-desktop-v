@@ -734,6 +734,7 @@ fn gui_catalog_play_video(mut catalog GuiCatalog, video app.Video, source string
 	if !service_player_supported() || catalog.desktop.fixture { return }
 	catalog.desktop.watch_player.view.log('catalog-play ${source} ${video.id}')
 	catalog.desktop.player_error = !catalog.desktop.start_catalog_stream(video.id, video.title, none, false)
+	catalog.desktop.watch_player.history_pending = !catalog.desktop.player_error && !visitor_build()
 }
 
 fn gui_catalog_account(mut catalog GuiCatalog, kind AccountJobKind) {
