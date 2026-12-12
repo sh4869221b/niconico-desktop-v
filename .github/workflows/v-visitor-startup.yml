@@ -10,6 +10,10 @@ jobs:
   windows-player:
     runs-on: windows-2022
     timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [first, second]
     defaults:
       run:
         shell: pwsh
@@ -65,7 +69,7 @@ jobs:
           $visitor = Join-Path $stage 'NiconicoDesktopV-Visitor.exe'
           Copy-Item tests/standard_vod/visitor_stack.h cmd/niconico-desktop-v
           @('module main', '#include "@DIR/visitor_stack.h"') | Set-Content -Encoding ascii cmd/niconico-desktop-v/visitor_stack_windows.c.v
-          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output $visitor -- -keepc -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe
+          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output $visitor -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe
           Copy-Item tools/toolchain/gui-zip/fonts.conf $stage
           Copy-Item (Join-Path $root 'NotoSansCJKjp-Regular.otf') $stage
           python -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'tools/toolchain'); from package_windows_gui import copy_imports; copy_imports(Path(sys.argv[1]), Path('C:/msys64'), 'C:/mingw64/bin/objdump.exe')" $stage
