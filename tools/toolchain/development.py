@@ -21,6 +21,7 @@ UI_REVISION = '1042ba31b0d4b07eca0b221f58bcc5940a2307f8'
 GUI_REVISION = '3893fbf085a687fe57c03f493675bb53ed7399d5'
 VGLYPH_REVISION = '408aed5bb51be452f48e5bacc223dc86c2e9ed4b'
 GUI_GG_SHA = 'c33107a93ddc193aef5eed42065a65bb2b496bcb3e9539c784a11052b4d653a5'
+GUI_WINDOWS_SOKOL_SHA = '9bebcda76afdc8164d2603b7cc580ec64449fb33400c57e38800c570d2c6f280'
 GUI_WINDOWS_INPUT = PROJECT / 'tools/toolchain/gui-windows-input.patch'
 LINUX_ZIP_SHA = 'e4af4b5a14bba7c070e1a0fdf504b28e96ed9a040a7c6ffdbe7d4c9fed7501e7'
 MODULE_PATH = f'{PROJECT / "modules"}|@vlib|@vmodules'
@@ -93,6 +94,9 @@ def setup(root, archive, gui_player):
         if gui_player:
             subprocess.run(['git', '-c', 'core.autocrlf=false', '-C', str(distribution / 'v'), 'apply',
                             PROJECT / 'tools/toolchain/gg-v053-sokol-event.patch'], check=True)
+            if windows:
+                subprocess.run(['git', '-c', 'core.autocrlf=false', '-C', str(distribution / 'v'),
+                                'apply', PROJECT / 'tools/toolchain/sokol-windows-ime.patch'], check=True)
             git = checkout_module(stage, 'gui', GUI_REVISION)
             checkout_module(stage, 'vglyph', VGLYPH_REVISION)
             subprocess.run([*git, 'apply', PROJECT / 'tools/toolchain/gui-v053-compat.patch'],
@@ -154,6 +158,11 @@ def main():
             if actual_gg_sha != GUI_GG_SHA:
                 parser.error(f'Unexpected GUI gg source SHA-256 {actual_gg_sha}. '
                              'Prepare a fresh isolated root with setup --gui-player')
+            if os.name == 'nt':
+                sokol = root / 'distribution/v/thirdparty/sokol/sokol_app.h'
+                if sha256(sokol.read_bytes()).hexdigest() != GUI_WINDOWS_SOKOL_SHA:
+                    parser.error('Unexpected Windows GUI Sokol header. Prepare a fresh isolated '
+                                 'root with setup --gui-player')
             if os.name == 'nt' and subprocess.run([
                     'git', '-C', root / 'modules/gui', 'apply', '--reverse', '--check',
                     GUI_WINDOWS_INPUT]).returncode:

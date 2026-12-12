@@ -1,0 +1,16 @@
+--- a/thirdparty/sokol/sokol_app.h
++++ b/thirdparty/sokol/sokol_app.h
+@@ -10564,6 +10564,13 @@
+                                                     WPARAM wParam,
+                                                     LPARAM lParam) {
+   if (!_sapp.win32.in_create_window) {
++    /* The IME owns these keys. A scan code such as Enter would otherwise
++       trigger a second action in gg. Keep normal Win32 IME processing. */
++    if (wParam == VK_PROCESSKEY &&
++        (uMsg == WM_KEYDOWN || uMsg == WM_SYSKEYDOWN ||
++         uMsg == WM_KEYUP || uMsg == WM_SYSKEYUP)) {
++      return DefWindowProcW(hWnd, uMsg, wParam, lParam);
++    }
+     switch (uMsg) {
+     case WM_CLOSE:
+       /* only give user a chance to intervene when sapp_quit() wasn't already
