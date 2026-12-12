@@ -5,13 +5,14 @@ on:
     branches: [main]
   push:
     # Dedicated pre-PR artifact ref. Product branches use the pull_request event.
-    branches: [ci/v-gui-first-pr-validation-20261212]
+    branches: [ci/v-gui-first-pr-validation-20261212, qa/v-gui-inline-ime-20261212]
 
 permissions:
   contents: read
 
 jobs:
   windows-player:
+    if: github.ref_name != 'qa/v-gui-inline-ime-20261212'
     runs-on: windows-2022
     timeout-minutes: 22
     defaults:
@@ -152,6 +153,7 @@ jobs:
           python -X utf8 -B tests/gui_player/windows_debug.py $debugger $exe $font (Join-Path $root 'gui-startup-debug.trace')
 
   windows-zip:
+    if: github.ref_name != 'qa/v-gui-inline-ime-20261212'
     runs-on: windows-2022
     timeout-minutes: 15
     defaults:
@@ -203,6 +205,7 @@ jobs:
           "ZIP SHA-256: ${{ steps.bundle.outputs.sha256 }}" >> $env:GITHUB_STEP_SUMMARY
 
   linux-texture:
+    if: github.ref_name != 'qa/v-gui-inline-ime-20261212'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -241,3 +244,38 @@ jobs:
       - name: Exercise bookmarks, description links, and previous visit
         run: |
           /usr/bin/python3 -B tests/gui_player/catalog_library.py "$RUNNER_TEMP/NiconicoDesktopV" "$RUNNER_TEMP/NotoSansCJKjp-Regular.otf"
+
+  windows-composition:
+    if: github.ref_name == 'qa/v-gui-inline-ime-20261212'
+    runs-on: windows-2022
+    timeout-minutes: 14
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - *windows_checkout
+      - name: Check for an available Japanese input method on the hosted worker
+        run: |
+          $ja = @(Get-WinUserLanguageList | Where-Object { $_.LanguageTag -eq 'ja-JP' })
+          "Hosted ja-JP enabled=$($ja.Count -gt 0), configured input methods=$(@($ja.InputMethodTips | Where-Object { $_ }).Count)"
+          "Japanese IME directory present=$(Test-Path C:/Windows/System32/IME/IMEJP)"
+      - *windows_text_stack
+      - *windows_font
+      - name: Exercise IME-owned keys on the isolated guest catalog
+        env:
+          V_INPUT_TEST_HOST: ${{ runner.environment }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected source revision' }
+          if ((Get-Command gcc).Source -ne 'C:\mingw64\bin\gcc.exe') { throw 'The GCC selection changed' }
+          $root = $env:RUNNER_TEMP
+          $toolchain = Join-Path $root 'v053-gui'
+          python -B tools/toolchain/development.py --root $toolchain setup --gui-player
+          (Get-FileHash (Join-Path $toolchain 'distribution/v/thirdparty/sokol/sokol_app.h') -Algorithm SHA256).Hash
+          $stage = (New-Item -ItemType Directory (Join-Path $root 'visitor-probe')).FullName
+          $visitor = Join-Path $stage 'NiconicoDesktopV-Visitor.exe'
+          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output $visitor -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv -DNICO_INLINE_IME_FIXTURE' -gc boehm -d mf_ui_probe -d watch_ui_probe
+          Copy-Item tools/toolchain/gui-zip/fonts.conf $stage
+          Copy-Item (Join-Path $root 'NotoSansCJKjp-Regular.otf') $stage
+          python -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'tools/toolchain'); from package_windows_gui import copy_imports; copy_imports(Path(sys.argv[1]), Path('C:/msys64'), 'C:/mingw64/bin/objdump.exe')" $stage
+          python -X utf8 -B tests/standard_vod/windows_visitor_composition.py (Join-Path $stage 'Start-Visitor.exe')
