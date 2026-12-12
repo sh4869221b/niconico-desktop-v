@@ -1,0 +1,73 @@
+name: Windows GUI synthetic account acceptance
+
+on:
+  push:
+    branches: [qa/v-auth-playback-acceptance-20261212]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-player:
+    runs-on: windows-2022
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Expose the existing GCC and install the experimental text stack
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $gcc = 'C:\mingw64\bin\gcc.exe'
+          if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected the existing Windows x64 GCC' }
+          & $gcc --version
+          $bash = 'C:\msys64\usr\bin\bash.exe'
+          & $bash -lc 'pacman --noconfirm -Sy --needed mingw-w64-x86_64-pango mingw-w64-x86_64-freetype mingw-w64-x86_64-pkgconf'
+          & $bash -lc 'pacman -Q mingw-w64-x86_64-pango mingw-w64-x86_64-freetype mingw-w64-x86_64-pkgconf'
+          $msys = 'C:\msys64\mingw64'
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value "$msys\bin"
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value 'C:\mingw64\bin'
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PKG_CONFIG_LIBDIR=$msys\lib\pkgconfig;$msys\share\pkgconfig"
+      - name: Build the official GUI D3D11 local player
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected source revision' }
+          if ((Get-Command gcc).Source -ne 'C:\mingw64\bin\gcc.exe') { throw 'The GCC selection changed' }
+          & 'C:\msys64\mingw64\bin\pkg-config.exe' --modversion freetype2 pango pangoft2 harfbuzz fribidi fontconfig
+          $toolchain = Join-Path $env:RUNNER_TEMP 'v053-gui'
+          $exe = Join-Path $env:RUNNER_TEMP 'NiconicoDesktopV.exe'
+          $tool = 'tools/toolchain/development.py'
+          python -B $tool --root $toolchain setup --gui-player
+          python -B $tool --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv -DNICO_MF_VOLUME_PROBE' -gc boehm -d mf_ui_probe -d watch_ui_probe
+      - name: Download the verified Japanese font
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
+          if ((Get-FileHash $font -Algorithm SHA256).Hash -ine '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5') { throw 'Font hash mismatch' }
+      - name: Prepare the pinned synthetic fixture generator
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $archive = Join-Path $root 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Test encoder hash mismatch' }
+          7z x $archive "-o$root"
+      - name: Open synthetic HLS from the catalog in the opt-in GUI player
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $env:CHECK_MF_START_VOLUME = '1'
+          python -X utf8 -B tests/standard_vod/windows_watch_stream_gui.py `
+            (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') `
+            (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'gui-stream-watch')
+
+      - name: Verify exact account and expiry semantics
+        if: ${{ !cancelled() }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -B tools/toolchain/development.py --root (Join-Path $env:RUNNER_TEMP 'v053-gui') v -- -cc gcc test modules/niconico/watch_test.v modules/niconico/session_test.v
