@@ -55,12 +55,54 @@ def ctrl(desk, hwnd, letter):
 
 
 def prepare_clipboard(desk, case):
-    before = desk.user.GetClipboardSequenceNumber()
-    seed = 'placeholder' if case == 'copy' else TAG
-    subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-Command',
-                    "Add-Type -AssemblyName System.Windows.Forms; "
-                    f"[System.Windows.Forms.Clipboard]::SetText('{seed}')"], check=True, timeout=15)
-    assert desk.user.GetClipboardSequenceNumber() != before
+    # Use an invisible message-only window as owner. Avoid starting a second
+    # shell, its startup timeout, and any shell-dependent conversion of text.
+    user = desk.user
+    kernel = c.WinDLL('kernel32', use_last_error=True)
+    for dll, name, result, args in (
+        (user, 'CreateWindowExW', w.HWND, [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
+                                           c.c_int, c.c_int, c.c_int, c.c_int,
+                                           w.HWND, w.HMENU, w.HINSTANCE, c.c_void_p]),
+        (user, 'DestroyWindow', w.BOOL, [w.HWND]),
+        (user, 'OpenClipboard', w.BOOL, [w.HWND]),
+        (user, 'EmptyClipboard', w.BOOL, []),
+        (user, 'CloseClipboard', w.BOOL, []),
+        (user, 'SetClipboardData', w.HANDLE, [w.UINT, w.HANDLE]),
+        (kernel, 'GlobalAlloc', w.HGLOBAL, [w.UINT, c.c_size_t]),
+        (kernel, 'GlobalLock', c.c_void_p, [w.HGLOBAL]),
+        (kernel, 'GlobalUnlock', w.BOOL, [w.HGLOBAL]),
+        (kernel, 'GlobalFree', w.HGLOBAL, [w.HGLOBAL]),
+    ):
+        function = getattr(dll, name)
+        function.restype, function.argtypes = result, args
+    seed = c.create_unicode_buffer('placeholder' if case == 'copy' else TAG)
+    hwnd = user.CreateWindowExW(0, 'STATIC', None, 0, 0, 0, 0, 0, -3, None, None, None)
+    if not hwnd:
+        raise c.WinError(c.get_last_error())
+    memory = kernel.GlobalAlloc(2, c.sizeof(seed))  # GMEM_MOVEABLE
+    try:
+        address = kernel.GlobalLock(memory) if memory else None
+        if not address:
+            raise c.WinError(c.get_last_error())
+        c.memmove(address, seed, c.sizeof(seed))
+        kernel.GlobalUnlock(memory)
+        before = user.GetClipboardSequenceNumber()
+        deadline = time.monotonic() + 3
+        while not user.OpenClipboard(hwnd):
+            if time.monotonic() > deadline:
+                raise RuntimeError('synthetic clipboard busy')
+            time.sleep(.03)
+        try:
+            if not user.EmptyClipboard() or not user.SetClipboardData(13, memory):  # CF_UNICODETEXT
+                raise c.WinError(c.get_last_error())
+            memory = None  # ownership transferred to Windows
+        finally:
+            user.CloseClipboard()
+        assert user.GetClipboardSequenceNumber() != before
+    finally:
+        if memory:
+            kernel.GlobalFree(memory)
+        user.DestroyWindow(hwnd)
 
 
 def run_case(launcher, work, case):
