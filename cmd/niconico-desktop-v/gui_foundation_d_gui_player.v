@@ -491,7 +491,7 @@ fn gui_video_view(view &GuiFoundation, width f32, height f32) gui.View {
 }
 
 fn gui_foundation_comments(mut view GuiFoundation, width f32, height f32, mut window gui.Window) gui.View {
-	if view.ng.visible { return gui_ng_manager(view, width, height, mut window) }
+	if view.ng.visible { return gui_ng_manager(mut view, width, height, mut window) }
 	comments := view.player.comments
 	if view.comment_rows.len != comments.model.list_count() {
 		mut rows := []gui.ListBoxOption{cap: comments.model.list_count()}
@@ -529,11 +529,12 @@ fn gui_foundation_comments(mut view GuiFoundation, width f32, height f32, mut wi
 					gui_comment_tick(mut state.player.comments, i64(state.status.position * 1000))
 					if model.following() { gui_follow_comment(mut state) }
 				}),
-			gui_mf_button('ng-manage', 216, 96, 'NG管理', fn (_ &gui.Layout, mut _ gui.Event, mut win gui.Window) {
+			gui_mf_button('ng-manage', 216, 96, 'NG管理', fn (_ &gui.Layout, mut e gui.Event, mut win gui.Window) {
+				e.is_handled = true
 				mut state := win.state[GuiFoundation]()
 				state.ng.visible = true
 				state.ng.selection = -1
-				win.set_id_focus(217)
+				win.set_id_focus(if state.ng.rules.len == 0 { u32(217) } else { u32(218) })
 			}),
 			]),
 			window.list_box(
@@ -700,7 +701,14 @@ fn gui_foundation_event(e &gui.Event, mut window gui.Window) {
 	}
 	if focus == gui_seek_focus {
 		gui_player_seek_key(mut view, e.key_code)
-	} else if focus == gui_comment_focus {
+	} else if view.ng.visible && focus == 218 {
+		last := view.ng.rules.len - 1
+		if next := gui_list_destination(view.ng.selection, last, e.key_code) {
+			view.ng.selection = next
+			if last > 0 { window.scroll_vertical_to_pct(218, f32(next) / last) }
+			window.update_window()
+		}
+	} else if focus == gui_comment_focus && !view.ng.visible {
 		gui_comment_key(mut view, e.key_code, mut window)
 	}
 	if e.key_repeat { return }
@@ -739,6 +747,15 @@ fn gui_comment_key(mut view GuiFoundation, key gui.KeyCode, mut w gui.Window) {
 		return
 	}
 	row := view.player.comments.frame.list_cursor or { -1 }
+	next := gui_list_destination(row, last, key) or { return }
+	gui_choose_comment(mut view, next)
+	if last > 0 {
+		w.scroll_vertical_to_pct(gui_comment_scroll, f32(next) / f32(last))
+	}
+}
+
+fn gui_list_destination(row int, last int, key gui.KeyCode) ?int {
+	if last < 0 { return none }
 	mut next := row
 	if key == .up || key == .down {
 		next += if key == .up { -1 } else { 1 }
@@ -749,13 +766,9 @@ fn gui_comment_key(mut view GuiFoundation, key gui.KeyCode, mut w gui.Window) {
 	} else if key == .end {
 		next = last
 	} else {
-		return
+		return none
 	}
-	next = math.min(last, math.max(0, next))
-	gui_choose_comment(mut view, next)
-	if last > 0 {
-		w.scroll_vertical_to_pct(gui_comment_scroll, f32(next) / f32(last))
-	}
+	return math.min(last, math.max(0, next))
 }
 
 fn gui_foundation_update(_ f32, data voidptr) {

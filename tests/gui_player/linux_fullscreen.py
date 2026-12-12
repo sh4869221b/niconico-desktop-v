@@ -57,6 +57,7 @@ def run(work, screen, app, font):
 
             xy = until(control)
             before = geometry()
+
             def ng(expected):
                 rows = [row.split()[1:] for row in (work / 'trace').read_text().splitlines()
                         if row.startswith('mf-ng ')]
@@ -73,13 +74,13 @@ def run(work, screen, app, font):
             until(lambda: ng([0, 1, -1, 48]))
             click(actions[:2])
             manage = until(lambda: ng([1, 1, -1, 48]))
-            click(manage[2:4])
+            command('xdotool', 'key', 'Home')
             until(lambda: ng([1, 1, 0, 48]))
-            click(manage[4:6])
+            command('xdotool', 'key', 'Tab', 'space')
             until(lambda: ng([1, 0, -1, 60]))
             click(manage[:2])
             until(lambda: ng([0, 0, -1, 60]))
-            print('NG management: selected one synthetic author, list 60 -> 48 -> 60')
+            print('NG management: selected a synthetic author, keyboard selection, list 60 -> 48 -> 60')
             command('xdotool', 'mousemove', '--window', wid, *xy, 'click', '1')
             until(lambda: full() and geometry()['WIDTH'] == '1280' and geometry()['HEIGHT'] == '800')
             command('xdotool', 'key', 'Escape')
