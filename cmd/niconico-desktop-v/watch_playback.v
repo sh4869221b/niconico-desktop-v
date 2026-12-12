@@ -90,6 +90,9 @@ fn (mut desktop Desktop) initialize_watch() {
 		trace_path := os.getenv('NICO_WATCH_UI_TRACE')
 		if trace_path != '' {
 			player.view.trace = os.create(trace_path) or { panic(err) }
+			$if login_qa_ci ? {
+				player.view.log('qa-catalog ${os.getpid()}')
+			}
 		}
 	}
 }

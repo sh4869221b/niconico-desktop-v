@@ -110,8 +110,12 @@ def package(args):
         shutil.copy2(args.toolchain / source, licenses / name)
     for file in ('WebView2-LICENSE.txt', 'WebView2-NOTICE.txt'):
         (stage / file).rename(licenses / file)
-    for name in ('Run-GUI.cmd', 'Run-Isolated.cmd', 'Run-Local.cmd', 'Run-Visitor.cmd', 'fonts.conf', 'README.md'):
-        shutil.copy2(args.launcher / name, stage)
+    if args.login_qa:
+        shutil.copy2(args.launcher / 'fonts.conf', stage)
+        shutil.copy2(Path(__file__).resolve().parents[2] / 'docs/windows-login-qa.md', stage / 'README.md')
+    else:
+        for name in ('Run-GUI.cmd', 'Run-Isolated.cmd', 'Run-Local.cmd', 'Run-Visitor.cmd', 'fonts.conf', 'README.md'):
+            shutil.copy2(args.launcher / name, stage)
     runtime = copy_imports(stage, args.msys, args.objdump)
     record_runtime(args.msys, stage, runtime)
     (stage / 'BUILD.txt').write_text(
@@ -123,8 +127,10 @@ def package(args):
         f'Feathericon {FEATHERICON_SOURCE}\n'
         f'Feathericon SHA-256 {FEATHERICON_SHA} (licenses/Feathericon-MIT.txt)\n'
         f'Microsoft.Web.WebView2 {WEBVIEW2_VERSION} (x64 loader)\n'
+        + ('Windows x64 D3D11, Media Foundation, official WebView2 (Login QA only)\n'
+           'Start-LoginQA.exe -> NiconicoDesktopV-LoginQA.exe\n' if args.login_qa else
         'Windows x64 D3D11, Media Foundation, official WebView2 (normal GUI only)\n'
-        'Run-Visitor.cmd -> Start-Visitor.exe -> NiconicoDesktopV-Visitor.exe (no login or library)\n',
+        'Run-Visitor.cmd -> Start-Visitor.exe -> NiconicoDesktopV-Visitor.exe (no login or library)\n'),
         encoding='utf-8')
     payload = sorted(file for file in stage.rglob('*') if file.is_file())
     manifest = stage / 'SHA256SUMS.txt'
@@ -141,5 +147,6 @@ if __name__ == '__main__':
     parser = ArgumentParser(description=__doc__)
     for name in ('stage', 'toolchain', 'msys', 'objdump', 'font', 'font-license', 'launcher', 'zip'):
         parser.add_argument(f'--{name}', type=Path, required=True)
+    parser.add_argument('--login-qa', action='store_true')
     parser.add_argument('--commit', required=True)
     package(parser.parse_args())
