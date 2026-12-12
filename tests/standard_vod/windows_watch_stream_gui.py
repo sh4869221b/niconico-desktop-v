@@ -438,7 +438,7 @@ def main():
         case.mkdir()
         # Also exercise the split Japanese batch with the guest endpoint.
         # Setting signed=True here would change the required cookie and watch route.
-        watch_gate = Event() if not visitor and not signed and not denied else None
+        watch_gate = Event() if not args.visitor and not signed and not denied else None
         with upstream(files, denied=denied, signed=signed, catalog=True, watch_gate=watch_gate,
                       long_comments=args.visitor, two_videos=args.visitor and not denied) as (port, requests, pairs):
             exercise(args.app, args.font, case, port, requests, pairs, denied=denied, signed=signed,
