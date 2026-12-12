@@ -255,7 +255,9 @@ jobs:
     steps:
       - *windows_checkout
       - name: Check for an available Japanese input method on the hosted worker
+        shell: powershell
         run: |
+          python -c "import ctypes as c; layouts=(c.c_void_p*64)(); n=c.windll.user32.GetKeyboardLayoutList(64,layouts); print('Loaded Japanese keyboard layout:',any(x and x&65535==1041 for x in layouts[:n]))"
           $ja = @(Get-WinUserLanguageList | Where-Object { $_.LanguageTag -eq 'ja-JP' })
           "Hosted ja-JP enabled=$($ja.Count -gt 0), configured input methods=$(@($ja.InputMethodTips | Where-Object { $_ }).Count)"
           "Japanese IME directory present=$(Test-Path C:/Windows/System32/IME/IMEJP)"
