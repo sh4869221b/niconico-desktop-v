@@ -80,9 +80,10 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         from windows_mf_volume import levels
         native = work / 'native-volume.trace'
         env['NICO_MF_VOLUME_TRACE'] = str(native)
+    if not visitor:
+        env['NICO_CATALOG_TEST_ACCOUNT'] = '1'
     if signed:
         env['NICO_WATCH_SYNTHETIC_SESSION'] = '1'
-        env['NICO_CATALOG_TEST_ACCOUNT'] = '1'
     if restart_library:
         env['NICONICO_FIXTURE_LIBRARY_DIR'] = str(restart_library.resolve())
         prior = read_history(restart_library)
@@ -108,10 +109,10 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         catalog_hwnd = catalog.until(lambda: desk.window(catalog_process))
         desk.user.SetForegroundWindow(catalog_hwnd)
         search = catalog.until(lambda: next(iter(catalog.rows('catalog-controls')), None))
-        if signed:
-            state = 'unavailable' if restart_library else 'signed_in'
+        if not visitor:
+            state = 'unavailable' if restart_library else ('signed_in' if signed else 'signed_out')
             catalog.until(lambda: ['startup', state] in catalog.rows('catalog-account-result') or None)
-            assert requests.count('account') == 1
+            assert requests.count('account') == int(signed)
         if visitor:
             catalog.until(lambda: has_rows(catalog, 'catalog-library-state', 1))
             assert all(row[0] == '0' for row in catalog.rows('catalog-library-state'))
