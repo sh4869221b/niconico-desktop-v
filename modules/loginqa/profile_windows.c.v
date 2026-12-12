@@ -34,7 +34,11 @@ pub fn environment(launcher bool) !map[string]string {
 	windows := unsafe { string_from_wide(&win[0]) }
 	bundle := os.dir(os.executable())
 	if !os.is_file(os.join_path(bundle, 'fonts.conf')) { return error('QA fonts missing') }
-	return visitor.environment(root, bundle, windows)
+	if windows.len < 3 || windows[1..3] != ':\\' { return error('unsupported system drive') }
+	mut env := visitor.environment(root, bundle, windows)
+	// Resolve system caches as absolute paths, never relative to the kit.
+	env['SystemDrive'] = windows[..2]
+	return env
 }
 
 pub fn check(args []string) ! {

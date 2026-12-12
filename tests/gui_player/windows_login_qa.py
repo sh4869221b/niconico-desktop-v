@@ -3,11 +3,11 @@
 from argparse import ArgumentParser
 from contextlib import contextmanager
 import ctypes
+from ctypes import wintypes as w
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -146,6 +146,35 @@ def lifecycle(app, env, root, ordinary):
     print('Nested junction, hard link and replaced UDF refused, valid identity accepted again', flush=True)
 
 
+def kit_window(desk, binary):
+    # Only the isolated catalog from this exact extracted directory is ours.
+    # Check the actual window owner without starting PowerShell or WMI.
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    desk.user.FindWindowW.argtypes = [w.LPCWSTR, w.LPCWSTR]
+    desk.user.FindWindowW.restype = w.HWND
+    kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    kernel.OpenProcess.restype = w.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]
+    kernel.QueryFullProcessImageNameW.restype = w.BOOL
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    kernel.CloseHandle.restype = w.BOOL
+    hwnd = desk.user.FindWindowW(None, 'Niconico Desktop V - Login QA')
+    if not hwnd or not desk.user.IsWindowVisible(hwnd):
+        return None
+    pid = w.DWORD()
+    assert desk.user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    handle = kernel.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    assert handle
+    try:
+        path = ctypes.create_unicode_buffer(32768)
+        size = w.DWORD(len(path))
+        assert kernel.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size))
+        assert binary.samefile(path.value)
+        return hwnd
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def kit_smoke(app, env, root):
     desk = Desktop()
     binary = app.with_name('NiconicoDesktopV-LoginQA.exe')
@@ -156,21 +185,15 @@ def kit_smoke(app, env, root):
             assert all(marker.encode(enc) not in data for enc in ('ascii', 'utf-16-le')), marker
     assert 'https://account.nicovideo.jp/login'.encode('utf-16-le') in binary.read_bytes()
     run(app, env, '--qa-write', expected=1)
+    original = set(app.parent.rglob('*'))
     for attempt in range(2):
         process = subprocess.Popen([app], cwd=app.parent, env=env)
         try:
             deadline = time.monotonic() + 40
             while process.poll() is None and time.monotonic() < deadline:
-                query = (f'Get-CimInstance Win32_Process -Filter "ParentProcessId = {process.pid}" | '
-                         'Where-Object {$_.Name -eq "NiconicoDesktopV-LoginQA.exe"} | '
-                         'Select-Object -ExpandProperty ProcessId')
-                pid = subprocess.check_output(['powershell.exe', '-NoProfile', '-Command', query],
-                                              text=True, timeout=8).strip()
-                if pid.isdecimal() and (hwnd := desk.window(SimpleNamespace(pid=int(pid)))):
-                    title = ctypes.create_unicode_buffer(160)
-                    desk.user.GetWindowTextW(hwnd, title, len(title))
-                    if title.value == 'Niconico Desktop V - Login QA' and (root / 'WebView2/EBWebView').is_dir():
-                        break
+                hwnd = kit_window(desk, binary)
+                if hwnd and (root / 'WebView2/EBWebView').is_dir():
+                    break
                 time.sleep(.2)
             else:
                 raise AssertionError(f'QA GUI startup failed, exit={process.poll()}')
@@ -184,6 +207,7 @@ def kit_smoke(app, env, root):
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=6)
+    assert set(app.parent.rglob('*')) == original, 'Unexpected file in the extracted kit'
     print('Extracted manual kit opened twice, used dedicated library and UDF, refused concurrent launcher',
           flush=True)
 
