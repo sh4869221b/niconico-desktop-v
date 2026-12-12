@@ -31,6 +31,10 @@ fn launch() !int {
 	$if login_qa_ci ? {
 		env['NICO_WATCH_UI_TRACE'] = os.join_path(env['LOCALAPPDATA'], 'catalog.trace')
 		env['NICO_GUI_WATCH_TRACE'] = os.join_path(env['LOCALAPPDATA'], 'player.trace')
+		if args[0] == '--watch-ui-fixture' && os.getenv('NICO_LOGIN_QA_SIGNED_FIXTURE') == '1' {
+			env['NICO_CATALOG_TEST_ACCOUNT'] = '1'
+			env['NICO_WATCH_SYNTHETIC_SESSION'] = '1'
+		}
 	}
 	mut child := os.new_process(exe)
 	child.set_work_folder(bundle)

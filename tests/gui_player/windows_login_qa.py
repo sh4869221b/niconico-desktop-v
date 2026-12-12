@@ -20,7 +20,8 @@ from windows_presentation import Desktop
 from windows_visitor import decoys, snapshot
 from windows_visitor_composition import (GCS_COMPSTR, WM_IME_COMPOSITION,
                                          WM_IME_STARTCOMPOSITION, exercise as exercise_ime, ink)
-from windows_watch_gui import VIDEO_ID, upstream
+from windows_watch_gui import CUE_TIMES, VIDEO_ID, media, upstream
+from windows_watch_stream_gui import wait_for_child_close
 
 FEATHERICON_SHA = 'd232ac9f45d4116c532fae628993f48bd63df2317215e9332f049c59f39d87c7'
 NOTICE_SHA = '28d055822742fc96b860d1218040f9a276f1b159acb54d43785b63f150b9efdc'
@@ -173,7 +174,7 @@ def lifecycle(app, env, root, ordinary, replacement):
             assert not pairs and 'guest' in requests
             hwnd = probe.until(lambda: ui.desktop.window(SimpleNamespace(pid=int(pid))))
             ui.desktop.post(hwnd, 0x0010)
-            probe.until(lambda: probe.rows('gui-child-closed') or None)
+            wait_for_child_close(probe, 1, 1)
         with catalog(app, env, root, *args) as (probe, ui):
             probe.until(lambda: any(row[3] == '1' for row in probe.rows('catalog-shell')) or None)
     doc = json.loads((library / 'library.json').read_text(encoding='utf-8'))
@@ -200,6 +201,68 @@ def lifecycle(app, env, root, ordinary, replacement):
     moved.rename(web)
     run(app, env, '--qa-read')
     print('Nested junction, hard link and replaced UDF refused, valid identity accepted again', flush=True)
+
+
+def signed_playback(app, env, root, files):
+    # Only the fresh hosted CI store created by exercise() contains this fixture.
+    assert root.name == 'NicoV-LoginQA-20261212-CI'
+    store = root / 'NiconicoDesktopV' / 'library.json'
+    before = json.loads(store.read_text(encoding='utf-8'))
+    assert len(before['searches']) == 1 and not before['history']
+    trace = root / 'player.trace'
+    trace.unlink(missing_ok=True)
+    synthetic = dict(env, NICO_LOGIN_QA_SIGNED_FIXTURE='1')
+    with upstream(files, signed=True, catalog=True, account_code=200) as (port, requests, pairs):
+        args = ('--watch-ui-fixture', str(port), '--gui-stream')
+        with catalog(app, synthetic, root, *args) as (probe, ui):
+            probe.until(lambda: ['startup', 'signed_in', '0'] in probe.rows('qa-account') or None)
+            assert requests == ['account'] and json.loads(store.read_text(encoding='utf-8')) == before
+            ui.edit_query('synthetic')
+            ui.click(*probe.rows('catalog-controls')[0][2:4])
+            card = probe.until(lambda: next((r for r in probe.rows('catalog-card')
+                                             if r[0] == VIDEO_ID), None))
+            ui.click(*card[1:3])
+            pid, = probe.until(lambda: next(iter(probe.rows('gui-child')), None))
+            desk = ui.desktop
+            hwnd = probe.until(lambda: desk.window(SimpleNamespace(pid=int(pid))))
+            desk.user.SetForegroundWindow(hwnd)
+            child = Probe(trace, probe.process)
+            controls = child.until(lambda: next(iter(child.rows('service-gui-controls')), None))
+            px, py, qx, qy, rx, ry, rw = map(int, controls[:7])
+            child.until(lambda: child.clock(lambda t, paused, seeking, ended: t > .55 and not paused))
+            child.until(lambda: child.rows('mf-overlay') or None)
+            probe.until(lambda: probe.rows('catalog-history-recorded') == [['1']] or None)
+            first = json.loads(store.read_text(encoding='utf-8'))
+            assert len(first['history']) == 1 and first['history'][0]['video_id'] == VIDEO_ID
+            assert first['history'][0]['watched_at_ms'] > 0
+            assert first['searches'] == before['searches']
+            desk.click(hwnd, px, py)
+            child.until(lambda: child.clock(lambda t, paused, seeking, ended: paused and not ended))
+            desk.click(hwnd, rx + rw // 2, ry)
+            seek = child.until(lambda: child.clock(lambda t, paused, seeking, ended:
+                                                   paused and not seeking and 3.6 <= t <= 4.5))
+            assert json.loads(store.read_text(encoding='utf-8')) == first
+            clock_count = len(child.rows('mf-clock'))
+            desk.click(hwnd, qx, qy)
+            child.until(lambda: len(child.rows('service-open')) == 2 or None)
+            child.until(lambda: child.rows('service-comments') == [[str(len(CUE_TIMES))]] * 2 or None)
+            child.until(lambda: len(child.rows('mf-clock')) > clock_count or None)
+            restored = child.until(lambda: child.clock(lambda t, paused, seeking, ended:
+                                                       paused and not seeking and abs(t - seek) < .35))
+            desk.click(hwnd, px, py)
+            resumed = child.until(lambda: child.clock(lambda t, paused, seeking, ended:
+                                                      not paused and not seeking and t > seek + .4))
+            assert any(row[2] == '1' for row in child.rows('mf-frame'))
+            assert requests.count('account') == 1 and requests.count('signed-watch') == 2
+            assert 'guest' not in requests and 'wrong-watch-route' not in requests
+            assert pairs == [[['v-low', 'a'], ['v-high', 'a']], [['v-low', 'a']]]
+            desk.post(hwnd, 0x0010)
+            wait_for_child_close(probe, 1, 2)
+            assert probe.rows('catalog-history-recorded') == [['1']]
+        assert json.loads(store.read_text(encoding='utf-8')) == first
+        print(f'Loopback signed_in: startup visits=0, first frame=1, seek={seek:.3f}, '
+              f'quality restored={restored:.3f}, resumed={resumed:.3f}, signed requests=2, '
+              'guest=0, history and saved search preserved, launcher exit=0', flush=True)
 
 
 def kit_window(desk, binary):
@@ -251,7 +314,7 @@ def kit_smoke(app, env, root):
         for marker in ('--qa-write', '--qa-read', '--watch-ui-fixture', 'NICO_WATCH_UI_TRACE',
                        '--official-login-check', 'v_profile_probe', 'NicoV-LoginQA-20261212-CI',
                        'NICO_WATCH_SYNTHETIC_SESSION', 'NICO_CATALOG_TEST_ACCOUNT',
-                       'synthetic-watch-session'):
+                       'NICO_LOGIN_QA_SIGNED_FIXTURE', 'synthetic-watch-session'):
             assert all(marker.encode(enc) not in data for enc in ('ascii', 'utf-16-le')), marker
     assert 'https://account.nicovideo.jp/login'.encode('utf-16-le') in binary.read_bytes()
     for symbol in (b'ImmGetCompositionStringW', b'ImmSetCandidateWindow', b'SetWindowSubclass'):
@@ -305,7 +368,7 @@ def kit_smoke(app, env, root):
           flush=True)
 
 
-def exercise(app, work, probe, replacement=None):
+def exercise(app, work, probe, replacement=None, encoder=None):
     local = local_data()
     root = local / ('NicoV-LoginQA-20261212-CI' if probe else 'NicoV-LoginQA-20261212')
     assert not os.path.lexists(root)
@@ -324,6 +387,9 @@ def exercise(app, work, probe, replacement=None):
     reject_bad_profiles(app, env, root, ordinary)
     if probe:
         lifecycle(app, env, root, ordinary, replacement)
+        generated = work / 'local-media'
+        generated.mkdir()
+        signed_playback(replacement, env, root, media(encoder, generated))
     else:
         kit_smoke(app, env, root)
     assert digest(root / 'v_gui_feathericon.ttf') == FEATHERICON_SHA
@@ -337,6 +403,7 @@ def exercise(app, work, probe, replacement=None):
 def main():
     parser = ArgumentParser()
     parser.add_argument('--probe', type=Path)
+    parser.add_argument('--encoder', type=Path)
     parser.add_argument('--zip', type=Path)
     parser.add_argument('--commit')
     args = parser.parse_args()
@@ -349,7 +416,8 @@ def main():
                 assert archive.testzip() is None
                 assert archive.read('BUILD.txt').decode().splitlines()[0] == 'Source ' + args.commit
                 archive.extractall(replacement)
-            exercise(args.probe, work, True, replacement / 'Start-LoginQA.exe')
+            assert args.encoder and args.encoder.is_file()
+            exercise(args.probe, work, True, replacement / 'Start-LoginQA.exe', args.encoder)
         else:
             folder = work / 'Extracted Login QA'
             with ZipFile(args.zip) as archive:
@@ -371,6 +439,9 @@ def main():
                 assert name in payload and digest(folder / name) == sha
                 payload.remove(name)
             assert not payload
+            for name in ('Start-LoginQA.exe', 'NiconicoDesktopV-LoginQA.exe'):
+                print(f'{name} SHA-256 {digest(folder / name)}', flush=True)
+            print(f'LoginQA ZIP SHA-256 {digest(args.zip)}', flush=True)
             print(f'Manifest SHA-256 {digest(manifest)} (all payload files verified)', flush=True)
             exercise(folder / 'Start-LoginQA.exe', work, False)
 
