@@ -5,6 +5,7 @@ from hashlib import file_digest
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 from types import SimpleNamespace
@@ -42,15 +43,23 @@ def wait(proc, check, label):
 
 def app_window(desk, folder, parent):
     query = (f'Get-CimInstance Win32_Process -Filter "ParentProcessId = {parent}" | '
-             'Where-Object { $_.ExecutablePath -eq (Join-Path $PWD "NiconicoDesktopV-GUI.exe") '
-             '-and $_.CommandLine.Trim().EndsWith([string][char]34 + " --gui-stream") } | '
-             'Select-Object -ExpandProperty ProcessId')
+             'Where-Object { $_.Name -eq "NiconicoDesktopV-GUI.exe" } | '
+             'Select-Object ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress')
     value = subprocess.check_output(['pwsh.exe', '-NoProfile', '-NonInteractive', '-Command', query],
                                     stdin=subprocess.DEVNULL, cwd=folder, timeout=10, text=True).strip()
-    if value.isdecimal():
-        pid = int(value)
-        if hwnd := desk.window(SimpleNamespace(pid=pid)):
-            return hwnd, pid
+    if not value:
+        return
+    child = json.loads(value)
+    assert isinstance(child, dict), 'Expected a single GUI child'
+    exe = folder / 'NiconicoDesktopV-GUI.exe'
+    assert exe.samefile(child['ExecutablePath']), 'Unexpected child path'
+    # START can insert extra whitespace between the quoted EXE and its argument.
+    args = re.fullmatch(r'(?:"[^"]+"|\S+)(\s+)--gui-stream', child['CommandLine'].strip())
+    assert args, 'Expected only --gui-stream'
+    pid = child['ProcessId']
+    if hwnd := desk.window(SimpleNamespace(pid=pid)):
+        print('Verified argument count 1, separator width', len(args[1]), flush=True)
+        return hwnd, pid
 
 
 def roots(local):
