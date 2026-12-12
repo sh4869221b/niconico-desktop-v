@@ -35,14 +35,18 @@ public:
     }
 };
 
-static int unavailable(const char *stage, HRESULT hr) {
+static int unavailable(const char *stage, HRESULT hr, HRESULT *failure = nullptr) {
+    if (failure) {
+        *failure = hr;
+        return 1;
+    }
     std::printf("unverified: %s HRESULT=0x%08lx\n", stage, static_cast<unsigned long>(hr));
     return 1;
 }
 
-int capture(DWORD pid, AudioStats &stats) {
+int capture(DWORD pid, AudioStats &stats, HRESULT *failure = nullptr) {
     auto completion = Make<Completion>();
-    if (!completion || !completion->done) return unavailable("activation event", E_OUTOFMEMORY);
+    if (!completion || !completion->done) return unavailable("activation event", E_OUTOFMEMORY, failure);
     AUDIOCLIENT_ACTIVATION_PARAMS params{};
     params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
     params.ProcessLoopbackParams.TargetProcessId = pid;
@@ -54,20 +58,20 @@ int capture(DWORD pid, AudioStats &stats) {
     ComPtr<IActivateAudioInterfaceAsyncOperation> operation;
     auto hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
         __uuidof(IAudioClient), &property, completion.Get(), &operation);
-    if (FAILED(hr)) return unavailable("process activation", hr);
+    if (FAILED(hr)) return unavailable("process activation", hr, failure);
     if (WaitForSingleObject(completion->done, 1000) != WAIT_OBJECT_0)
-        return unavailable("process activation wait", HRESULT_FROM_WIN32(ERROR_TIMEOUT));
-    if (FAILED(completion->result)) return unavailable("process activation result", completion->result);
+        return unavailable("process activation wait", HRESULT_FROM_WIN32(ERROR_TIMEOUT), failure);
+    if (FAILED(completion->result)) return unavailable("process activation result", completion->result, failure);
     auto client = completion->client;
     WAVEFORMATEX stereo{WAVE_FORMAT_PCM, 2, 44100, 176400, 4, 16, 0};
     hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
         AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 0, 0, &stereo, nullptr);
-    if (FAILED(hr)) return unavailable("process capture initialization", hr);
+    if (FAILED(hr)) return unavailable("process capture initialization", hr, failure);
     ComPtr<IAudioCaptureClient> input;
     hr = client->GetService(IID_PPV_ARGS(&input));
-    if (FAILED(hr)) return unavailable("process capture service", hr);
+    if (FAILED(hr)) return unavailable("process capture service", hr, failure);
     hr = client->Start();
-    if (FAILED(hr)) return unavailable("process capture start", hr);
+    if (FAILED(hr)) return unavailable("process capture start", hr, failure);
 
     const auto until = GetTickCount64() + 1200;
     while (SUCCEEDED(hr) && GetTickCount64() < until) {
@@ -94,7 +98,7 @@ int capture(DWORD pid, AudioStats &stats) {
         Sleep(10);
     }
     client->Stop();
-    if (FAILED(hr)) return unavailable("process sample retrieval", hr);
+    if (FAILED(hr)) return unavailable("process sample retrieval", hr, failure);
     return 0;
 }
 

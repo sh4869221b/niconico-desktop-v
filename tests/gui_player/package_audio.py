@@ -44,7 +44,8 @@ def package(args):
     # Compiler/linker side products must never enter the kit. Only copy exact
     # named inputs to a fresh staging directory, even on a case-folding host.
     print('Build directory entries:', sorted(f.name for f in args.stage.iterdir()))
-    files = [args.stage / name for name in sorted(STAGED)]
+    inputs = STAGED if not args.manual else (STAGED - {'AudioCheck.exe'}) | {'MeasureAudio.exe'}
+    files = [args.stage / name for name in sorted(inputs)]
     for file in files:
         if not file.is_file() or file.is_symlink():
             raise ValueError(f'Missing regular input {file.name}')
@@ -62,7 +63,7 @@ def package(args):
             package_gui(gui_args)
         for name in GUI_LAUNCHERS:
             (stage / name).unlink()
-        shutil.copy2(Path(__file__).with_name('audio-check.md'), stage / 'README.md')
+        shutil.copy2(Path(__file__).with_name('audio-manual.md' if args.manual else 'audio-check.md'), stage / 'README.md')
         manifest = stage / MANIFEST
         manifest.unlink()
 
@@ -88,4 +89,5 @@ if __name__ == '__main__':
     for name in ('stage', 'toolchain', 'msys', 'objdump', 'font', 'font-license', 'launcher', 'zip'):
         parser.add_argument(f'--{name}', type=Path, required=True)
     parser.add_argument('--commit', required=True)
+    parser.add_argument('--manual', action='store_true')
     package(parser.parse_args())

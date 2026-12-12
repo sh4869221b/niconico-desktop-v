@@ -2,7 +2,7 @@ name: Windows local MF audio evidence
 
 on:
   push:
-    branches: [feat/v-mf-audio-evidence-20261212]
+    branches: [feat/v-mf-audio-manual-20261212]
 
 permissions:
   contents: read
@@ -71,6 +71,14 @@ jobs:
           $command = 'call "{0}" -arch=x64 && cl /nologo /std:c++17 /EHsc /O2 /MT tests\gui_player\audio_stats_test.cpp && audio_stats_test.exe && cl /nologo /std:c++17 /EHsc /O2 /MT /DAUDIO_CHECK_RUNNER /I"{1}" /Fe"{2}\AudioCheck.exe" tests\gui_player\windows_audio_check.cpp tests\standard_vod\windows_process_audio.cpp ole32.lib mmdevapi.lib user32.lib advapi32.lib' -f $dev, $root, $stage
           cmd.exe /d /c $command
           if ($LASTEXITCODE) { throw 'Runner build or meter tests failed' }
+          $command = 'call "{0}" -arch=x64 && cl /nologo /std:c++17 /EHsc /O2 /MT /DAUDIO_CHECK_RUNNER /I"{1}" /Fe"{2}\MeasureAudio.exe" tests\gui_player\windows_audio_measure.cpp tests\standard_vod\windows_process_audio.cpp ole32.lib mmdevapi.lib advapi32.lib' -f $dev, $root, $stage
+          cmd.exe /d /c $command
+          if ($LASTEXITCODE) { throw 'Measurement-only runner build failed' }
+          $imports = (& 'C:\mingw64\bin\objdump.exe' -p (Join-Path $stage 'MeasureAudio.exe')) -join "`n"
+          if ($imports -match '(?i)user32\.dll|PostMessage|SendInput|FindWindow|SetForegroundWindow') {
+            throw 'Measurement-only executable imports window or input functions'
+          }
+
       - name: Package and check all file hashes
         id: kit
         run: |
@@ -114,3 +122,65 @@ jobs:
           "Commit $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
           "Download ${{ steps.artifact.outputs.artifact-url }}" >> $env:GITHUB_STEP_SUMMARY
           "SHA-256 ${{ steps.kit.outputs.sha256 }}" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Build and verify the measurement-only ZIP
+        id: manual
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $zip = Join-Path $root "MF-Audio-Manual-$env:GITHUB_SHA.zip"
+          python -B tests/gui_player/package_audio.py --manual --stage (Join-Path $root 'audio-stage') `
+            --toolchain (Join-Path $root 'v053-gui') --msys 'C:\msys64' --objdump 'C:\mingw64\bin\objdump.exe' `
+            --font (Join-Path $root 'NotoSansCJKjp-Regular.otf') --font-license (Join-Path $root 'Noto-OFL.txt') `
+            --launcher tools/toolchain/gui-zip --zip $zip --commit $env:GITHUB_SHA
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root 'audio-manual')
+          "path=$zip" >> $env:GITHUB_OUTPUT
+          "sha256=$((Get-FileHash $zip).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - name: Exercise launch, identity checks and measurement on the extracted kit
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:PATH = "$env:SystemRoot\System32"
+          $folder = Join-Path $env:RUNNER_TEMP 'audio-manual'
+          $measure = Join-Path $folder 'MeasureAudio.exe'
+          $launch = (& $measure launch) | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $launch.result -ne 0) { throw 'Local launch failed' }
+          $launch | ConvertTo-Json -Compress
+          $app = Get-Process -Id $launch.pid
+          try {
+            if ($app.Path -ine (Join-Path $folder 'NiconicoDesktopV-GUI.exe') -or
+                $launch.clip -ine (Join-Path $folder 'tone.mp4')) { throw 'Wrong player or clip' }
+            $rejected = (& $measure capture $launch.pid '1' signal) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 1 -or $rejected.reason -ne 'process_identity') { throw 'Stale creation time accepted' }
+            $foreign = Get-Process -Id $PID
+            $rejected = (& $measure capture $PID ($foreign.StartTime.ToFileTimeUtc()) signal) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 1 -or $rejected.reason -ne 'process_identity') { throw 'Other executable accepted' }
+            $deadline = [DateTime]::UtcNow.AddSeconds(12)
+            while (!$app.MainWindowHandle -and [DateTime]::UtcNow -lt $deadline) {
+              Start-Sleep -Milliseconds 150
+              $app.Refresh()
+            }
+            if (!$app.MainWindowHandle) { throw 'Local GUI did not open' }
+            $result = (& $measure capture $launch.pid $launch.created silence) | ConvertFrom-Json
+            $code = $LASTEXITCODE
+            $result | ConvertTo-Json -Compress
+            if ($result.result -ne $code -or $result.pid -ne $launch.pid -or $code -notin @(0,3,4)) {
+              throw 'Unexpected empty-player capture result'
+            }
+            if ($code -eq 0 -and !$result.complete) { throw 'Incomplete silence accepted' }
+          } finally {
+            if (!$app.HasExited) {
+              if (!$app.CloseMainWindow() -or !$app.WaitForExit(4000)) { Stop-Process -InputObject $app }
+            }
+          }
+      - name: Upload the measurement-only ZIP
+        id: manual_artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          path: ${{ steps.manual.outputs.path }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 5
+      - name: Record the measurement-only ZIP
+        run: |
+          "Manual kit ${{ steps.manual_artifact.outputs.artifact-url }}" >> $env:GITHUB_STEP_SUMMARY
+          "SHA-256 ${{ steps.manual.outputs.sha256 }}" >> $env:GITHUB_STEP_SUMMARY
