@@ -6,6 +6,8 @@ import ctypes
 from ctypes import wintypes as w
 import json
 import os
+import re
+import stat
 from pathlib import Path
 import subprocess
 import tempfile
@@ -203,12 +205,42 @@ def lifecycle(app, env, root, ordinary, replacement):
     print('Nested junction, hard link and replaced UDF refused, valid identity accepted again', flush=True)
 
 
-def signed_playback(app, env, root, files):
+def scratch_dirs(local):
+    # Called only on a fresh hosted Windows runner. No previous CI runs.
+    return {p for p in local.glob('NicoV-QA-MF2-CI-*')
+            if re.fullmatch('NicoV-QA-MF2-CI-[a-f0-9]{32}', p.name)}
+
+
+def check_layout(root, scratch):
+    # Inspect only attributes under the synthetic stores, never a link target.
+    # The full startup guard separately checks the browser subtree.
+    hits = []
+    for base in (root, scratch):
+        todo = [base]
+        while todo:
+            path = todo.pop()
+            info = path.stat(follow_symlinks=False)
+            rel = path.relative_to(base).as_posix().lower()
+            if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                assert base == scratch
+                hits.append((rel, info.st_reparse_tag))
+            elif stat.S_ISDIR(info.st_mode):
+                if base == scratch:
+                    assert rel not in ('webview2', 'niconicodesktopv')
+                if rel != 'webview2':
+                    todo.extend(path.iterdir())
+    assert hits == [('appdata/local/microsoft/windows/inetcache/content.ie5', 0xa0000003)]
+    print('Layout persistent reparse=0, fresh MF scratch Content.IE5=1, no scratch library or UDF',
+          flush=True)
+
+
+def signed_playback(app, env, root, files, restart):
     # Only the fresh hosted CI store created by exercise() contains this fixture.
-    assert root.name == 'NicoV-LoginQA-20261212-CI'
+    assert root.name == 'NicoV-LoginQA-v2-20261212-CI'
     store = root / 'NiconicoDesktopV' / 'library.json'
     before = json.loads(store.read_text(encoding='utf-8'))
-    assert len(before['searches']) == 1 and not before['history']
+    assert len(before['searches']) == 1 and len(before['history']) == int(restart)
+    previous = scratch_dirs(root.parent)
     trace = root / 'player.trace'
     trace.unlink(missing_ok=True)
     synthetic = dict(env, NICO_LOGIN_QA_SIGNED_FIXTURE='1')
@@ -235,6 +267,13 @@ def signed_playback(app, env, root, files):
             first = json.loads(store.read_text(encoding='utf-8'))
             assert len(first['history']) == 1 and first['history'][0]['video_id'] == VIDEO_ID
             assert first['history'][0]['watched_at_ms'] > 0
+            if restart:
+                assert before['history'][0]['video_id'] == VIDEO_ID
+                assert first['history'][0]['watched_at_ms'] > before['history'][0]['watched_at_ms']
+            assert child.rows('qa-child-ng') == [['1', '2']]
+            fresh, = scratch_dirs(root.parent) - previous
+            info = fresh.stat(follow_symlinks=False)
+            assert stat.S_ISDIR(info.st_mode) and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
             assert first['searches'] == before['searches']
             desk.click(hwnd, px, py)
             child.until(lambda: child.clock(lambda t, paused, seeking, ended: paused and not ended))
@@ -260,7 +299,9 @@ def signed_playback(app, env, root, files):
             wait_for_child_close(probe, 1, 2)
             assert probe.rows('catalog-history-recorded') == [['1']]
         assert json.loads(store.read_text(encoding='utf-8')) == first
-        print(f'Loopback signed_in: startup visits=0, first frame=1, seek={seek:.3f}, '
+        assert scratch_dirs(root.parent) == previous | {fresh}
+        check_layout(root, fresh)
+        print(f'Loopback signed_in: restarted={int(restart)}, startup new visits=0, first frame=1, seek={seek:.3f}, '
               f'quality restored={restored:.3f}, resumed={resumed:.3f}, signed requests=2, '
               'guest=0, history and saved search preserved, launcher exit=0', flush=True)
 
@@ -312,7 +353,7 @@ def kit_smoke(app, env, root):
     for path in (app, binary):
         data = path.read_bytes()
         for marker in ('--qa-write', '--qa-read', '--watch-ui-fixture', 'NICO_WATCH_UI_TRACE',
-                       '--official-login-check', 'v_profile_probe', 'NicoV-LoginQA-20261212-CI',
+                       '--official-login-check', 'v_profile_probe', 'NicoV-LoginQA-v2-20261212-CI',
                        'NICO_WATCH_SYNTHETIC_SESSION', 'NICO_CATALOG_TEST_ACCOUNT',
                        'NICO_LOGIN_QA_SIGNED_FIXTURE', 'synthetic-watch-session'):
             assert all(marker.encode(enc) not in data for enc in ('ascii', 'utf-16-le')), marker
@@ -370,15 +411,17 @@ def kit_smoke(app, env, root):
 
 def exercise(app, work, probe, replacement=None, encoder=None):
     local = local_data()
-    root = local / ('NicoV-LoginQA-20261212-CI' if probe else 'NicoV-LoginQA-20261212')
-    assert not os.path.lexists(root)
+    root = local / ('NicoV-LoginQA-v2-20261212-CI' if probe else 'NicoV-LoginQA-v2-20261212')
+    assert not os.path.lexists(root) and not scratch_dirs(local)
     env = dict(os.environ)
     ordinary, before, _ = decoys(work, env)
     env.pop('WEBVIEW2_USER_DATA_FOLDER')
     # Exclusive synthetic markers also cover the OS known folder, which the
     # WebView2 code resolves separately from the launcher's environment.
     sentinels = {}
-    for name in ('NiconicoDesktopV', 'NiconicoDesktopV-WebView2', 'NiconicoDesktopV-Portable',
+    for name in ('NicoV-LoginQA-20261212', 'NicoV-LoginQA-20261212-CI',
+                 'NicoV-LoginQA-v2-20261212' if probe else 'NicoV-LoginQA-v2-20261212-CI',
+                 'NiconicoDesktopV', 'NiconicoDesktopV-WebView2', 'NiconicoDesktopV-Portable',
                  'NiconicoDesktopV-WebView2-Portable', 'NiconicoDesktopV-WebView2-PersistenceProbe'):
         path = local / name
         path.mkdir()
@@ -389,7 +432,16 @@ def exercise(app, work, probe, replacement=None, encoder=None):
         lifecycle(app, env, root, ordinary, replacement)
         generated = work / 'local-media'
         generated.mkdir()
-        signed_playback(replacement, env, root, media(encoder, generated))
+        files = media(encoder, generated)
+        identity = digest(root / 'LoginQA.id')
+        for restart, launcher in enumerate((replacement, app)):
+            signed_playback(launcher, env, root, files, bool(restart))
+            # Separate local-only WebView2 marker. The service fixture supplies
+            # signed_in independently, never by reading a real user session.
+            run(launcher, env, '--qa-read')
+            assert digest(root / 'LoginQA.id') == identity
+            print(f'Post-play restart {restart + 1}: guarded WebView2 test marker recovered, same identity',
+                  flush=True)
     else:
         kit_smoke(app, env, root)
     assert digest(root / 'v_gui_feathericon.ttf') == FEATHERICON_SHA
@@ -397,7 +449,7 @@ def exercise(app, work, probe, replacement=None, encoder=None):
     assert snapshot(ordinary) == before
     for path, saved in sentinels.items():
         assert snapshot(path) == saved
-    print('Known-folder and environment decoys unchanged', flush=True)
+    print('Known-folder, v1, other variant and environment decoys unchanged', flush=True)
 
 
 def main():
@@ -407,7 +459,9 @@ def main():
     parser.add_argument('--zip', type=Path)
     parser.add_argument('--commit')
     args = parser.parse_args()
-    assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
+    if not (__debug__ and os.environ.get('GITHUB_ACTIONS') == 'true'
+            and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and os.name == 'nt'):
+        raise SystemExit('Requires a fresh hosted Windows runner')
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         if args.probe:

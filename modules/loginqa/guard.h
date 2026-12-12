@@ -139,16 +139,16 @@ static BOOL nico_qa_root(wchar_t *root, BOOL launcher) {
         if (!saved) break;
     }
 #ifdef NICO_LOGIN_QA_CI
-    wcscat(root, L"\\NicoV-LoginQA-20261212-CI");
+    wcscat(root, L"\\NicoV-LoginQA-v2-20261212-CI");
 #else
-    wcscat(root, L"\\NicoV-LoginQA-20261212");
+    wcscat(root, L"\\NicoV-LoginQA-v2-20261212");
 #endif
     BOOL fresh = launcher && CreateDirectoryW(root, NULL);
     if (launcher && !fresh && GetLastError() != ERROR_ALREADY_EXISTS) return FALSE;
 
     // Record NTFS identities so replacing even a plain directory is rejected.
     const wchar_t *suffixes[] = { L"", L"\\NiconicoDesktopV", L"\\WebView2" };
-    DWORD identity[10] = {0x51415631};
+    DWORD identity[10] = {0x51415632};
     for (size_t i = 0; i < ARRAYSIZE(suffixes); ++i) {
         wcscpy(path, root);
         wcscat(path, suffixes[i]);
@@ -177,6 +177,22 @@ static BOOL nico_qa_root(wchar_t *root, BOOL launcher) {
     CloseHandle(marker);
     if (!valid) return FALSE;
     return TRUE;
+}
+
+// Only the verified player child uses this fresh sibling of the QA store.
+// MF's HTTP cache can create a junction under USERPROFILE. Keep the existing
+// catalog guard strict and pin this directory until child exit as for the root.
+// Never adopt, traverse for cleanup, or reuse a previous playback directory.
+static BOOL nico_qa_player_scratch(const wchar_t *path) {
+    BY_HANDLE_FILE_INFORMATION info;
+    unsigned empty = 0;
+    if (wcslen(path) + 64 > MAX_PATH || !CreateDirectoryW(path, NULL) ||
+        nico_qa_directory(path, &info) == INVALID_HANDLE_VALUE ||
+        nico_qa_tree(path, 0, &empty, FALSE) != 0) return FALSE;
+    return SetEnvironmentVariableW(L"USERPROFILE", path) &&
+           SetEnvironmentVariableW(L"TEMP", path) &&
+           SetEnvironmentVariableW(L"TMP", path) &&
+           SetEnvironmentVariableW(L"TMPDIR", path);
 }
 
 // Keep the exclusive guard with the catalog, even if the launcher closes.

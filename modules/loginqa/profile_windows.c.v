@@ -1,5 +1,6 @@
 module loginqa
 
+import crypto.rand
 import os
 import visitor
 
@@ -16,6 +17,7 @@ $if login_qa_ci ? {
 
 fn C.nico_qa_root(&u16, bool) bool
 fn C.nico_qa_catalog(&u16) int
+fn C.nico_qa_player_scratch(&u16) bool
 fn C.GetWindowsDirectoryW(&u16, u32) u32
 
 pub fn environment(launcher bool) !map[string]string {
@@ -52,7 +54,15 @@ pub fn check(args []string) ! {
 	for name, value in expected {
 		if os.getenv(name) != value { return error('QA environment mismatch') }
 	}
-	if args[0] != '--gui-watch-child' {
+	if args[0] == '--gui-watch-child' {
+		// Derive the parent only from the pinned local directory, never from
+		// an argument. Leave LOCALAPPDATA in place for the QA library and NG.
+		prefix := $if login_qa_ci ? { 'NicoV-QA-MF2-CI-' } $else { 'NicoV-QA-MF2-' }
+		path := os.join_path(os.dir(expected['LOCALAPPDATA']), prefix + rand.bytes(16)!.hex())
+		if !C.nico_qa_player_scratch(path.to_wide()) {
+			return error('QA playback directory unavailable')
+		}
+	} else {
 		failure := C.nico_qa_catalog(expected['LOCALAPPDATA'].to_wide())
 		if failure != 0 {
 			return error_with_code('QA profile is busy or unsafe', failure)

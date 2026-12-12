@@ -1,7 +1,7 @@
 name: Isolated Windows WebView2 QA
 on:
   push:
-    branches: [qa/v-gui-login-0924d9c]
+    branches: [qa/v-login-mf-split-20261212]
 
 permissions:
   contents: read
