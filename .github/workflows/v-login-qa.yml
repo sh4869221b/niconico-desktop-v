@@ -9,7 +9,11 @@ permissions:
 jobs:
   profile:
     runs-on: windows-2022
-    timeout-minutes: 28
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        kit: [old, new]
     defaults:
       run:
         shell: pwsh
@@ -42,7 +46,7 @@ jobs:
           $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
           Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
           if ((Get-FileHash $font -Algorithm SHA256).Hash -ine '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5') { throw 'Font hash mismatch' }
-      - name: Build both pinned QA launchers and catalogs with offline probes
+      - name: Build the selected pinned QA launcher and catalog with offline probes
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $root = $env:RUNNER_TEMP
@@ -72,8 +76,11 @@ jobs:
                 --launcher tools/toolchain/gui-zip --zip $zip --commit $sha
             } finally { Pop-Location }
           }
-          Build-OfflineKit 'prior' 'old-kit' 'fec79bfec6c323e45336f1cfaae56d94dd1ea079' '-O2'
-          Build-OfflineKit '.' 'new-kit' $env:GITHUB_SHA '-O3'
+          if ('${{ matrix.kit }}' -eq 'old') {
+            Build-OfflineKit 'prior' 'old-kit' 'fec79bfec6c323e45336f1cfaae56d94dd1ea079' '-O2'
+          } else {
+            Build-OfflineKit '.' 'new-kit' $env:GITHUB_SHA '-O3'
+          }
       - name: Relaunch after ordinary synthetic guest use on an empty hosted store
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -83,4 +90,4 @@ jobs:
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Test encoder hash mismatch' }
           7z x $archive "-o$root"
           $encoder = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
-          python -X utf8 -B tests/gui_player/windows_login_layout.py --encoder $encoder
+          python -X utf8 -B tests/gui_player/windows_login_layout.py --encoder $encoder --kit ${{ matrix.kit }}
