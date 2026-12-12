@@ -206,7 +206,9 @@ def kit_smoke(app, env, root):
     for path in (app, binary):
         data = path.read_bytes()
         for marker in ('--qa-write', '--qa-read', '--watch-ui-fixture', 'NICO_WATCH_UI_TRACE',
-                       '--official-login-check', 'v_profile_probe', 'NicoV-LoginQA-20261212-CI'):
+                       '--official-login-check', 'v_profile_probe', 'NicoV-LoginQA-20261212-CI',
+                       'NICO_WATCH_SYNTHETIC_SESSION', 'NICO_CATALOG_TEST_ACCOUNT',
+                       'synthetic-watch-session'):
             assert all(marker.encode(enc) not in data for enc in ('ascii', 'utf-16-le')), marker
     assert 'https://account.nicovideo.jp/login'.encode('utf-16-le') in binary.read_bytes()
     run(app, env, '--qa-write', expected=1)
