@@ -1,0 +1,128 @@
+name: Windows ZIP local playback and Visitor smoke
+on:
+  push:
+    branches: [qa/v-package-playback-62aefcd]
+permissions:
+  contents: read
+jobs:
+  packaged-gcc:
+    permissions:
+      contents: read
+      actions: read
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the existing runner for a native LLVM-MinGW toolchain
+        run: |
+          $found = $false
+          foreach ($clang in (Get-Command clang.exe,x86_64-w64-mingw32-clang.exe -All -ErrorAction SilentlyContinue)) {
+            $triple = (& $clang.Source -dumpmachine | Select-Object -First 1)
+            Write-Output "Preinstalled clang: $($clang.Source) target=$triple"
+            if ($triple -match '^x86_64-.*(mingw|windows-gnu)') { $found = $true }
+          }
+          Write-Output "Preinstalled x64 GNU-targeting Clang: $found"
+      - name: Retrieve and verify the unchanged GCC ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dest = Join-Path $env:RUNNER_TEMP 'verified-bundle'
+          $name = 'NiconicoDesktopV-GUI-win-x64-f2bc5f6b86f864e4fd9eeaf47819d21460aeda17.zip'
+          gh run download 48972392521 --repo $env:GITHUB_REPOSITORY --name $name --dir $dest
+          $zip = Join-Path $dest $name
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ine 'e817e368b07f56e0b50b3b716ac1b964ca6f4f5927a8077ccc9e4c64a19bfff1') { throw 'Unexpected GCC ZIP' }
+          $bundle = Join-Path $env:RUNNER_TEMP 'extracted-bundle'
+          Expand-Archive -LiteralPath $zip -DestinationPath $bundle
+          if ((Get-Content -LiteralPath (Join-Path $bundle 'BUILD.txt') -TotalCount 1) -cne 'Source f2bc5f6b86f864e4fd9eeaf47819d21460aeda17') { throw 'Unexpected packaged revision' }
+          Get-FileHash (Join-Path $bundle 'NiconicoDesktopV-GUI.exe')
+      - name: Generate a local Media Foundation fixture
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $archive = Join-Path $root 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Test encoder hash mismatch' }
+          7z x $archive "-o$root"
+          $encoder = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
+      - name: Play and close a normal local MP4 with the extracted GCC executable
+        env:
+          V_INPUT_TEST_HOST: ${{ runner.environment }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
+          $root = $env:RUNNER_TEMP
+          $encoder = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
+          $clip = Join-Path $root 'local-playback.mp4'
+          & $encoder -nostdin -v error -f lavfi -i 'color=black:size=640x360:rate=30:duration=8' -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=8' -vf "drawbox=x=0:y=0:w=iw:h=ih:color=red:t=fill:enable='lt(t,2.5)',drawbox=x=0:y=0:w=iw:h=ih:color=blue:t=fill:enable='gte(t,2.5)'" -c:v libx264 -pix_fmt yuv420p -c:a aac -ac 2 -shortest -movflags +faststart $clip
+          Write-Output "Fixture SHA-256 $((Get-FileHash $clip -Algorithm SHA256).Hash)"
+          python -X utf8 -B tests/standard_vod/windows_packaged_mp4.py (Join-Path $root 'extracted-bundle') $clip
+  visitor-ci-build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      -
+        name: Expose the existing GCC and install the experimental text stack
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $gcc = 'C:\mingw64\bin\gcc.exe'
+          if ((& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected the existing Windows x64 GCC' }
+          & $gcc --version
+          $bash = 'C:\msys64\usr\bin\bash.exe'
+          & $bash -lc 'pacman --noconfirm -Sy --needed mingw-w64-x86_64-pango mingw-w64-x86_64-freetype mingw-w64-x86_64-pkgconf'
+          & $bash -lc 'pacman -Q mingw-w64-x86_64-pango mingw-w64-x86_64-freetype mingw-w64-x86_64-pkgconf'
+          $msys = 'C:\msys64\mingw64'
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value "$msys\bin"
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value 'C:\mingw64\bin'
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PKG_CONFIG_LIBDIR=$msys\lib\pkgconfig;$msys\share\pkgconfig"
+      - name: Prepare the pinned toolchain
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -B tools/toolchain/development.py --root (Join-Path $env:RUNNER_TEMP 'v053-gui') setup --gui-player
+      -
+        name: Download the verified Japanese font
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $font = Join-Path $root 'NotoSansCJKjp-Regular.otf'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf' -OutFile $font
+          if ((Get-FileHash $font -Algorithm SHA256).Hash -ine '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5') { throw 'Font hash mismatch' }
+      - name: Generate a local Media Foundation fixture
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $archive = Join-Path $root 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Test encoder hash mismatch' }
+          7z x $archive "-o$root"
+          $encoder = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
+      - name: Verify visitor-only startup, public HLS, child NG isolation and denied playback
+        env:
+          V_INPUT_TEST_HOST: ${{ runner.environment }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $toolchain = Join-Path $root 'v053-gui'
+          $stage = (New-Item -ItemType Directory (Join-Path $root 'visitor-probe')).FullName
+          $visitor = Join-Path $stage 'NiconicoDesktopV-Visitor.exe'
+          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output $visitor -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe
+          Copy-Item tools/toolchain/gui-zip/fonts.conf $stage
+          Copy-Item (Join-Path $root 'NotoSansCJKjp-Regular.otf') $stage
+          python -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'tools/toolchain'); from package_windows_gui import copy_imports; copy_imports(Path(sys.argv[1]), Path('C:/msys64'), 'C:/mingw64/bin/objdump.exe')" $stage
+          python -X utf8 -B tests/standard_vod/windows_watch_stream_gui.py --visitor `
+            (Join-Path $stage 'Start-Visitor.exe') (Join-Path $stage 'NotoSansCJKjp-Regular.otf') `
+            (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'visitor-stream-watch')
+
