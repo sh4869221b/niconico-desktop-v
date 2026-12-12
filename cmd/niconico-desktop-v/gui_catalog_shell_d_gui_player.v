@@ -408,6 +408,13 @@ fn gui_catalog_request_account_fixture(mut desktop Desktop, kind AccountJobKind)
 		ticket := desktop.account.invalidate()
 		job := chan AccountResult{cap: 1}
 		desktop.account_job = job
+		// Only substitute the profile input. The loopback client still has to
+		// validate it through the same account check as the normal GUI.
+		if desktop.service_probe && !visitor_build() && os.getenv('NICO_WATCH_SYNTHETIC_SESSION') == '1' {
+			spawn verify_account(desktop.watch_client, ticket, kind, 'synthetic-watch-session',
+				false, job)
+			return
+		}
 		spawn catalog_account_fixture_job(ticket, kind, job)
 	}
 }
