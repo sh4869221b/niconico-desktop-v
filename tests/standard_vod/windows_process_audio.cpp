@@ -7,6 +7,7 @@
 #include <wrl.h>
 #include <cstdio>
 #include <cstdlib>
+#include "../gui_player/audio_stats.h"
 
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::FtmBase;
@@ -39,7 +40,7 @@ static int unavailable(const char *stage, HRESULT hr) {
     return 1;
 }
 
-static int capture(DWORD pid) {
+int capture(DWORD pid, AudioStats &stats) {
     auto completion = Make<Completion>();
     if (!completion || !completion->done) return unavailable("activation event", E_OUTOFMEMORY);
     AUDIOCLIENT_ACTIVATION_PARAMS params{};
@@ -68,26 +69,24 @@ static int capture(DWORD pid) {
     hr = client->Start();
     if (FAILED(hr)) return unavailable("process capture start", hr);
 
-    unsigned frames = 0, nonzero = 0, peak = 0;
     const auto until = GetTickCount64() + 1200;
     while (SUCCEEDED(hr) && GetTickCount64() < until) {
         UINT32 pending;
-        while (SUCCEEDED(hr = input->GetNextPacketSize(&pending)) && pending) {
+        while (GetTickCount64() < until && SUCCEEDED(hr = input->GetNextPacketSize(&pending)) && pending) {
             BYTE *buffer;
             UINT32 count;
             DWORD flags;
             hr = input->GetBuffer(&buffer, &count, &flags, nullptr, nullptr);
             if (FAILED(hr)) break;
-            frames += count;
-            if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && buffer) {
+            if (stats.frames && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) ++stats.gaps;
+            if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
+                stats.frames += count;
+            } else if (buffer) {
                 const auto *samples = reinterpret_cast<const short *>(buffer);
-                for (UINT32 frame = 0; frame < count; ++frame) {
-                    auto left = static_cast<unsigned>(std::abs(static_cast<int>(samples[2 * frame])));
-                    auto right = static_cast<unsigned>(std::abs(static_cast<int>(samples[2 * frame + 1])));
-                    if (left || right) ++nonzero;
-                    if (left > peak) peak = left;
-                    if (right > peak) peak = right;
-                }
+                for (UINT32 frame = 0; frame < count; ++frame)
+                    stats.sample(samples[2 * frame], samples[2 * frame + 1]);
+            } else {
+                ++stats.gaps;
             }
             hr = input->ReleaseBuffer(count);
             if (FAILED(hr)) break;
@@ -96,11 +95,10 @@ static int capture(DWORD pid) {
     }
     client->Stop();
     if (FAILED(hr)) return unavailable("process sample retrieval", hr);
-    std::printf("44100 Hz stereo capture_frames=%u nonzero_frames=%u peak_s16=%u\n",
-        frames, nonzero, peak);
-    return nonzero ? 0 : 2;
+    return 0;
 }
 
+#ifndef AUDIO_CHECK_RUNNER
 int main(int argc, char **argv) {
     if (argc != 2) return 1;
     char *end;
@@ -108,7 +106,12 @@ int main(int argc, char **argv) {
     if (!pid || *end) return 1;
     const auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(hr)) return unavailable("COM", hr);
-    const int result = capture(pid);
+    AudioStats stats;
+    const int result = capture(pid, stats);
     CoUninitialize();
-    return result;
+    if (result) return result;
+    std::printf("44100 Hz stereo capture_frames=%u nonzero_frames=%u peak_s16=%u\n",
+        stats.frames, stats.nonzero, stats.peak);
+    return stats.nonzero ? 0 : 2;
 }
+#endif
