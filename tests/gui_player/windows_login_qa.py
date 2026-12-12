@@ -18,6 +18,8 @@ from windows_gui_zip import digest
 from windows_mf_gui import Probe
 from windows_presentation import Desktop
 from windows_visitor import decoys, snapshot
+from windows_visitor_composition import (GCS_COMPSTR, WM_IME_COMPOSITION,
+                                         WM_IME_STARTCOMPOSITION, exercise as exercise_ime, ink)
 from windows_watch_gui import VIDEO_ID, upstream
 
 FEATHERICON_SHA = 'd232ac9f45d4116c532fae628993f48bd63df2317215e9332f049c59f39d87c7'
@@ -82,7 +84,23 @@ def account(probe, kind):
     assert result == ['signed_out', '0'], (kind, result)
 
 
-def lifecycle(app, env, root, ordinary):
+def start_inline_preview(probe, ui):
+    # Local document build only. Do not submit a search in this window.
+    ui.edit_query('合成')
+    x, y = map(int, probe.rows('catalog-controls')[0][:2])
+
+    def sample():
+        return ink(ui.desktop, ui.window, x - 295, y)
+
+    probe.until(lambda: len(sample()) < 8 or None)
+    baseline = sample()
+    ui.desktop.post(ui.window, WM_IME_STARTCOMPOSITION)
+    ui.desktop.post(ui.window, WM_IME_COMPOSITION, 0xE001, GCS_COMPSTR | 0x80)
+    probe.until(lambda: len({px for px, _ in sample() - baseline}) >= 22 or None)
+    return sample
+
+
+def lifecycle(app, env, root, ordinary, replacement):
     library = root / 'NiconicoDesktopV'
     web = root / 'WebView2'
     started = time.monotonic()
@@ -94,6 +112,8 @@ def lifecycle(app, env, root, ordinary):
     with catalog(app, env, root) as (probe, ui):
         account(probe, 'startup')
         assert probe.rows('catalog-library-state')[-1][0] == '0'
+        probe.until(lambda: ui.desktop.user.GetForegroundWindow() == ui.window or None)
+        sample = start_inline_preview(probe, ui)
         ui.button('settings')
         ui.button('signin')
         account(probe, 'preflight_sign_in')
@@ -101,9 +121,32 @@ def lifecycle(app, env, root, ordinary):
         ui.button('recheck')
         account(probe, 'recheck')
         assert probe.rows('catalog-shell')[-1][2] == 'false'
+        ui.desktop.user.SetForegroundWindow(ui.window)
+        probe.until(lambda: ui.desktop.user.GetForegroundWindow() == ui.window or None)
+        ui.key('Escape')
+        probe.until(lambda: probe.rows('catalog-shell')[-1][0] == 'search' or None)
+        probe.until(lambda: len(sample()) < 8 or None)
+        assert not probe.rows('catalog-request')
+        print('Inline preview cleared on settings entry and absent after local WebView2 return; zero searches',
+              flush=True)
         print('Catalog startup, preflight, persistent local document, return and explicit recheck passed',
               flush=True)
     run(app, env, '--qa-read')
+    # Only the software is extracted twice. The guarded, immutable directory
+    # identifiers and synthetic WebView2 marker must survive the change of path.
+    identity = digest(root / 'LoginQA.id')
+    assert not replacement.samefile(app)
+    run(replacement, env, '--qa-read')
+    assert digest(root / 'LoginQA.id') == identity
+    print('Second offline ZIP extraction reused the same profile identity and synthetic marker',
+          flush=True)
+    with upstream({}, catalog=True) as (port, requests, pairs):
+        with catalog(replacement, env, root, '--watch-ui-fixture', str(port), '--gui-stream') as (probe, ui):
+            probe.until(lambda: ui.desktop.user.GetForegroundWindow() == ui.window or None)
+            exercise_ime('inline-geometry', ui.desktop, ui.window, probe, requests)
+            assert not pairs and requests.count('search') == 2
+            print('Reopened LoginQA: off-origin IME commit, two ordinary Enter searches, two exact responses',
+                  flush=True)
     print('Separate process recovered the synthetic marker from the same QA folder', flush=True)
     with catalog(app, env, root) as (probe, ui):
         account(probe, 'startup')
@@ -211,6 +254,10 @@ def kit_smoke(app, env, root):
                        'synthetic-watch-session'):
             assert all(marker.encode(enc) not in data for enc in ('ascii', 'utf-16-le')), marker
     assert 'https://account.nicovideo.jp/login'.encode('utf-16-le') in binary.read_bytes()
+    for symbol in (b'ImmGetCompositionStringW', b'ImmSetCandidateWindow', b'SetWindowSubclass'):
+        assert symbol in binary.read_bytes(), symbol
+    assert b'GetWindowSubclass' not in binary.read_bytes()
+    print('Manual GUI imports the inline IME functions, with no v6-only subclass lookup', flush=True)
     run(app, env, '--qa-write', expected=1)
     original = set(app.parent.rglob('*'))
     # Keep the original pair, including the 3 s relaunch interval. Compare
@@ -258,7 +305,7 @@ def kit_smoke(app, env, root):
           flush=True)
 
 
-def exercise(app, work, probe):
+def exercise(app, work, probe, replacement=None):
     local = local_data()
     root = local / ('NicoV-LoginQA-20261212-CI' if probe else 'NicoV-LoginQA-20261212')
     assert not os.path.lexists(root)
@@ -276,7 +323,7 @@ def exercise(app, work, probe):
         sentinels[path] = snapshot(path)
     reject_bad_profiles(app, env, root, ordinary)
     if probe:
-        lifecycle(app, env, root, ordinary)
+        lifecycle(app, env, root, ordinary, replacement)
     else:
         kit_smoke(app, env, root)
     assert digest(root / 'v_gui_feathericon.ttf') == FEATHERICON_SHA
@@ -297,7 +344,12 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         if args.probe:
-            exercise(args.probe, work, True)
+            replacement = work / 'Second offline kit'
+            with ZipFile(args.zip) as archive:
+                assert archive.testzip() is None
+                assert archive.read('BUILD.txt').decode().splitlines()[0] == 'Source ' + args.commit
+                archive.extractall(replacement)
+            exercise(args.probe, work, True, replacement / 'Start-LoginQA.exe')
         else:
             folder = work / 'Extracted Login QA'
             with ZipFile(args.zip) as archive:
