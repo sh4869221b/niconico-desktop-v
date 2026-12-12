@@ -3,6 +3,15 @@ name: Windows local MF audio evidence
 on:
   push:
     branches: [feat/v-mf-start-volume-20261212]
+    # A measurement-only change runs the standalone controls on the pinned kit.
+    paths-ignore:
+      - .github/workflows/v-mf-audio-check.yml
+      - .github/workflows/v-mf-continuity.yml
+      - tests/gui_player/continuity/**
+      - tests/gui_player/windows_audio_identity.h
+      - tests/gui_player/windows_audio_measure.cpp
+      - tests/standard_vod/windows_process_audio.cpp
+      - tests/standard_vod/windows_process_capture.h
 
 permissions:
   contents: read

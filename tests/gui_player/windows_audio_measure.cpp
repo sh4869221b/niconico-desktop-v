@@ -1,5 +1,5 @@
 // Measurement and local test-player launch. This executable has no window API.
-#include "windows_audio_kit.h"
+#include "windows_audio_identity.h"
 #include "audio_stats.h"
 #include "fixture_hashes.h"
 #include <audioclient.h>
@@ -8,31 +8,6 @@
 #include <limits>
 
 int capture(DWORD pid, AudioStats &stats, HRESULT *failure);
-
-struct Handle {
-    HANDLE value = nullptr;
-    ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
-    explicit operator bool() const { return value && value != INVALID_HANDLE_VALUE; }
-};
-
-static unsigned long long created(HANDLE process) {
-    FILETIME start{}, end{}, kernel{}, user{};
-    if (!GetProcessTimes(process, &start, &end, &kernel, &user)) return 0;
-    return (static_cast<unsigned long long>(start.dwHighDateTime) << 32) | start.dwLowDateTime;
-}
-
-static unsigned long long decimal(const wchar_t *arg) {
-    if (!*arg || wcsspn(arg, L"0123456789") != wcslen(arg)) return 0;
-    errno = 0;
-    auto value = wcstoull(arg, nullptr, 10);
-    return errno ? 0 : value;
-}
-
-static bool local_path(const wstring &path) {
-    // Match the local MP4 entry's restricted path spelling.
-    return path.size() >= 4 && path[1] == L':' && path[2] == L'\\'
-        && path.find_first_not_of(L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\\ ._-", 2) == wstring::npos;
-}
 
 static void print_path(const wstring &path) {
     putchar('"');
@@ -73,13 +48,7 @@ static int launch(const wstring &directory, const wstring &exe, const wstring &c
 
 static int measure(const wstring &exe, DWORD pid, unsigned long long start, bool tone) {
     Handle process{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid)};
-    wchar_t image[MAX_PATH];
-    DWORD size = MAX_PATH;
-    if (!process || !start || created(process.value) != start
-        || WaitForSingleObject(process.value, 0) != WAIT_TIMEOUT
-        || !QueryFullProcessImageNameW(process.value, 0, image, &size)
-        || CompareStringOrdinal(exe.c_str(), static_cast<int>(exe.size()), image, static_cast<int>(size), TRUE) != CSTR_EQUAL)
-        return reject("process_identity");
+    if (!same_player(process.value, exe, start)) return reject("process_identity");
 
     auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(hr)) return reject("com");

@@ -1,0 +1,109 @@
+name: Windows process audio continuity
+on:
+  push:
+    branches: [feat/v-mf-start-volume-20261212]
+    paths:
+      - .github/workflows/v-mf-continuity.yml
+      - tests/gui_player/continuity/**
+      - tests/gui_player/*audio*
+      - tests/standard_vod/windows_process*
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  companion:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run deterministic continuity controls and build the companion
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected revision' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          $command = 'call "{0}" -arch=x64 && cl /nologo /EHsc /std:c++17 /O2 /MT tests\gui_player\continuity\control_test.cpp && cl /nologo /EHsc /std:c++17 /O2 /MT tests\gui_player\audio_stats_test.cpp && cl /nologo /EHsc /std:c++17 /O2 /MT /FeMeasureContinuity.exe tests\gui_player\continuity\measure.cpp ole32.lib mmdevapi.lib advapi32.lib' -f $dev
+          cmd.exe /d /c $command
+          .\audio_stats_test.exe
+          $rows = .\control_test.exe
+          if ($rows.Count -ne 12) { throw 'Missing control case' }
+          foreach ($line in $rows) {
+            $row = $line | ConvertFrom-Json
+            if ($row.windows.Count -ne 3) { throw 'Invalid observation' }
+            "$($row.case) result=$($row.result) transport=$($row.transport_ok) continuity=$($row.continuity_ok) tone=$($row.tone_ok) longest=$($row.quiet.longest) start=$($row.quiet.at) crossings=$($row.windows.hz -join ',')"
+          }
+          $imports = (& 'C:\mingw64\bin\objdump.exe' -p MeasureContinuity.exe) -join "`n"
+          if ($imports -match '(?i)user32\.dll|PostMessage|SendInput|FindWindow|SetForegroundWindow|CreateProcess') {
+            throw 'Unexpected process launch or window API'
+          }
+      - name: Verify original kit and compile compatibility of the short probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = Join-Path $env:RUNNER_TEMP 'original.zip'
+          gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/16604724010/zip" > $archive
+          if ((Get-FileHash $archive).Hash -ine 'f9e03ee340aeea47f6c3495aa184982bf7248f40de4b34fce33e65c1663f84ed') { throw 'Original kit hash mismatch' }
+          $folder = Join-Path $env:RUNNER_TEMP 'original-kit'
+          Expand-Archive -LiteralPath $archive -DestinationPath $folder
+          $appHash = (Get-FileHash (Join-Path $folder 'NiconicoDesktopV-GUI.exe')).Hash.ToLowerInvariant()
+          $toneHash = (Get-FileHash (Join-Path $folder 'tone.mp4')).Hash.ToLowerInvariant()
+          @("#define APP_HASH `"$appHash`"", "#define TONE_HASH `"$toneHash`"") | Set-Content -Encoding ascii fixture_hashes.h
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          $command = 'call "{0}" -arch=x64 && cl /nologo /EHsc /std:c++17 /O2 /MT /I. /DAUDIO_CHECK_RUNNER /FeShort.exe tests\gui_player\windows_audio_measure.cpp tests\standard_vod\windows_process_audio.cpp ole32.lib mmdevapi.lib advapi32.lib' -f $dev
+          cmd.exe /d /c $command
+      - name: Exercise both measurement paths on the host
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $folder = Join-Path $env:RUNNER_TEMP 'original-kit'
+          Copy-Item MeasureContinuity.exe $folder
+          $probe = Join-Path $folder 'MeasureContinuity.exe'
+          $ref = (& $probe control) | ConvertFrom-Json
+          if ($ref.result -ne $LASTEXITCODE -or $ref.control -ne 1 -or $ref.result -notin @(0,3)) { throw 'Control failure' }
+          $ref | ConvertTo-Json -Depth 6 -Compress
+          $test = (& (Join-Path $folder 'MeasureAudio.exe') launch) | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $test.result -ne 0) { throw 'Local app did not launch' }
+          $player = Get-Process -Id $test.pid
+          try {
+            $wrong = (& $probe player $test.pid '1') | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 1 -or $wrong.reason -ne 'process_identity') { throw 'Stale PID accepted' }
+            $result = (& $probe player $test.pid $test.created) | ConvertFrom-Json
+            if ($result.result -ne $LASTEXITCODE -or $result.pid -ne $test.pid -or $result.result -notin @(2,3,4)) { throw 'Empty player misclassified' }
+            $result | ConvertTo-Json -Depth 6 -Compress
+          } finally {
+            if (!$player.HasExited -and (!$player.CloseMainWindow() -or !$player.WaitForExit(4000))) {
+              Stop-Process -InputObject $player
+            }
+          }
+          exit 0
+      - name: Package only the companion and instructions
+        id: kit
+        run: |
+          $stage = New-Item -Type Directory (Join-Path $env:RUNNER_TEMP 'companion')
+          Copy-Item MeasureContinuity.exe $stage
+          Copy-Item tests/gui_player/continuity/README.md $stage
+          $exeHash = (Get-FileHash MeasureContinuity.exe).Hash.ToLowerInvariant()
+          "Source $env:GITHUB_SHA`nMeasureContinuity.exe SHA-256 $exeHash" | Set-Content (Join-Path $stage BUILD.txt)
+          $zip = Join-Path $env:RUNNER_TEMP "Continuity-$env:GITHUB_SHA.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip
+          $extract = Join-Path $env:RUNNER_TEMP 'verified'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          if ((Get-ChildItem $extract).Count -ne 3 -or (Get-FileHash (Join-Path $extract MeasureContinuity.exe)).Hash -ine $exeHash) { throw 'Invalid ZIP' }
+          "path=$zip" >> $env:GITHUB_OUTPUT
+          "EXE $exeHash"
+          "ZIP $((Get-FileHash $zip).Hash.ToLowerInvariant())"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          path: ${{ steps.kit.outputs.path }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 5
