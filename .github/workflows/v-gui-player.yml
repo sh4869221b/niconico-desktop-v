@@ -47,7 +47,7 @@ jobs:
           $tool = 'tools/toolchain/development.py'
           python -B $tool --root $toolchain setup --gui-player
           python -B $tool --root $toolchain v -- -prod -arch amd64 -cc gcc tests/toolchain/windows_abi_test.v
-          python -B $tool --root $toolchain v -- -cc gcc test modules/playback
+          python -B $tool --root $toolchain v -- -cc gcc test modules/playback modules/niconico/watch_test.v modules/niconico/session_test.v
           python -B $tool --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv -DNICO_MF_VOLUME_PROBE' -gc boehm -d mf_ui_probe -d watch_ui_probe
       - &windows_font
         name: Download the verified Japanese font
@@ -241,3 +241,47 @@ jobs:
       - name: Exercise bookmarks, description links, and previous visit
         run: |
           /usr/bin/python3 -B tests/gui_player/catalog_library.py "$RUNNER_TEMP/NiconicoDesktopV" "$RUNNER_TEMP/NotoSansCJKjp-Regular.otf"
+
+  windows-composition:
+    runs-on: windows-2022
+    timeout-minutes: 14
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - *windows_checkout
+      - name: Check default IME dispatch and synthetic 125 percent placement on an off-origin window
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $test = Join-Path $env:RUNNER_TEMP 'ime-dispatch.exe'
+          & 'C:\mingw64\bin\gcc.exe' -std=c11 -Wall -Wextra -Werror -O2 tests/standard_vod/windows_ime_dispatch.c -o $test -lcomctl32 -limm32
+          & $test
+      - name: Check for an available Japanese input method on the hosted worker
+        shell: powershell
+        run: |
+          python -c "import ctypes as c; layouts=(c.c_void_p*64)(); n=c.windll.user32.GetKeyboardLayoutList(64,layouts); print('Loaded Japanese keyboard layout:',any(x and x&65535==1041 for x in layouts[:n]))"
+          $ja = @(Get-WinUserLanguageList | Where-Object { $_.LanguageTag -eq 'ja-JP' })
+          "Hosted ja-JP enabled=$($ja.Count -gt 0), configured input methods=$(@($ja.InputMethodTips | Where-Object { $_ }).Count)"
+          "Japanese IME directory present=$(Test-Path C:/Windows/System32/IME/IMEJP)"
+      - *windows_text_stack
+      - *windows_font
+      - name: Exercise IME-owned keys on the isolated guest catalog
+        env:
+          V_INPUT_TEST_HOST: ${{ runner.environment }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected source revision' }
+          if ((Get-Command gcc).Source -ne 'C:\mingw64\bin\gcc.exe') { throw 'The GCC selection changed' }
+          $root = $env:RUNNER_TEMP
+          $toolchain = Join-Path $root 'v053-gui'
+          python -B tools/toolchain/development.py --root $toolchain setup --gui-player
+          Copy-Item tests/toolchain/windows_query_ime.v.in (Join-Path $toolchain 'modules/gui/windows_query_ime_test.v')
+          python -B tools/toolchain/development.py --root $toolchain v -- -cc gcc (Join-Path $toolchain 'modules/gui/windows_query_ime_test.v')
+          (Get-FileHash (Join-Path $toolchain 'distribution/v/thirdparty/sokol/sokol_app.h') -Algorithm SHA256).Hash
+          $stage = (New-Item -ItemType Directory (Join-Path $root 'visitor-probe')).FullName
+          $visitor = Join-Path $stage 'NiconicoDesktopV-Visitor.exe'
+          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output $visitor -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv -DNICO_INLINE_IME_FIXTURE' -gc boehm -d mf_ui_probe -d watch_ui_probe
+          Copy-Item tools/toolchain/gui-zip/fonts.conf $stage
+          Copy-Item (Join-Path $root 'NotoSansCJKjp-Regular.otf') $stage
+          python -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'tools/toolchain'); from package_windows_gui import copy_imports; copy_imports(Path(sys.argv[1]), Path('C:/msys64'), 'C:/mingw64/bin/objdump.exe')" $stage
+          python -X utf8 -B tests/standard_vod/windows_visitor_composition.py (Join-Path $stage 'Start-Visitor.exe')
