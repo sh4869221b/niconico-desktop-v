@@ -75,7 +75,10 @@ jobs:
           Add-Content -Encoding ascii -LiteralPath $gc -Value ("`n" + (Get-Content -Raw tests/standard_vod/visitor_gc_region.h))
           Copy-Item tests/standard_vod/visitor_stack.h cmd/niconico-desktop-v
           @('module main', '#include "@DIR/visitor_stack.h"') | Set-Content -Encoding ascii cmd/niconico-desktop-v/visitor_stack_windows.c.v
-          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output $visitor -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe
+          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output $visitor -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d no_backtrace -d mf_ui_probe -d watch_ui_probe
+          $symbols = & 'C:\mingw64\bin\nm.exe' $visitor
+          Write-Output "V unhandled filter references = $(($symbols | Select-String -SimpleMatch 'unhandled_exception_handler' | Measure-Object).Count)"
+          Write-Output "MinGW exception handler references = $(($symbols | Select-String -SimpleMatch '_gnu_exception_handler' | Measure-Object).Count)"
           Copy-Item tools/toolchain/gui-zip/fonts.conf $stage
           Copy-Item (Join-Path $root 'NotoSansCJKjp-Regular.otf') $stage
           python -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'tools/toolchain'); from package_windows_gui import copy_imports; copy_imports(Path(sys.argv[1]), Path('C:/msys64'), 'C:/mingw64/bin/objdump.exe')" $stage
