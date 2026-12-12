@@ -216,11 +216,14 @@ fn gui_open_watch_session(mut view GuiFoundation) {
 	player.notice = '配信準備中'
 	view.status = playback.Status{}
 	$if windows && amd64 {
-		mut session := playback.open_player_relay(view.watch.relay) or {
+		paused := if resume := view.watch.resume { resume.paused } else { false }
+		session := playback.open_player_relay(view.watch.relay,
+			volume: gui_effective_volume(view)
+			paused: paused
+		) or {
 			player.failure = err.msg()
 			return
 		}
-		session.set_volume(gui_effective_volume(view)) or { player.failure = err.msg() }
 		player.session = session
 		player.log('service-open ${view.watch.quality}')
 		player.log('service-volume ${gui_effective_volume(view):.2f}')
@@ -233,7 +236,7 @@ fn gui_restore_watch_position(mut view GuiFoundation, mut session playback.Sessi
 		state := session.status()
 		if state.ready && state.duration > 0 && !state.seeking && !state.seek_pending {
 			child.resume = none
-			if resume.paused {
+			if resume.paused && !state.paused {
 				session.pause() or { view.player.failure = err.msg() }
 			}
 			if resume.at > 0 && resume.at < state.duration {

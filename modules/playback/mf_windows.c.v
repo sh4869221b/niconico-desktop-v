@@ -37,7 +37,7 @@ struct C.NicoMfState {
 	height u32
 }
 
-fn C.nico_mf_open(&u8, u32, &u16, &&C.NicoMf, &int) int
+fn C.nico_mf_open(&u8, u32, &u16, f64, int, &&C.NicoMf, &int) int
 fn C.nico_mf_close(&C.NicoMf)
 fn C.nico_mf_state(&C.NicoMf, &C.NicoMfState)
 fn C.nico_mf_play(&C.NicoMf) int
@@ -59,37 +59,39 @@ fn check_hresult(operation string, code int) ! {
 	}
 }
 
-fn open_foundation(path string) !Session {
+fn open_foundation(path string, start StartOptions) !Session {
 	data := localvod.read_mp4(path)!
 	mut session := &FoundationSession{}
 	mut step := 0
-	hr := C.nico_mf_open(data.data, u32(data.len), unsafe { nil }, &session.native, &step)
+	hr := C.nico_mf_open(data.data, u32(data.len), unsafe { nil }, start.volume, int(start.paused),
+		&session.native, &step)
 	check_hresult('を初期化できません [${step}]', hr)!
 	return session
 }
 
 // The source is issued by the in-process relay. MF never receives the
 // upstream address or any account or delivery cookie.
-fn open_foundation_relay(relay &niconico.StreamRelay) !Session {
+fn open_foundation_relay(relay &niconico.StreamRelay, start StartOptions) !Session {
 	source := urllib.parse(relay.url)!
 	if !relay.alive() || source.scheme != 'http' || !source.host.starts_with('127.0.0.1:')
 		|| relay.url.all_after('://').all_before('/').contains('@') || !source.path.ends_with('/0.m3u8') || source.raw_query != '' {
 		return error('ローカル配信中継を確認できませんでした。')
 	}
-	return open_foundation_url(relay.url)
+	return open_foundation_url(relay.url, start)
 }
 
 // The experimental child receives this capability only from its inherited pipe.
 // The catalog process retains the authorized relay and all upstream credentials.
-pub fn open_player_relay(url string) !Session {
+pub fn open_player_relay(url string, start StartOptions) !Session {
 	validate_player_relay(url)!
-	return open_foundation_url(url)
+	return open_foundation_url(url, start)
 }
 
-fn open_foundation_url(url string) !Session {
+fn open_foundation_url(url string, start StartOptions) !Session {
 	mut session := &FoundationSession{}
 	mut step := 0
-	hr := C.nico_mf_open(unsafe { nil }, 0, url.to_wide(), &session.native, &step)
+	hr := C.nico_mf_open(unsafe { nil }, 0, url.to_wide(), start.volume, int(start.paused),
+		&session.native, &step)
 	check_hresult('で配信を開けません [${step}]', hr)!
 	return session
 }

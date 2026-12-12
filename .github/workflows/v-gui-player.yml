@@ -2,7 +2,7 @@ name: V 0.5.3 vlang/gui playback migration
 
 on:
   push:
-    branches: [feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210, feat/v-gui-player-parity-20261211]
+    branches: [feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210, feat/v-gui-player-parity-20261211, feat/v-gui-visitor-mf-combined-20261212]
 
 permissions:
   contents: read
@@ -44,7 +44,8 @@ jobs:
           $tool = 'tools/toolchain/development.py'
           python -B $tool --root $toolchain setup --gui-player
           python -B $tool --root $toolchain v -- -prod -arch amd64 -cc gcc tests/toolchain/windows_abi_test.v
-          python -B $tool --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe
+          python -B $tool --root $toolchain v -- -cc gcc test modules/playback
+          python -B $tool --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv -DNICO_MF_VOLUME_PROBE' -gc boehm -d mf_ui_probe -d watch_ui_probe
       - &windows_font
         name: Download the verified Japanese font
         run: |
@@ -83,10 +84,19 @@ jobs:
           if (!(Test-Path $exe) -or !(Test-Path $font) -or !(Test-Path $fixture)) { return }
           python -X utf8 -B tests/standard_vod/windows_mf_gui.py --audio --gui-player --gui-keyboard $exe $font $fixture
 
+      - name: Preserve Media Foundation volume across local Open and Stop/Play
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          python -X utf8 -B tests/standard_vod/windows_mf_volume.py `
+            (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') `
+            (Join-Path $root 'local-playback.mp4') (Join-Path $root 'local-volume')
+
       - name: Open synthetic HLS from the catalog in the opt-in GUI player
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $root = $env:RUNNER_TEMP
+          $env:CHECK_MF_START_VOLUME = '1'
           python -X utf8 -B tests/standard_vod/windows_watch_stream_gui.py `
             (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') `
             (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'gui-stream-watch')
@@ -136,7 +146,7 @@ jobs:
           python -X utf8 -B tests/gui_player/windows_debug.py $debugger $exe $font (Join-Path $root 'gui-startup-debug.trace')
 
   windows-zip:
-    if: github.ref_name == 'feat/v-gui-stream-playback-20261210' || github.ref_name == 'feat/v-gui-player-parity-20261211'
+    if: github.ref_name == 'feat/v-gui-stream-playback-20261210' || github.ref_name == 'feat/v-gui-player-parity-20261211' || github.ref_name == 'feat/v-gui-visitor-mf-combined-20261212'
     runs-on: windows-2022
     timeout-minutes: 15
     defaults:

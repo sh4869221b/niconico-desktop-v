@@ -46,10 +46,20 @@ pub interface Factory {
 	open(source Source) !Session
 }
 
+// Initial audio and autoplay state must reach the engine before it gets a
+// source. Applying either after open can expose the first audio buffer.
+@[params]
+pub struct StartOptions {
+pub:
+	volume f64 = 0.75
+	paused bool
+}
+
 pub struct Source {
 pub:
 	kind  SourceKind
 	path  string
+	start StartOptions
 	relay &niconico.StreamRelay = unsafe { nil }
 }
 
@@ -85,9 +95,9 @@ pub fn (factory NativeFactory) open(source Source) !Session {
 			if source.relay == unsafe { nil } {
 				return error('配信のローカル中継がありません。')
 			}
-			return open_foundation_relay(source.relay)
+			return open_foundation_relay(source.relay, source.start)
 		}
-		return open_foundation(source.path)
+		return open_foundation(source.path, source.start)
 	} $else {
 		return error('Media Foundation は Windows x64 が必要です。')
 	}
