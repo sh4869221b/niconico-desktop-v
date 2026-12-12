@@ -8,7 +8,9 @@ fn (mut desktop Desktop) start_catalog_stream(video string, title string, resume
 	refresh bool) bool {
 	mut player := desktop.watch_player
 	was_open := player.active()
-	if player.gui == unsafe { nil } || !player.gui.launch() {
+	if player.gui == unsafe { nil } { return false }
+	if !player.gui.launch() {
+		player.gui.retry_video = video
 		return false
 	}
 	player.reset_stream()
@@ -59,8 +61,14 @@ fn (mut desktop Desktop) poll_catalog_stream() bool {
 	reports := player.gui.pump(mut player.view)
 	mut changed := false
 	for report in reports {
-		if report.kind == 'playing' && report.generation == player.gui.generation {
+		if report.generation != player.gui.generation { continue }
+		if report.kind == 'playing' {
 			changed = desktop.record_catalog_visit() || changed
+		} else if report.kind == 'unavailable' {
+			// Only an explicit playback failure offers a retry. Closing the
+			// window, including during preparation, carries no such meaning.
+			player.gui.retry_video = player.video
+			changed = true
 		}
 	}
 	if player.gui.process == unsafe { nil } {

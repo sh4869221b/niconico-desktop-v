@@ -320,12 +320,18 @@ fn gui_catalog_list(catalog &GuiCatalog, width f32) gui.View {
 	)
 }
 
+fn gui_catalog_can_retry(catalog &GuiCatalog, id string) bool {
+	host := catalog.desktop.watch_player.gui
+	return host != unsafe { nil } && host.retry_video == id
+}
+
 fn gui_catalog_card(catalog &GuiCatalog, video app.Video, index int, selected bool, width f32) gui.View {
 	id := video.id
 	// Leave room for full-width Japanese glyphs beside the artwork.
 	chars := int(math.max(f32(12), (width - catalog_tile_width - 44) / 17))
 	tone := gui.Color{70, 88, 114, 255}
 	last_viewed := catalog.desktop.last_viewed_text(video)
+	retry := gui_catalog_can_retry(catalog, id)
 	note := if last_viewed.starts_with('前回視聴 ') {
 		last_viewed
 	} else {
@@ -359,7 +365,7 @@ fn gui_catalog_card(catalog &GuiCatalog, video app.Video, index int, selected bo
 					}
 				}
 				a11y_role:    .button
-				a11y_label:   display_line(video.title, 96) + 'を再生'
+				a11y_label:   display_line(video.title, 96) + if retry { 'をもう一度再生' } else { 'を再生' }
 				sizing:       gui.fixed_fixed
 				width:        catalog_tile_width
 				height:       catalog_tile_height
@@ -403,7 +409,7 @@ fn gui_catalog_card(catalog &GuiCatalog, video app.Video, index int, selected bo
 					),
 					gui_catalog_metadata(video, 'card-' + id, chars),
 					gui_japanese(display_line(video.tags.join(' / '), chars), 13, tone),
-					gui_japanese(display_line(note, chars), 13, tone),
+					gui_japanese(display_line(if retry { 'サムネイルで再試行　' + note } else { note }, chars), 13, tone),
 				]
 			),
 		]
@@ -592,7 +598,11 @@ fn gui_catalog_detail(catalog &GuiCatalog) gui.View {
 				gui_catalog_play(mut state, 'thumbnail')
 			}
 		),
-		gui_catalog_button('catalog-play', 113, '再生', can_play,
+		gui_catalog_button('catalog-play', 113, if gui_catalog_can_retry(catalog, video.id) {
+			'もう一度再生'
+		} else {
+			'再生'
+		}, can_play,
 			fn (_ &gui.Layout, mut _ gui.Event, mut w gui.Window) {
 				mut state := w.state[GuiCatalog]()
 				gui_catalog_play(mut state, 'button')

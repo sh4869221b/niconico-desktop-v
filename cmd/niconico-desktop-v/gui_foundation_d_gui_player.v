@@ -848,6 +848,7 @@ fn gui_foundation_update(_ f32, data voidptr) {
 		if status.error_code != 0 {
 			player.failure = 'Media Foundation エラー ${status.error_code} (0x${status.extended_error:08x})'
 			player.clear()
+			if view.watch != unsafe { nil } { gui_report_watch(view, 'unavailable') }
 		} else {
 			seeking := status.seeking || status.seek_pending || player.seek_to != none
 			if status.video && (status.ready || status.seeking) {
