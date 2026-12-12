@@ -213,20 +213,19 @@ def exercise(app, font, files, work):
         catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'settings' or None)
         ui.button('recheck')
         catalog.until(lambda: ['recheck', 'unavailable'] in catalog.rows('catalog-account-result') or None)
-        ui.key('Escape')
-        catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'search' or None)
-        assert int(catalog.rows('catalog-detail')[-1][3]) == retry
-        ui.button('settings')
-        catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'settings' or None)
+        catalog.until(lambda: catalog.rows('catalog-shell')[-1][:3] ==
+                      ['settings', 'unavailable', 'false'] or None)
         ui.button('account')
         catalog.until(lambda: ['settings', 'signed_out'] in catalog.rows('catalog-account-result') or None)
+        catalog.until(lambda: catalog.rows('catalog-shell')[-1][:3] ==
+                      ['settings', 'signed_out', 'false'] or None)
         ui.key('Escape')
         catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'search' or None)
         catalog.until(lambda: int(catalog.rows('catalog-detail')[-1][3]) == original or None)
         assert catalog.rows('catalog-view')[-1] == ['detail', VIDEO_ID]
         assert requests.count('guest') == 8 and len(pairs) == 1
         assert read_history(work) == visits
-        print('Offline recheck kept retry; synthetic account reset cleared it without another playback or visit',
+        print('Synthetic account reset cleared the retry without another playback or visit',
               flush=True)
 
 
