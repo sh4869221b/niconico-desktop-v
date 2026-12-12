@@ -1,5 +1,4 @@
 """Observe normal local playback in an unmodified, verified Windows ZIP executable."""
-from collections import Counter
 import ctypes as c
 from ctypes import wintypes as w
 import json
@@ -28,33 +27,6 @@ def video_color(desktop, hwnd):
         if all(b > 150 and g < 80 and r < 80 for r, g, b in channels):
             return 'blue'
         return None
-    finally:
-        screen.close()
-
-
-def seek_track(desktop, hwnd, rect):
-    # Locate the seek track using its theme colors in the bottom control row.
-    # The clock and volume controls sit to the right of this crop.
-    x0, y0, width, height = 185, rect.bottom - 148, 275, 146
-    point = w.POINT(x0, y0)
-    assert desktop.user.ClientToScreen(hwnd, c.byref(point))
-    screen = Screen(desktop, width, height)
-    try:
-        assert desktop.gdi.BitBlt(screen.mem, 0, 0, width, height, screen.dc,
-                                  point.x, point.y, 0x00CC0020)
-        rows = []
-        bands = {}
-        for y in range(height):
-            pixels = [desktop.gdi.GetPixel(screen.mem, x, y) & 0xffffff
-                      for x in range(8, width, 10)]
-            colors = Counter(pixels)
-            if len(colors) > 1:
-                bands[hex(pixels[3]), hex(pixels[-2])] = y0 + y
-            active = pixels.count(0xf6e8da)  # Filled part of the seek track.
-            if active >= 4 and pixels[-2:] == [0xffffff, 0xffffff]:
-                rows.append(y)
-        assert rows and rows[-1] - rows[0] < 20, (rect.right, rect.bottom, rows, bands)
-        return x0 + 14, y0 + rows[len(rows) // 2]
     finally:
         screen.close()
 
@@ -112,7 +84,9 @@ def launch_and_play(bundle, clip, desktop, seek):
         if seek:
             # The clip stays blue to EOF. Red after a click near the start
             # of the seek track therefore requires an actual backward seek.
-            x, y = seek_track(desktop, hwnd, rect)
+            # The Windows QA uses the player's initial 980 × 630 layout.
+            assert (rect.right, rect.bottom) == (980, 630), evidence
+            x, y = 223, 598
             print(json.dumps(dict(evidence, seek_click=[x, y])), flush=True)
             desktop.click(hwnd, x, y)
             evidence['red_after_seek'] = await_color('red', 4)
