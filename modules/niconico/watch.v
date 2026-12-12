@@ -237,8 +237,13 @@ pub fn (c WatchClient) account_status(session string) SessionStatus {
 	response := c.request(.get, 'https://${catalog_host}/v1/users/me', '', {}, session, true) or {
 		return if err is WatchError && err.reason == .session_expired { .signed_out } else { .unavailable }
 	}
-	account := watch_envelope[map[string]json2.Any](response.body, true) or {
-		return if err is WatchError && err.reason == .session_expired { .signed_out } else { .unavailable }
+	// A watch grant may return 201. The account endpoint instead requires an
+	// exact 200 on both layers before the GUI can claim a verified session.
+	if response.status_code != 200 {
+		return .unavailable
+	}
+	account := decode_data[map[string]json2.Any](response.body) or {
+		return if err is ServiceError && err.status == 401 { .signed_out } else { .unavailable }
 	}
 	return if account.len > 0 { .signed_in } else { .unavailable }
 }
