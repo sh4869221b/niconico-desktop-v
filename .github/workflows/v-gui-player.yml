@@ -2,7 +2,7 @@ name: V 0.5.3 vlang/gui playback migration
 
 on:
   push:
-    branches: [feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210, feat/v-gui-player-parity-20261211, feat/v-gui-visitor-input-20261212]
+    branches: [feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210, feat/v-gui-player-parity-20261211, test/v-gui-visitor-input-control-20261212]
 
 permissions:
   contents: read

@@ -48,28 +48,33 @@ def send(desk, hwnd, keys):
 
 def ctrl(desk, hwnd, letter):
     # Posting WM_KEYDOWN alone does not update GetKeyState(VK_CONTROL).
-    send(desk, hwnd, [Key(17), Key(ord(letter)), Key(ord(letter), 0, 2), Key(17, 0, 2)])
+    # Sokol uses the hardware scan code from lParam, not the virtual key.
+    scan = {'A': 0x1e, 'C': 0x2e, 'V': 0x2f}[letter]
+    send(desk, hwnd, [Key(0, 0x1d, 8), Key(0, scan, 8),
+                      Key(0, scan, 10), Key(0, 0x1d, 10)])
 
 
-def prepare_clipboard(desk):
+def prepare_clipboard(desk, case):
     before = desk.user.GetClipboardSequenceNumber()
+    seed = 'placeholder' if case == 'copy' else TAG
     subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-Command',
                     "Add-Type -AssemblyName System.Windows.Forms; "
-                    f"[System.Windows.Forms.Clipboard]::SetText('{TAG}')"], check=True, timeout=15)
+                    f"[System.Windows.Forms.Clipboard]::SetText('{seed}')"], check=True, timeout=15)
     assert desk.user.GetClipboardSequenceNumber() != before
 
 
 def run_case(launcher, work, case):
     work.mkdir()
     desk = Desktop()
-    if case in ('paste', 'replace'):
-        prepare_clipboard(desk)
+    if case in ('virtual', 'paste', 'replace', 'copy'):
+        prepare_clipboard(desk, case)
     env = dict(os.environ, NICO_WATCH_UI_TRACE=str(work / 'catalog.trace'))
     state = decoys(work, env)
     with upstream({}, catalog=True) as (port, requests, pairs):
-        process = subprocess.Popen([launcher, '--watch-ui-fixture', str(port), '--gui-stream',
-                                    '--visitor'], env=env, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL)
+        diagnostics = work / 'synthetic.log'
+        with diagnostics.open('wb') as out:
+            process = subprocess.Popen([launcher, '--watch-ui-fixture', str(port), '--gui-stream',
+                                        '--visitor'], env=env, stdout=out, stderr=subprocess.STDOUT)
         probe = Probe(work / 'catalog.trace', process)
         hwnd = None
         try:
@@ -87,11 +92,20 @@ def run_case(launcher, work, case):
                     desk.post(hwnd, 0x0102 if case == 'char' else 0x0286, ord(ch), 1)
             elif case == 'unicode':
                 send(desk, hwnd, [Key(0, ord(ch), flags) for ch in TAG for flags in (4, 6)])
+            elif case == 'virtual':
+                send(desk, hwnd, [Key(17), Key(86), Key(86, 0, 2), Key(17, 0, 2)])
             else:
-                if case == 'replace':
-                    desk.post(hwnd, 0x0102, ord('x'), 1)
+                if case in ('replace', 'copy'):
+                    for ch in (TAG if case == 'copy' else 'x'):
+                        desk.post(hwnd, 0x0102, ord(ch), 1)
                     time.sleep(.2)
                     ctrl(desk, hwnd, 'A')
+                if case == 'copy':
+                    before = desk.user.GetClipboardSequenceNumber()
+                    ctrl(desk, hwnd, 'C')
+                    probe.until(lambda: desk.user.GetClipboardSequenceNumber() != before or None)
+                    send(desk, hwnd, [Key(0, 0x0e, 8), Key(0, 0x0e, 10)])  # backspace
+                    time.sleep(.2)
                 ctrl(desk, hwnd, 'V')
             # Let real keyboard input drain before posting a mouse click. A
             # successful exact tag request proves the whole string arrived once.
@@ -114,6 +128,12 @@ def run_case(launcher, work, case):
                 process.wait(timeout=5)
                 raise
             verify_decoys(state)
+            recognition = probe.rows('catalog-test-shortcut')
+            log = diagnostics.read_bytes()
+            error = any(x in log for x in (b'Error creating window!', b'Failed registering class.',
+                                           b'SetClipboardData: Failed.'))
+            print(f'{case}: shortcuts={recognition.count(["0", "1"])} '
+                  f'unmapped={recognition.count(["1", "0"])} clipboard_error={error}', flush=True)
 
 
 def main():
@@ -127,10 +147,17 @@ def main():
     assert launcher.name == 'Start-Visitor.exe'
     with tempfile.TemporaryDirectory() as root:
         failed = []
-        for case in ['char', 'ime-result', 'unicode', 'paste', 'replace']:
+        for case in ['char', 'ime-result', 'unicode', 'virtual', 'paste', 'replace', 'copy']:
             ok = run_case(launcher, Path(root) / case, case)
             print(f'Guest exact Japanese tag via {case}: {ok}', flush=True)
             if not ok:
+                if case == 'virtual':
+                    # A zero-scan VK sequence is only a control. If Sokol did
+                    # see Ctrl+V its result is just as mandatory as physical V.
+                    flags = Probe(Path(root) / case / 'catalog.trace', None).rows('catalog-test-shortcut')
+                    if flags.count(['1', '0']) > 0 and ['0', '1'] not in flags:
+                        print('Virtual key control had no mapped shortcut', flush=True)
+                        continue
                 failed.append(case)
         if failed:
             raise AssertionError(f'Guest query input failures: {failed}')
