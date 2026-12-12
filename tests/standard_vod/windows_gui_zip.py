@@ -24,7 +24,9 @@ def launch(folder, work):
     for exe in (binary, folder / 'Start-Visitor.exe', folder / 'NiconicoDesktopV-Visitor.exe'):
         data = exe.read_bytes()
         for marker in (b'--watch-ui-fixture', b'--official-login-check', b'--synthetic-profile-write',
-                       b'NICO_WATCH_UI_TRACE', b'NICO_MF_TEST_TRACE', b'NICO_GUI_WATCH_TRACE'):
+                       b'NICO_WATCH_UI_TRACE', b'NICO_MF_TEST_TRACE', b'NICO_GUI_WATCH_TRACE',
+                       b'NICO_WATCH_SYNTHETIC_SESSION', b'NICO_CATALOG_TEST_ACCOUNT',
+                       b'synthetic-watch-session'):
             assert marker not in data, marker
         if exe != binary:
             for name in ('--official-login', 'WebView2Loader.dll', 'NiconicoDesktopV-WebView2',
@@ -40,6 +42,11 @@ def launch(folder, work):
                NICONICO_GUI_PACKAGE_FIXTURE='1', NICONICO_FIXTURE_LIBRARY_DIR=str(profile),
                FONTCONFIG_FILE=str(folder / 'fonts.conf'), FONTCONFIG_PATH=str(folder))
     desktop = Desktop()
+    for exe in (binary, folder / 'Start-Visitor.exe', folder / 'NiconicoDesktopV-Visitor.exe'):
+        result = subprocess.run([exe, '--watch-ui-fixture', '1', '--gui-stream'],
+                                cwd=folder, env=env, capture_output=True, timeout=8)
+        assert result.returncode == 1, exe.name
+    print('Packaged launchers reject the synthetic service route and contain no account override')
     with (work / 'direct.log').open('wb') as log:
         direct = subprocess.Popen([binary, '--gui-stream', '--fixture'], cwd=folder, env=env,
                                   stdout=log, stderr=subprocess.STDOUT)
@@ -185,10 +192,15 @@ def verify(archive, commit):
                    for line in build)
         assert digest(folder / 'licenses/Feathericon-MIT.txt') == (
             '28d055822742fc96b860d1218040f9a276f1b159acb54d43785b63f150b9efdc')
-        entries = (folder / 'SHA256SUMS.txt').read_text(encoding='utf-8').splitlines()
-        for line in entries:
+        manifest = folder / 'SHA256SUMS.txt'
+        payload = {path.relative_to(folder).as_posix() for path in folder.rglob('*')
+                   if path.is_file() and path != manifest}
+        for line in manifest.read_text(encoding='utf-8').splitlines():
             sha, name = line.split('  ', 1)
-            assert digest(folder / name) == sha, name
+            assert name in payload and digest(folder / name) == sha, name
+            payload.remove(name)
+        assert not payload, payload
+        print(f'Manifest SHA-256 {digest(manifest)} (all payload files verified)')
         launch(folder, work)
 
 

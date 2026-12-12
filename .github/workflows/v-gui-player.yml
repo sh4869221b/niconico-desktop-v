@@ -4,8 +4,8 @@ on:
   pull_request:
     branches: [main]
   push:
-    # Dedicated pre-PR artifact ref. Product branches use the pull_request event.
-    branches: [ci/v-gui-first-pr-validation-20261212]
+    # Dedicated validation refs. Product branches use the pull_request event.
+    branches: [ci/v-gui-first-pr-validation-20261212, ci/v-auth-product-20261212]
 
 permissions:
   contents: read
