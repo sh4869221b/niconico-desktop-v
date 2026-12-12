@@ -70,7 +70,7 @@ def read_history(work):
 
 
 def exercise(app, font, work, port, requests, pairs, denied=False, signed=False, visitor=False,
-             watch_gate=None, restart_library=None, watch_error=None):
+             watch_gate=None, restart_library=None, watch_error=None, startup=None):
     catalog_trace, player_trace = work / 'catalog.trace', work / 'player.trace'
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_WATCH_UI_TRACE=str(catalog_trace),
                NICONICO_FIXTURE_LIBRARY_DIR=str(work.resolve()),
@@ -97,6 +97,8 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
     with catalog_log.open('wb') as output:
         process = subprocess.Popen(command, env=env,
                                    stdout=output, stderr=subprocess.STDOUT)
+    if startup:
+        startup.launcher = process
     catalog, player = Probe(catalog_trace, process), Probe(player_trace, process)
     catalog_hwnd = None
     updated_history = None
@@ -106,6 +108,8 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
             pid, store, login = catalog.until(lambda: next(iter(catalog.rows('visitor-probe')), None))
             assert (store, login) == ('0', '0')
             catalog_process = SimpleNamespace(pid=int(pid))
+            if startup:
+                startup.observe("catalog", catalog_process.pid)
         catalog_hwnd = catalog.until(lambda: desk.window(catalog_process))
         desk.user.SetForegroundWindow(catalog_hwnd)
         search = catalog.until(lambda: next(iter(catalog.rows('catalog-controls')), None))
@@ -171,6 +175,8 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         first_child = catalog.until(lambda: next(iter(catalog.rows('gui-child')), None))
         assert catalog.rows('catalog-play') == [[via, VIDEO_ID]]
         child = SimpleNamespace(pid=int(first_child[0]))
+        if startup:
+            startup.observe("player", child.pid)
         hwnd = catalog.until(lambda: desk.window(child))
         assert hwnd != catalog_hwnd
         desk.user.SetForegroundWindow(hwnd)
@@ -228,6 +234,13 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
                 assert any(row[2] == '1' for row in player.rows('mf-frame'))
             else:
                 assert 'signed-watch' in requests and 'guest' not in requests and len(pairs) == 1
+            if startup:
+                assert visitor and not signed
+                startup.play(player, started, colors)
+                desk.post(hwnd, 0x0010)
+                catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
+                assert catalog.rows('gui-child-closed') == [['1', '0']]
+                return
             # This Japanese batch needs multiple packets in addition to prepare and open.
             catalog.until(lambda: has_rows(catalog, 'gui-packet-accepted', 4))
             desk.click(hwnd, px, py)
@@ -426,6 +439,8 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
                               manual=manual, preserved=preserved, changed=changed, frames=len(frames),
                               reopened=True, audio_track=True)), flush=True)
     except (AssertionError, OSError, TypeError):
+        if startup:
+            raise
         for trace in (catalog_log, catalog_trace, player_trace):
             if trace.exists():
                 tail = trace.read_text(encoding='utf-8', errors='replace')[-4500:]
