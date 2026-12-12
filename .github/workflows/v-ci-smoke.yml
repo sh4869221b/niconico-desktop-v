@@ -2,7 +2,7 @@ name: V 0.5.3 development smoke
 
 on:
   push:
-    branches: [dev/v0.5.3, feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210, feat/v-gui-player-parity-20261211]
+    branches: [dev/v0.5.3, feat/v-gui-media-foundation-20261210, feat/v-gui-stream-playback-20261210, feat/v-gui-player-parity-20261211, ci/v-gui-product-qualification-20261212]
   pull_request:
     branches: [dev/v0.5.3, main]
 

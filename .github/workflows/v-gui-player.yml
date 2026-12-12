@@ -5,7 +5,7 @@ on:
     branches: [main]
   push:
     # Dedicated pre-PR artifact ref. Product branches use the pull_request event.
-    branches: [ci/v-gui-first-pr-validation-20261212]
+    branches: [ci/v-gui-first-pr-validation-20261212, ci/v-gui-product-qualification-20261212]
 
 permissions:
   contents: read
@@ -256,6 +256,29 @@ jobs:
           $test = Join-Path $env:RUNNER_TEMP 'ime-dispatch.exe'
           & 'C:\mingw64\bin\gcc.exe' -std=c11 -Wall -Wextra -Werror -O2 tests/standard_vod/windows_ime_dispatch.c -o $test -lcomctl32 -limm32
           & $test
+      - name: Confirm the candidate placement test fails with the previous handler
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $header = 'cmd/niconico-desktop-v/gui_query_ime.h'
+          $original = [IO.File]::ReadAllBytes((Resolve-Path $header))
+          $source = [Text.Encoding]::UTF8.GetString($original)
+          $fixed = '    if (ImmSetCandidateWindow(context, &form)) ime->caret = b.caret;'
+          if (!$source.Contains($fixed)) { throw 'Expected the tested placement change' }
+          try {
+            $before = $source.Replace($fixed, "    ime->caret = b.caret;" + [char]10 + "    ImmSetCandidateWindow(context, &form);")
+            [IO.File]::WriteAllText((Resolve-Path $header), $before)
+            $test = Join-Path $env:RUNNER_TEMP 'ime-dispatch-before.exe'
+            & 'C:\mingw64\bin\gcc.exe' -std=c11 -Wall -Wextra -Werror -O2 tests/standard_vod/windows_ime_dispatch.c -o $test -lcomctl32 -limm32
+            $PSNativeCommandUseErrorActionPreference = $false
+            $output = & $test 2>&1
+            if ($LASTEXITCODE -ne 1 -or "$output" -notmatch 'IME control failed at line \d+: placements == 2') {
+              throw "Unexpected control result: $LASTEXITCODE $output"
+            }
+            "Previous handler failed the same-position retry assertion as expected: $output"
+            exit 0
+          } finally {
+            [IO.File]::WriteAllBytes((Resolve-Path $header), $original)
+          }
       - name: Check for an available Japanese input method on the hosted worker
         shell: powershell
         run: |
