@@ -210,7 +210,9 @@ def kit_smoke(app, env, root):
     # Keep the original pair, including the 3 s relaunch interval. Compare
     # immediate and settled closes on the same uncredentialed QA profile.
     previous_exit = None
-    for attempt, (hold, gap) in enumerate([(0, 3), (0, 3)] + [(2, 0), (0, 0)] * 4 + [(2, 0)]):
+    # Four relaunches in each group. Never retry or suppress a failed open.
+    schedule = [(0, 3), (2, 0), (0, 0)] * 4 + [(2, 0)]
+    for attempt, (hold, gap) in enumerate(schedule):
         started = time.monotonic()
         interval = -1 if previous_exit is None else round(1000 * (started - previous_exit))
         print(f'QA launch={attempt + 1} gap_ms={interval}', flush=True)
@@ -244,7 +246,8 @@ def kit_smoke(app, env, root):
                 process.kill()
                 process.wait(timeout=6)
     assert set(app.parent.rglob('*')) == original, 'Unexpected file in the extracted kit'
-    print('Extracted manual kit completed 11 launches, used dedicated library and UDF, refused concurrent launcher',
+    print(f'Extracted manual kit completed {len(schedule)} launches, used dedicated library and UDF, '
+          'refused concurrent launcher',
           flush=True)
 
 

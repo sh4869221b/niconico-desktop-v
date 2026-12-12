@@ -80,6 +80,19 @@ fn run_gui_catalog(font string, mut desktop Desktop) {
 	window.set_theme(gui_desktop_theme())
 	window.run()
 	desktop.watch_player.close_stream_resources()
+	$if login_qa ? {
+		// A visible catalog can close while its hidden startup WebView2 still
+		// owns the UDF. Keep the catalog lock until the existing worker finishes
+		// its controller/browser shutdown. Never apply its result after close.
+		if state.account_kind == .startup {
+			if job := desktop.account_job {
+				select {
+					_ := <-job {}
+					5 * time.second { exit(16) }
+				}
+			}
+		}
+	}
 }
 
 fn gui_catalog_init(mut window gui.Window) {
