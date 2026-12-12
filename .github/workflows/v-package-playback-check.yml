@@ -1,0 +1,56 @@
+name: Windows ZIP local playback
+on:
+  push:
+    branches: [qa/v-package-playback-0924d9c]
+permissions:
+  contents: read
+jobs:
+  packaged-gcc:
+    permissions:
+      contents: read
+      actions: read
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Retrieve and verify the unchanged GCC ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          # The archive:false upload is the ZIP itself. Keep its original bytes for verification.
+          $zip = Join-Path $env:RUNNER_TEMP 'verified-gcc.zip'
+          Invoke-WebRequest -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts/16620233877/zip" `
+            -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' } -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ine '157730abaad85ecc5db3cdfc45c584715a0554798c3f887e3c6df2554063acd5') { throw 'Unexpected GCC ZIP' }
+          $bundle = Join-Path $env:RUNNER_TEMP 'extracted-bundle'
+          Expand-Archive -LiteralPath $zip -DestinationPath $bundle
+          if ((Get-Content -LiteralPath (Join-Path $bundle 'BUILD.txt') -TotalCount 1) -cne 'Source 15d1e5fac3b641a8795543ae00d86c1047f84db4') { throw 'Unexpected packaged revision' }
+          Get-FileHash (Join-Path $bundle 'NiconicoDesktopV-GUI.exe')
+      - name: Generate a local Media Foundation fixture
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $archive = Join-Path $root 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Test encoder hash mismatch' }
+          7z x $archive "-o$root"
+          $encoder = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
+      - name: Open, seek, close and relaunch a local MP4 with Run-Local.cmd
+        env:
+          V_INPUT_TEST_HOST: ${{ runner.environment }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
+          $root = $env:RUNNER_TEMP
+          $encoder = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
+          $clip = Join-Path $root 'local-playback.mp4'
+          & $encoder -nostdin -v error -f lavfi -i 'color=black:size=640x360:rate=30:duration=8' -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=8' -vf "drawbox=x=0:y=0:w=iw:h=ih:color=red:t=fill:enable='lt(t,2.5)',drawbox=x=0:y=0:w=iw:h=ih:color=blue:t=fill:enable='gte(t,2.5)'" -c:v libx264 -pix_fmt yuv420p -c:a aac -ac 2 -shortest -movflags +faststart $clip
+          Write-Output "Fixture SHA-256 $((Get-FileHash $clip -Algorithm SHA256).Hash)"
+          python -X utf8 -B tests/standard_vod/windows_packaged_mp4.py (Join-Path $root 'extracted-bundle') $clip
