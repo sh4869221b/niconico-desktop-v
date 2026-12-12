@@ -206,6 +206,15 @@ fn gui_catalog_query(catalog &GuiCatalog) gui.View {
 				placeholder:     'キーワード・タグ・動画ID・公式動画URL'
 				text_style:      gui.TextStyle{ family: 'Noto Sans CJK JP', size: 16 }
 				read_text:       fn (w &gui.Window) string { return w.state[GuiCatalog]().input }
+				on_key_down:     fn (_ &gui.Layout, mut e gui.Event, mut w gui.Window) {
+					$if watch_ui_probe ? {
+						mut state := w.state[GuiCatalog]()
+						if visitor_build() && state.desktop.service_probe && e.modifiers == .ctrl {
+							mut view := state.desktop.watch_player.view
+							view.log('catalog-test-shortcut ${int(e.key_code == .invalid)} ${int(e.key_code in [.a, .c, .v])}')
+						}
+					}
+				}
 				on_text_changed: fn (_ &gui.Layout, text string, mut w gui.Window) {
 					mut state := w.state[GuiCatalog]()
 					state.input = text
