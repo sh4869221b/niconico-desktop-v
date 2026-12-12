@@ -82,7 +82,9 @@ def account(probe, kind):
 def lifecycle(app, env, root, ordinary):
     library = root / 'NiconicoDesktopV'
     web = root / 'WebView2'
+    started = time.monotonic()
     run(app, env, '--qa-write')
+    print(f'Cold synthetic WebView2 cycle_ms={round(1000 * (time.monotonic() - started))}', flush=True)
     assert (web / 'EBWebView').is_dir()
     print('Synthetic .test marker stored by the dedicated WebView2 controller', flush=True)
     run(app.with_name('NiconicoDesktopV-LoginQA.exe'), env, '--gui-stream', expected=12)
@@ -235,11 +237,12 @@ def kit_smoke(app, env, root):
             pending = startup_window(desk, hwnd)
             closing = time.monotonic()
             desk.post(hwnd, 0x0010)
-            assert process.wait(timeout=15) == 0
+            status = process.wait(timeout=15)
             previous_exit = time.monotonic()
             print(f'QA close={attempt + 1} hold_s={hold} startup_window={int(pending)} '
                   f'open_ms={round(1000 * (closing - started))} '
-                  f'close_ms={round(1000 * (previous_exit - closing))}', flush=True)
+                  f'close_ms={round(1000 * (previous_exit - closing))} exit={status}', flush=True)
+            assert status == 0
             time.sleep(gap)
         finally:
             if process.poll() is None:

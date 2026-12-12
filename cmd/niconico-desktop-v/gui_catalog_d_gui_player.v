@@ -88,7 +88,8 @@ fn run_gui_catalog(font string, mut desktop Desktop) {
 			if job := desktop.account_job {
 				select {
 					_ := <-job {}
-					5 * time.second { exit(16) }
+					// Cap shutdown at the existing WebView2 browser-exit budget.
+					12 * time.second { exit(16) }
 				}
 			}
 		}
