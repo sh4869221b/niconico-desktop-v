@@ -79,6 +79,31 @@ def choose_speed(desktop, hwnd, probe, steps, expected):
     assert probe.rows('mf-rate')[-1] == [str(steps), expected]
 
 
+def check_remaining_speeds(desktop, hwnd, probe, play, seek):
+    # Keep the original 1.5x paused-seek case separate. Rewind between rates
+    # to keep this eight-second generated MP4 away from either endpoint.
+    for index in (0, 1, 3, 5, 6, 2):
+        speed = .5 + .25 * index
+        desktop.click(hwnd, *play)
+        probe.until(lambda: probe.clock(lambda at, paused, seeking, ended:
+                                         paused and not seeking and not ended and at > .8))
+        desktop.click(hwnd, *seek)
+        position = probe.until(lambda: probe.clock(lambda at, paused, seeking, ended:
+                                                    paused and not seeking and at < .65))
+        choose_speed(desktop, hwnd, probe, index, f'{speed:.2f}')
+        frames = len(probe.rows('mf-frame'))
+        desktop.click(hwnd, *play)
+        at = probe.until(lambda: probe.clock(lambda t, paused, seeking, ended:
+                                              not paused and not seeking and t > position + .3))
+        start = time.monotonic()
+        time.sleep(1.4)
+        current = probe.clock(lambda t, paused, seeking, ended: not paused and not seeking and not ended)
+        measured = (current - at) / (time.monotonic() - start)
+        assert abs(measured - speed) < .16, (speed, measured)
+        assert len(probe.rows('mf-frame')) >= frames + 3
+        print(f'MF requested {speed:g}x, measured {measured:.3f} media seconds per second', flush=True)
+
+
 def region_colors(desktop, hwnd, x, y):
     at = w.POINT(x - 110, y - 70)
     if not desktop.user.ClientToScreen(hwnd, c.byref(at)):
@@ -194,7 +219,11 @@ def main():
                 measured = (current - at) / (time.monotonic() - start)
                 assert 1.23 < measured < 1.78, measured
                 print(f'MF requested 1.5x, measured {measured:.3f} media seconds per second', flush=True)
-                choose_speed(desktop, hwnd, check, 2, '1.00')
+                if args.gui_keyboard:
+                    choose_speed(desktop, hwnd, check, 2, '1.00')
+                else:
+                    check_remaining_speeds(desktop, hwnd, check, (play_x, play_y),
+                                           (rx + int(rw * .05), ry))
             desktop.click(hwnd, stop_x, stop_y)
             stopped = check.until(lambda: next(iter(check.rows('mf-stopped')), None))
             assert stopped == ['0'], stopped
