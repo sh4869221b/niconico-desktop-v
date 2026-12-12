@@ -101,7 +101,7 @@ def package(args):
         shutil.copy2(args.toolchain / source, licenses / name)
     for file in ('WebView2-LICENSE.txt', 'WebView2-NOTICE.txt'):
         (stage / file).rename(licenses / file)
-    for name in ('Run-GUI.cmd', 'Run-Isolated.cmd', 'Run-Local.cmd', 'fonts.conf', 'README.md'):
+    for name in ('Run-GUI.cmd', 'Run-Isolated.cmd', 'Run-Local.cmd', 'Run-Visitor.cmd', 'fonts.conf', 'README.md'):
         shutil.copy2(args.launcher / name, stage)
     runtime = copy_imports(stage, args.msys, args.objdump)
     record_runtime(args.msys, stage, runtime)
@@ -111,7 +111,9 @@ def package(args):
         f'vlang/ui {UI_REVISION}\n'
         f'vlang/gui {GUI_REVISION}\n'
         f'vglyph {VGLYPH_REVISION}\n'
-        'Windows x64 D3D11, Media Foundation, official WebView2\n', encoding='utf-8')
+        'Windows x64 D3D11, Media Foundation, official WebView2 (normal GUI only)\n'
+        'Run-Visitor.cmd -> Start-Visitor.exe -> NiconicoDesktopV-Visitor.exe (no login or library)\n',
+        encoding='utf-8')
     payload = sorted(file for file in stage.rglob('*') if file.is_file())
     manifest = stage / 'SHA256SUMS.txt'
     manifest.write_text(''.join(f'{digest(file)}  {file.relative_to(stage).as_posix()}\n'

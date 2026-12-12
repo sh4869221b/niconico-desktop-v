@@ -91,6 +91,21 @@ jobs:
             (Join-Path $root 'NiconicoDesktopV.exe') (Join-Path $root 'NotoSansCJKjp-Regular.otf') `
             (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'gui-stream-watch')
 
+      - name: Verify visitor-only startup, public HLS, child NG isolation and denied playback
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $toolchain = Join-Path $root 'v053-gui'
+          $stage = (New-Item -ItemType Directory (Join-Path $root 'visitor-probe')).FullName
+          $visitor = Join-Path $stage 'NiconicoDesktopV-Visitor.exe'
+          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output $visitor -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe
+          Copy-Item tools/toolchain/gui-zip/fonts.conf $stage
+          Copy-Item (Join-Path $root 'NotoSansCJKjp-Regular.otf') $stage
+          python -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'tools/toolchain'); from package_windows_gui import copy_imports; copy_imports(Path(sys.argv[1]), Path('C:/msys64'), 'C:/mingw64/bin/objdump.exe')" $stage
+          python -X utf8 -B tests/standard_vod/windows_watch_stream_gui.py --visitor `
+            (Join-Path $stage 'Start-Visitor.exe') (Join-Path $stage 'NotoSansCJKjp-Regular.otf') `
+            (Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe') (Join-Path $root 'visitor-stream-watch')
+
       - name: Exercise opt-in settings and persisted saved search
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -146,6 +161,7 @@ jobs:
           if ((Get-FileHash $ofl -Algorithm SHA256).Hash -ine '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2') { throw 'Unexpected font license' }
           python -B tools/toolchain/development.py --root $toolchain setup --gui-player
           python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --output $exe -- -no-prod-options -arch amd64 -cflags '-O3 -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm
+          python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output (Join-Path $stage 'NiconicoDesktopV-Visitor.exe') -- -no-prod-options -arch amd64 -cflags '-O3 -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm
           python -B tools/toolchain/package_windows_gui.py --stage $stage --toolchain $toolchain `
             --msys 'C:\msys64' --objdump 'C:\mingw64\bin\objdump.exe' `
             --font (Join-Path $root 'NotoSansCJKjp-Regular.otf') --font-license $ofl `

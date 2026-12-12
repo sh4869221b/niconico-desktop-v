@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from windows_mf_gui import Probe, check_fullscreen, choose_speed, region_colors
 from windows_presentation import Desktop
+from windows_visitor import decoys, verify_decoys
 from windows_watch_gui import CUE_TIMES, VIDEO_ID, media, upstream, wheel_down
 
 
@@ -30,24 +31,46 @@ def list_state(probe):
     return None
 
 
-def exercise(app, font, work, port, requests, pairs, denied=False, signed=False):
+def exercise(app, font, work, port, requests, pairs, denied=False, signed=False, visitor=False):
     catalog_trace, player_trace = work / 'catalog.trace', work / 'player.trace'
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_WATCH_UI_TRACE=str(catalog_trace),
                NICONICO_FIXTURE_LIBRARY_DIR=str(work.resolve()),
                NICO_GUI_WATCH_TRACE=str(player_trace))
     if signed:
         env['NICO_WATCH_SYNTHETIC_SESSION'] = '1'
+    command = [app, '--watch-ui-fixture', str(port), '--gui-stream']
+    if visitor:
+        state = decoys(work, env, VIDEO_ID)
+        command.append('--visitor')
     desk = Desktop()
     catalog_log = work / 'catalog.log'
     with catalog_log.open('wb') as output:
-        process = subprocess.Popen([app, '--watch-ui-fixture', str(port), '--gui-stream'], env=env,
+        process = subprocess.Popen(command, env=env,
                                    stdout=output, stderr=subprocess.STDOUT)
     catalog, player = Probe(catalog_trace, process), Probe(player_trace, process)
     catalog_hwnd = None
     try:
-        catalog_hwnd = catalog.until(lambda: desk.window(process))
+        catalog_process = process
+        if visitor:
+            pid, store, login = catalog.until(lambda: next(iter(catalog.rows('visitor-probe')), None))
+            assert (store, login) == ('0', '0')
+            catalog_process = SimpleNamespace(pid=int(pid))
+        catalog_hwnd = catalog.until(lambda: desk.window(catalog_process))
         desk.user.SetForegroundWindow(catalog_hwnd)
         search = catalog.until(lambda: next(iter(catalog.rows('catalog-controls')), None))
+        if visitor:
+            assert catalog.rows('catalog-library-state') and all(
+                row[0] == '0' for row in catalog.rows('catalog-library-state'))
+            def button(name):
+                row = catalog.until(lambda: next((r for r in reversed(catalog.rows('catalog-shell-control'))
+                                                  if r[0] == 'catalog-' + name), None))
+                desk.click(catalog_hwnd, *map(int, row[1:]))
+            button('settings')
+            catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'settings' or None)
+            assert not any(row[0] in ('catalog-signin', 'catalog-account', 'catalog-recheck')
+                           for row in catalog.rows('catalog-shell-control'))
+            button('back')
+            catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'search' or None)
         qx, qy, sx, sy, lx, ly = map(int, search[:6])
         desk.click(catalog_hwnd, qx, qy)
         for ch in 'synthetic':
@@ -97,7 +120,7 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
             assert not player.rows('mf-frame') and 'guest' in requests and not pairs
             desk.click(hwnd, cx, cy)
             catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
-            assert desk.window(process) == catalog_hwnd and desk.window(child) is None
+            assert desk.window(catalog_process) == catalog_hwnd and desk.window(child) is None
             print('Denied watch displayed its error and returned to the catalog with no HLS grant', flush=True)
             return
 
@@ -108,8 +131,12 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
         colors = player.until(lambda: n if (n := region_colors(desk, hwnd, ix, iy)) >= 5 else None)
         player.until(lambda: has_rows(player, 'mf-overlay', 1))
         assert 'audio.m3u8' in requests
-        if signed:
-            assert 'signed-watch' in requests and 'guest' not in requests and len(pairs) == 1
+        if signed or visitor:
+            if visitor:
+                assert 'guest' in requests and 'signed-watch' not in requests and len(pairs) == 1
+                assert any(row[2] == '1' for row in player.rows('mf-frame'))
+            else:
+                assert 'signed-watch' in requests and 'guest' not in requests and len(pairs) == 1
             # This Japanese batch needs multiple packets in addition to prepare and open.
             catalog.until(lambda: has_rows(catalog, 'gui-packet-accepted', 4))
             desk.click(hwnd, px, py)
@@ -130,10 +157,11 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
             desk.click(hwnd, *controls[4:6])
             player.until(lambda: ng_state([0, 1, -1, 40]))
             file = work / 'niconico-desktop-v-fixture' / 'comment-ng-v1.txt'
-            assert 'fixture-user' not in file.read_text()
-            assert file.read_text().splitlines()[1].startswith(VIDEO_ID + '/')
-            # A fresh process must load the stored rule before displaying the
-            # same normalized batch. Do not let old probe output satisfy this.
+            if not visitor:
+                assert 'fixture-user' not in file.read_text()
+                assert file.read_text().splitlines()[1].startswith(VIDEO_ID + '/')
+            # A new process loads a normal rule and forgets a visitor rule.
+            # Do not let old probe output satisfy this.
             desk.post(hwnd, 0x0010)
             catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
             player_trace.rename(work / 'first-player.trace')
@@ -144,6 +172,14 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
             assert reopened.pid != child.pid
             hwnd = catalog.until(lambda: desk.window(reopened))
             desk.user.SetForegroundWindow(hwnd)
+            if visitor:
+                player.until(lambda: ng_state([0, 0, -1, 60]))
+                assert requests.count('guest') == 2 and 'signed-watch' not in requests
+                desk.post(hwnd, 0x0010)
+                catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 2))
+                print('Visitor guest-only search, D3D11 HLS, audio track, comments, memory NG 60 -> 40 -> 60',
+                      flush=True)
+                return
             controls = player.until(lambda: ng_state([0, 1, -1, 40]))
             assert player.rows('service-comments') == [['60']]
             assert not any(row[3] == '60' for row in player.rows('mf-ng'))
@@ -258,10 +294,14 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
             process.kill()
             process.wait(timeout=6)
             raise
+        if visitor:
+            assert process.returncode == 0
+            verify_decoys(state)
 
 
 def main():
     parser = ArgumentParser(description=__doc__)
+    parser.add_argument('--visitor', action='store_true')
     for name in ('app', 'font', 'ffmpeg', 'work'):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
@@ -270,10 +310,13 @@ def main():
     generated.mkdir()
     files = media(args.ffmpeg.resolve(), generated.resolve())
     for name, denied, signed in (('guest', False, False), ('denied', True, False), ('signed', False, True)):
+        if args.visitor and signed:
+            continue
         case = args.work / name
         case.mkdir()
         with upstream(files, denied=denied, signed=signed, catalog=True) as (port, requests, pairs):
-            exercise(args.app, args.font, case, port, requests, pairs, denied=denied, signed=signed)
+            exercise(args.app, args.font, case, port, requests, pairs, denied=denied, signed=signed,
+                     visitor=args.visitor)
 
 
 if __name__ == '__main__':

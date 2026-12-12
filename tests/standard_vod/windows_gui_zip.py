@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from zipfile import ZipFile
 
 from windows_presentation import Desktop
+from windows_visitor import decoys, profiles, snapshot, verify_decoys
 
 
 def digest(path):
@@ -20,10 +21,16 @@ def digest(path):
 
 def launch(folder, work):
     binary = folder / 'NiconicoDesktopV-GUI.exe'
-    data = binary.read_bytes()
-    for marker in (b'--watch-ui-fixture', b'--official-login-check', b'--synthetic-profile-write',
-                   b'NICO_WATCH_UI_TRACE', b'NICO_MF_TEST_TRACE', b'NICO_GUI_WATCH_TRACE'):
-        assert marker not in data, marker
+    for exe in (binary, folder / 'Start-Visitor.exe', folder / 'NiconicoDesktopV-Visitor.exe'):
+        data = exe.read_bytes()
+        for marker in (b'--watch-ui-fixture', b'--official-login-check', b'--synthetic-profile-write',
+                       b'NICO_WATCH_UI_TRACE', b'NICO_MF_TEST_TRACE', b'NICO_GUI_WATCH_TRACE'):
+            assert marker not in data, marker
+        if exe != binary:
+            for name in ('--official-login', 'WebView2Loader.dll', 'NiconicoDesktopV-WebView2',
+                         'CreateCoreWebView2EnvironmentWithOptions'):
+                for encoding in ('ascii', 'utf-16-le'):
+                    assert name.encode(encoding) not in data, name
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith(('NICO_', 'NICONICO_', 'WEBVIEW2_'))}
     system = Path(os.environ['SystemRoot']) / 'System32'
@@ -56,6 +63,64 @@ def launch(folder, work):
     env.pop('FONTCONFIG_PATH')
     for script in ('Run-GUI.cmd', 'Run-Isolated.cmd', 'Run-Local.cmd'):
         launch_script(folder, work, system, desktop, env.copy(), script)
+    launch_visitor(folder, work, system, desktop, env.copy())
+
+
+def launch_visitor(folder, work, system, desktop, env):
+    state = decoys(work, env)
+    visitor = folder / 'NiconicoDesktopV-Visitor.exe'
+    launcher = folder / 'Start-Visitor.exe'
+    normal = folder / 'NiconicoDesktopV-GUI.exe'
+    for command in ([visitor, '--gui-stream', '--visitor'], [visitor, '--official-login'],
+                    [visitor, '--gui-watch-child', '0', '1'], [visitor, '--gui-stream'],
+                    [visitor, '--local-video'], [launcher, '--portable'],
+                    [launcher, '--gui-stream', '--visitor', '--fixture'],
+                    [launcher, '--official-login'], [normal, '--gui-stream', '--visitor']):
+        result = subprocess.run(command, cwd=folder, env=env, capture_output=True, timeout=8)
+        assert result.returncode == 1, command[1:]
+    conf = folder / 'fonts.conf'
+    conf.rename(folder / 'hidden.conf')
+    try:
+        assert subprocess.run([launcher], cwd=folder, env=env, capture_output=True,
+                              timeout=8).returncode == 1
+    finally:
+        (folder / 'hidden.conf').rename(conf)
+    assert profiles() == state[2] and snapshot(state[0]) == state[1]
+    print('Visitor rejected missing bootstrap, login, mixed flags, malformed child and missing font config')
+    roots = set()
+    for _ in range(2):
+        state = state[0], state[1], profiles()
+        process = subprocess.Popen([system / 'cmd.exe', '/d', '/c', 'Run-Visitor.cmd'],
+                                   cwd=folder, env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        try:
+            ps = system / 'WindowsPowerShell/v1.0/powershell.exe'
+            query = (f'$boot = Get-CimInstance Win32_Process -Filter "ParentProcessId = {process.pid}" | '
+                     'Where-Object {$_.Name -eq "Start-Visitor.exe"}; if ($boot) {'
+                     'Get-CimInstance Win32_Process -Filter "ParentProcessId = $($boot.ProcessId)" | '
+                     'Where-Object {$_.Name -eq "NiconicoDesktopV-Visitor.exe" -and '
+                     '$_.CommandLine -like "*--gui-stream --visitor"} | Select-Object -ExpandProperty ProcessId}')
+            deadline = time.monotonic() + 25
+            while process.poll() is None and time.monotonic() < deadline:
+                pid = subprocess.check_output([ps, '-NoProfile', '-Command', query],
+                                              text=True, timeout=8).strip()
+                if pid.isdecimal():
+                    hwnd = desktop.window(SimpleNamespace(pid=int(pid)))
+                    if hwnd:
+                        desktop.post(hwnd, 0x0010)
+                        assert process.wait(timeout=8) == 0
+                        roots.add(verify_decoys(state))
+                        break
+                time.sleep(.15)
+            else:
+                raise AssertionError(f'No visitor GUI, launcher exit {process.poll()}')
+        finally:
+            if process.poll() is None:
+                subprocess.run([system / 'taskkill.exe', '/F', '/T', '/PID', str(process.pid)],
+                               check=False, capture_output=True, timeout=8)
+                process.wait(timeout=8)
+    assert len(roots) == 2
+    print('Extracted Run-Visitor.cmd opened --gui-stream --visitor twice with distinct profile roots')
 
 
 def launch_script(folder, work, system, desktop, env, script):
