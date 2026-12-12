@@ -48,7 +48,7 @@ jobs:
           $build = Join-Path $root 'product/BUILD.txt'
           if ((Get-Content $build -TotalCount 1) -cne 'Source 15d1e5fac3b641a8795543ae00d86c1047f84db4') { throw 'Unexpected product source' }
           $appHash = (Get-FileHash (Join-Path $root 'product/NiconicoDesktopV-GUI.exe')).Hash.ToLowerInvariant()
-          if ($appHash -cne 'fc992a65f8ecd3706bba4e7da2b8db58d23aef8fb50bb33095aaaedd4b6f699') { throw 'Wrong EXE' }
+          if ($appHash -cne 'fc992a65f8ecd3706bbba4e7da2b8db58d23aef8fb50bb33095aaaedd4b6f699') { throw 'Wrong EXE' }
           $toneHash = (Get-FileHash (Join-Path $root 'media/tone.mp4')).Hash.ToLowerInvariant()
           @("#define APP_HASH `"$appHash`"", "#define TONE_HASH `"$toneHash`"") | Set-Content -Encoding ascii fixture_hashes.h
           "appHash=$appHash", "toneHash=$toneHash" >> $env:GITHUB_ENV
