@@ -1,5 +1,8 @@
 module officiallogin
 
+$if login_qa ? {
+	#flag -DNICO_LOGIN_QA
+}
 #flag -DCOBJMACROS
 #flag -I @VMODROOT/.toolchain/webview2/include
 #flag -I @VMODROOT/modules/officiallogin/native

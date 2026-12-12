@@ -65,7 +65,11 @@ fn run_gui_catalog(font string, mut desktop Desktop) {
 		account_fixture: catalog_account_fixture(desktop)
 	}
 	mut window := gui.window(
-		title:        if visitor_build() { 'Niconico Desktop V - Visitor' } else { 'Niconico Desktop V' }
+		title:        $if login_qa ? {
+			'Niconico Desktop V - Login QA'
+		} $else {
+			if visitor_build() { 'Niconico Desktop V - Visitor' } else { 'Niconico Desktop V' }
+		}
 		width:        1020
 		height:       710
 		state:        state
@@ -77,6 +81,20 @@ fn run_gui_catalog(font string, mut desktop Desktop) {
 	window.set_theme(gui_desktop_theme())
 	window.run()
 	desktop.watch_player.close_stream_resources()
+	$if login_qa ? {
+		// A visible catalog can close while its hidden startup WebView2 still
+		// owns the UDF. Keep the catalog lock until the existing worker finishes
+		// its controller/browser shutdown. Never apply its result after close.
+		if state.account_kind == .startup {
+			if job := desktop.account_job {
+				select {
+					_ := <-job {}
+					// Cap shutdown at the existing WebView2 browser-exit budget.
+					12 * time.second { exit(16) }
+				}
+			}
+		}
+	}
 }
 
 fn gui_catalog_init(mut window gui.Window) {
@@ -785,6 +803,9 @@ fn gui_catalog_update(_ f32, ptr voidptr) {
 		if desktop.account_cookie != result.cookie { desktop.drop_catalog_stream() }
 		desktop.account_cookie = result.cookie
 		catalog.account_error = result.window_failed
+		$if login_qa_ci ? {
+			desktop.watch_player.view.log('qa-account ${result.kind} ${result.status} ${int(result.window_failed)}')
+		}
 		if catalog.account_fixture {
 			desktop.watch_player.view.log('catalog-account-result ${result.kind} ${result.status}')
 		}

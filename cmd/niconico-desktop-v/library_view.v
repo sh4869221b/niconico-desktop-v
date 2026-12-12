@@ -67,6 +67,10 @@ fn load_desktop_library(fixture bool, portable bool) DesktopLibrary {
 
 fn library_directory(fixture bool, portable bool) !string {
 	if visitor_build() { return error('visitor has no persistent library') }
+	$if login_qa ? {
+		// Both the catalog and the playback process use the checked QA root.
+		return librarymodel.default_directory()
+	}
 	if !fixture {
 		$if windows {
 			if portable {

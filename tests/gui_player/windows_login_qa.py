@@ -1,0 +1,327 @@
+"""Hosted Windows only. Synthetic app-owned state, no account or user input."""
+
+from argparse import ArgumentParser
+from contextlib import contextmanager
+import ctypes
+from ctypes import wintypes as w
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+from catalog_shell import Controls
+from windows_gui_zip import digest
+from windows_mf_gui import Probe
+from windows_presentation import Desktop
+from windows_visitor import decoys, snapshot
+from windows_watch_gui import VIDEO_ID, upstream
+
+FEATHERICON_SHA = 'd232ac9f45d4116c532fae628993f48bd63df2317215e9332f049c59f39d87c7'
+NOTICE_SHA = '28d055822742fc96b860d1218040f9a276f1b159acb54d43785b63f150b9efdc'
+
+
+def local_data():
+    folder = ctypes.create_unicode_buffer(260)
+    assert ctypes.windll.shell32.SHGetFolderPathW(None, 0x1c, None, 0, folder) == 0
+    return Path(folder.value)
+
+
+def run(app, env, *args, expected=0, guard=None):
+    result = subprocess.run([app, *args], cwd=app.parent, env=env, timeout=45,
+                            stderr=subprocess.PIPE if guard else None)
+    if guard:
+        message = f'Login QA [13] {guard}'
+        assert message.encode('ascii') in result.stderr, 'Unexpected guard classification'
+        print(message, flush=True)
+    assert result.returncode == expected, (args[:1], result.returncode)
+
+
+def junction(path, target):
+    subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', path, target],
+                   stdout=subprocess.DEVNULL, check=True, timeout=10)
+
+
+def reject_bad_profiles(app, env, root, ordinary):
+    run(app, dict(env, WEBVIEW2_USER_DATA_FOLDER=str(ordinary)), expected=1)
+    run(app, env, '--portable', expected=1)
+    junction(root, ordinary)
+    run(app, env, expected=1)
+    root.rmdir()
+    root.mkdir()
+    run(app, env, expected=1)
+    root.rmdir()
+    print('Override, unsupported entry, junction to synthetic normal profile and unowned root refused',
+          flush=True)
+
+
+@contextmanager
+def catalog(app, env, root, *args):
+    trace = root / 'catalog.trace'
+    trace.unlink(missing_ok=True)
+    process = subprocess.Popen([app, *args], cwd=app.parent, env=env)
+    probe = Probe(trace, process)
+    try:
+        pid, = probe.until(lambda: next(iter(probe.rows('qa-catalog')), None))
+        ui = Controls(probe, env, None, SimpleNamespace(pid=int(pid)))
+        yield probe, ui
+        ui.close()
+        assert process.wait(timeout=18) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=6)
+
+
+def account(probe, kind):
+    result = probe.until(lambda: next((row[1:] for row in probe.rows('qa-account')
+                                      if row[0] == kind), None), limit=40)
+    assert result == ['signed_out', '0'], (kind, result)
+
+
+def lifecycle(app, env, root, ordinary):
+    library = root / 'NiconicoDesktopV'
+    web = root / 'WebView2'
+    started = time.monotonic()
+    run(app, env, '--qa-write')
+    print(f'Cold synthetic WebView2 cycle_ms={round(1000 * (time.monotonic() - started))}', flush=True)
+    assert (web / 'EBWebView').is_dir()
+    print('Synthetic .test marker stored by the dedicated WebView2 controller', flush=True)
+    run(app.with_name('NiconicoDesktopV-LoginQA.exe'), env, '--gui-stream', expected=12)
+    with catalog(app, env, root) as (probe, ui):
+        account(probe, 'startup')
+        assert probe.rows('catalog-library-state')[-1][0] == '0'
+        ui.button('settings')
+        ui.button('signin')
+        account(probe, 'preflight_sign_in')
+        account(probe, 'sign_in')
+        ui.button('recheck')
+        account(probe, 'recheck')
+        assert probe.rows('catalog-shell')[-1][2] == 'false'
+        print('Catalog startup, preflight, persistent local document, return and explicit recheck passed',
+              flush=True)
+    run(app, env, '--qa-read')
+    print('Separate process recovered the synthetic marker from the same QA folder', flush=True)
+    with catalog(app, env, root) as (probe, ui):
+        account(probe, 'startup')
+        assert len(probe.rows('qa-account')) == 1
+        assert probe.rows('catalog-shell')[-1][2] == 'false'
+    # Use the real catalog -> player child path with a synthetic refusal.
+    # Two scoped digests distinguish the QA store from the old decoy's one.
+    rules = 'NiconicoDesktopV NG 1\n' + ''.join(f'{VIDEO_ID}/{s * 64}\n' for s in 'ab')
+    (library / 'comment-ng-v1.txt').write_bytes(rules.encode('ascii'))
+    with upstream({}, catalog=True, denied=True) as (port, requests, pairs):
+        args = ('--watch-ui-fixture', str(port), '--gui-stream')
+        with catalog(app, env, root, *args) as (probe, ui):
+            ui.edit_query('synthetic')
+            ui.click(*probe.rows('catalog-controls')[0][2:4])
+            card = probe.until(lambda: next((r for r in probe.rows('catalog-card')
+                                             if r[0] == VIDEO_ID), None))
+            ui.button('save')
+            probe.until(lambda: any(row[3] == '1' for row in probe.rows('catalog-shell')) or None)
+            ui.click(*card[1:3])
+            pid, = probe.until(lambda: next(iter(probe.rows('gui-child')), None))
+            child = Probe(root / 'player.trace', probe.process)
+            child.until(lambda: child.rows('service-watch-failure') or None)
+            assert child.rows('qa-child-ng') == [['1', '2']]
+            assert not pairs and 'guest' in requests
+            hwnd = probe.until(lambda: ui.desktop.window(SimpleNamespace(pid=int(pid))))
+            ui.desktop.post(hwnd, 0x0010)
+            probe.until(lambda: probe.rows('gui-child-closed') or None)
+        with catalog(app, env, root, *args) as (probe, ui):
+            probe.until(lambda: any(row[3] == '1' for row in probe.rows('catalog-shell')) or None)
+    doc = json.loads((library / 'library.json').read_text(encoding='utf-8'))
+    assert len(doc['searches']) == 1 and not doc['bookmarks'] and not doc['history']
+    print('QA catalog saved and restored one search, child opened two QA rules, refusal wrote no history',
+          flush=True)
+    with (root / 'LoginQA.lock').open('rb'):
+        run(app, env, '--qa-read', expected=1, guard='operation=10 web=0 win32=32')
+    run(app, env, '--qa-read')
+    print('Dedicated lock held then released, refused then reopened', flush=True)
+    alias = web / 'alias'
+    junction(alias, ordinary)
+    run(app, env, '--qa-read', expected=1, guard='operation=3 web=1 win32=0')
+    alias.rmdir()
+    linked = library / 'linked'
+    os.link(ordinary / 'NiconicoDesktopV' / 'library.json', linked)
+    run(app, env, '--qa-read', expected=1, guard='operation=7 web=0 win32=0')
+    linked.unlink()
+    moved = root / 'moved'
+    web.rename(moved)
+    web.mkdir()
+    run(app, env, '--qa-read', expected=1)
+    web.rmdir()
+    moved.rename(web)
+    run(app, env, '--qa-read')
+    print('Nested junction, hard link and replaced UDF refused, valid identity accepted again', flush=True)
+
+
+def kit_window(desk, binary):
+    # Only the isolated catalog from this exact extracted directory is ours.
+    # Check the actual window owner without starting PowerShell or WMI.
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    desk.user.FindWindowW.argtypes = [w.LPCWSTR, w.LPCWSTR]
+    desk.user.FindWindowW.restype = w.HWND
+    kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    kernel.OpenProcess.restype = w.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]
+    kernel.QueryFullProcessImageNameW.restype = w.BOOL
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    kernel.CloseHandle.restype = w.BOOL
+    hwnd = desk.user.FindWindowW(None, 'Niconico Desktop V - Login QA')
+    if not hwnd or not desk.user.IsWindowVisible(hwnd):
+        return None
+    pid = w.DWORD()
+    assert desk.user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    handle = kernel.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    assert handle
+    try:
+        path = ctypes.create_unicode_buffer(32768)
+        size = w.DWORD(len(path))
+        assert kernel.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size))
+        assert binary.samefile(path.value)
+        return hwnd
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def startup_window(desk, catalog):
+    # The startup session check owns this hidden window until its callback.
+    # Inspect window ownership only. No document or account data is read.
+    hidden = desk.user.FindWindowW('NicoVOfficialLogin', None)
+    if not hidden:
+        return False
+    owner, other = w.DWORD(), w.DWORD()
+    assert desk.user.GetWindowThreadProcessId(catalog, ctypes.byref(owner))
+    return bool(desk.user.GetWindowThreadProcessId(hidden, ctypes.byref(other))
+                and owner.value == other.value)
+
+
+def kit_smoke(app, env, root):
+    desk = Desktop()
+    binary = app.with_name('NiconicoDesktopV-LoginQA.exe')
+    for path in (app, binary):
+        data = path.read_bytes()
+        for marker in ('--qa-write', '--qa-read', '--watch-ui-fixture', 'NICO_WATCH_UI_TRACE',
+                       '--official-login-check', 'v_profile_probe', 'NicoV-LoginQA-20261212-CI',
+                       'NICO_WATCH_SYNTHETIC_SESSION', 'NICO_CATALOG_TEST_ACCOUNT',
+                       'synthetic-watch-session'):
+            assert all(marker.encode(enc) not in data for enc in ('ascii', 'utf-16-le')), marker
+    assert 'https://account.nicovideo.jp/login'.encode('utf-16-le') in binary.read_bytes()
+    run(app, env, '--qa-write', expected=1)
+    original = set(app.parent.rglob('*'))
+    # Keep the original pair, including the 3 s relaunch interval. Compare
+    # immediate and settled closes on the same uncredentialed QA profile.
+    previous_exit = None
+    # Four relaunches in each group. Never retry or suppress a failed open.
+    schedule = [(0, 3), (2, 0), (0, 0)] * 4 + [(2, 0)]
+    for attempt, (hold, gap) in enumerate(schedule):
+        started = time.monotonic()
+        interval = -1 if previous_exit is None else round(1000 * (started - previous_exit))
+        print(f'QA launch={attempt + 1} gap_ms={interval}', flush=True)
+        process = subprocess.Popen([app], cwd=app.parent, env=env)
+        try:
+            deadline = time.monotonic() + 40
+            while process.poll() is None and time.monotonic() < deadline:
+                hwnd = kit_window(desk, binary)
+                if hwnd and (root / 'WebView2/EBWebView').is_dir():
+                    break
+                time.sleep(.2)
+            else:
+                raise AssertionError(f'QA GUI startup failed, exit={process.poll()}')
+            assert (root / 'NiconicoDesktopV/.library.lock').is_file()
+            if attempt == 0:
+                print('Concurrent launch during the first catalog, refusal required', flush=True)
+                run(app, env, expected=1)
+            if hold:
+                time.sleep(hold)
+            pending = startup_window(desk, hwnd)
+            closing = time.monotonic()
+            desk.post(hwnd, 0x0010)
+            status = process.wait(timeout=15)
+            previous_exit = time.monotonic()
+            print(f'QA close={attempt + 1} hold_s={hold} startup_window={int(pending)} '
+                  f'open_ms={round(1000 * (closing - started))} '
+                  f'close_ms={round(1000 * (previous_exit - closing))} exit={status}', flush=True)
+            assert status == 0
+            time.sleep(gap)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=6)
+    assert set(app.parent.rglob('*')) == original, 'Unexpected file in the extracted kit'
+    print(f'Extracted manual kit completed {len(schedule)} launches, used dedicated library and UDF, '
+          'refused concurrent launcher',
+          flush=True)
+
+
+def exercise(app, work, probe):
+    local = local_data()
+    root = local / ('NicoV-LoginQA-20261212-CI' if probe else 'NicoV-LoginQA-20261212')
+    assert not os.path.lexists(root)
+    env = dict(os.environ)
+    ordinary, before, _ = decoys(work, env)
+    env.pop('WEBVIEW2_USER_DATA_FOLDER')
+    # Exclusive synthetic markers also cover the OS known folder, which the
+    # WebView2 code resolves separately from the launcher's environment.
+    sentinels = {}
+    for name in ('NiconicoDesktopV', 'NiconicoDesktopV-WebView2', 'NiconicoDesktopV-Portable',
+                 'NiconicoDesktopV-WebView2-Portable', 'NiconicoDesktopV-WebView2-PersistenceProbe'):
+        path = local / name
+        path.mkdir()
+        (path / 'probe-marker').write_bytes(b'keep')
+        sentinels[path] = snapshot(path)
+    reject_bad_profiles(app, env, root, ordinary)
+    if probe:
+        lifecycle(app, env, root, ordinary)
+    else:
+        kit_smoke(app, env, root)
+    assert digest(root / 'v_gui_feathericon.ttf') == FEATHERICON_SHA
+    print(f'Embedded Feathericon extracted by the GUI SHA-256 {FEATHERICON_SHA}', flush=True)
+    assert snapshot(ordinary) == before
+    for path, saved in sentinels.items():
+        assert snapshot(path) == saved
+    print('Known-folder and environment decoys unchanged', flush=True)
+
+
+def main():
+    parser = ArgumentParser()
+    parser.add_argument('--probe', type=Path)
+    parser.add_argument('--zip', type=Path)
+    parser.add_argument('--commit')
+    args = parser.parse_args()
+    assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        if args.probe:
+            exercise(args.probe, work, True)
+        else:
+            folder = work / 'Extracted Login QA'
+            with ZipFile(args.zip) as archive:
+                assert archive.testzip() is None
+                archive.extractall(folder)
+            build = (folder / 'BUILD.txt').read_text(encoding='utf-8').splitlines()
+            assert build[0] == 'Source ' + args.commit
+            assert 'Start-LoginQA.exe -> NiconicoDesktopV-LoginQA.exe' in build
+            assert ('Feathericon https://github.com/feathericon/feathericon/blob/'
+                    'c60fd50debdce9fc6bfda37eda2d7c812e769d03/build/fonts/feathericon.ttf') in build
+            assert f'Feathericon SHA-256 {FEATHERICON_SHA} (licenses/Feathericon-MIT.txt)' in build
+            assert digest(folder / 'licenses/Feathericon-MIT.txt') == NOTICE_SHA
+            print(f'Feathericon MIT notice in extracted ZIP SHA-256 {NOTICE_SHA}', flush=True)
+            manifest = folder / 'SHA256SUMS.txt'
+            payload = {path.relative_to(folder).as_posix() for path in folder.rglob('*')
+                       if path.is_file() and path != manifest}
+            for line in manifest.read_text(encoding='utf-8').splitlines():
+                sha, name = line.split('  ', 1)
+                assert name in payload and digest(folder / name) == sha
+                payload.remove(name)
+            assert not payload
+            print(f'Manifest SHA-256 {digest(manifest)} (all payload files verified)', flush=True)
+            exercise(folder / 'Start-LoginQA.exe', work, False)
+
+
+if __name__ == '__main__':
+    main()
