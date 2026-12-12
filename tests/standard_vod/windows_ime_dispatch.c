@@ -17,8 +17,7 @@ static CANDIDATEFORM candidate;
 static BOOL place(HIMC context, const CANDIDATEFORM *form) {
     CHECK(context && form);
     candidate = *form;
-    ++placements;
-    return TRUE;
+    return ++placements > 1;
 }
 static LONG read_preedit(HIMC context, DWORD field, void *dst, DWORD bytes) {
     CHECK(context);
@@ -100,7 +99,12 @@ int main(void) {
     SendMessageW(h, WM_IME_NOTIFY, IMN_OPENCANDIDATE, 1);
     SendMessageW(h, WM_IME_NOTIFY, IMN_CHANGECANDIDATE, 1);
     CHECK(starts == 1 && marks == 1 && previews == 1 && notifications == 2);
-    CHECK(placements == 1 && candidate.dwStyle == CFS_EXCLUDE);
+    CHECK(placements == 1);
+    nico_ime_position(h);
+    CHECK(placements == 2);
+    nico_ime_position(h);
+    CHECK(placements == 2 && candidate.dwStyle == CFS_EXCLUDE);
+    puts("Candidate positioning retried after failure at the same coordinates and stopped after success");
     CHECK(candidate.ptCurrentPos.x == 170 && candidate.ptCurrentPos.y == 50);
     RECT caret = {170, 50, 171, 75};
     CHECK(EqualRect(&caret, &candidate.rcArea));

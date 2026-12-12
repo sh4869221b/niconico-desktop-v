@@ -91,8 +91,7 @@ static void nico_ime_position(HWND hwnd) {
     form.ptCurrentPos.x = b.caret.left;
     form.ptCurrentPos.y = b.caret.top;
     form.rcArea = b.caret;
-    ime->caret = b.caret;
-    ImmSetCandidateWindow(context, &form);
+    if (ImmSetCandidateWindow(context, &form)) ime->caret = b.caret;
     ImmReleaseContext(hwnd, context);
 }
 
