@@ -22,6 +22,7 @@ GUI_REVISION = '3893fbf085a687fe57c03f493675bb53ed7399d5'
 VGLYPH_REVISION = '408aed5bb51be452f48e5bacc223dc86c2e9ed4b'
 GUI_GG_SHA = 'c33107a93ddc193aef5eed42065a65bb2b496bcb3e9539c784a11052b4d653a5'
 GUI_WINDOWS_SOKOL_SHA = '9bebcda76afdc8164d2603b7cc580ec64449fb33400c57e38800c570d2c6f280'
+GUI_WINDOWS_INLINE = PROJECT / 'tools/toolchain/gui-windows-inline-ime.patch'
 GUI_WINDOWS_INPUT = PROJECT / 'tools/toolchain/gui-windows-input.patch'
 LINUX_ZIP_SHA = 'e4af4b5a14bba7c070e1a0fdf504b28e96ed9a040a7c6ffdbe7d4c9fed7501e7'
 MODULE_PATH = f'{PROJECT / "modules"}|@vlib|@vmodules'
@@ -104,6 +105,8 @@ def setup(root, archive, gui_player):
             subprocess.run([*git, 'apply', PROJECT / 'tools/toolchain/gui-streaming-image.patch'],
                            check=True)
             subprocess.run([*git, 'apply', GUI_WINDOWS_INPUT], check=True)
+            if windows:
+                subprocess.run([*git, 'apply', GUI_WINDOWS_INLINE], check=True)
         for name in ('vcache', 'v3cache', 'tmp'):
             (stage / name).mkdir()
         _, version = checked_compiler(stage, compiler_env(stage))
@@ -165,7 +168,7 @@ def main():
                                  'root with setup --gui-player')
             if os.name == 'nt' and subprocess.run([
                     'git', '-C', root / 'modules/gui', 'apply', '--reverse', '--check',
-                    GUI_WINDOWS_INPUT]).returncode:
+                    GUI_WINDOWS_INPUT, GUI_WINDOWS_INLINE]).returncode:
                 parser.error('Missing Windows GUI input patch. Prepare a fresh isolated root '
                              'with setup --gui-player')
         signin = ()
