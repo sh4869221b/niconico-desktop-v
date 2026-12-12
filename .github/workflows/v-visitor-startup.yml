@@ -67,6 +67,12 @@ jobs:
           $toolchain = Join-Path $root 'v053-gui'
           $stage = (New-Item -ItemType Directory (Join-Path $root 'visitor-probe')).FullName
           $visitor = Join-Path $stage 'NiconicoDesktopV-Visitor.exe'
+          # Read-only classifier in this job's ephemeral collector translation unit.
+          $gc = Join-Path $toolchain 'distribution/v/thirdparty/libgc/gc.c'
+          $source = [IO.File]::ReadAllText($gc).Replace("`r`n", "`n")
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
+          if ($hash -ine '711336923f4288267a459a9567e054f46e0ef8fc4e1d6d0ba810efd65d480714') { throw 'Unexpected collector' }
+          Add-Content -Encoding ascii -LiteralPath $gc -Value ("`n" + (Get-Content -Raw tests/standard_vod/visitor_gc_region.h))
           Copy-Item tests/standard_vod/visitor_stack.h cmd/niconico-desktop-v
           @('module main', '#include "@DIR/visitor_stack.h"') | Set-Content -Encoding ascii cmd/niconico-desktop-v/visitor_stack_windows.c.v
           python -B tools/toolchain/development.py --root $toolchain build --gui-player --d3d11 --visitor --output $visitor -- -no-prod-options -arch amd64 -cflags '-O3 -g -fno-omit-frame-pointer -fno-lto -fno-strict-aliasing -fwrapv' -gc boehm -d mf_ui_probe -d watch_ui_probe

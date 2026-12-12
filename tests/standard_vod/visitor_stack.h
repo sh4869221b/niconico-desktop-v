@@ -5,14 +5,28 @@
 #include <stdint.h>
 #include <wchar.h>
 
+extern const char *visitor_gc_region(void *);
+
 static HANDLE visitor_report = INVALID_HANDLE_VALUE;
 static volatile LONG visitor_fault_count;
 
 static LONG CALLBACK visitor_trace_fault(EXCEPTION_POINTERS *p) {
     if (p->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
         InterlockedIncrement(&visitor_fault_count) > 4) return EXCEPTION_CONTINUE_SEARCH;
-    void *frames[25] = {p->ExceptionRecord->ExceptionAddress};
-    USHORT count = CaptureStackBackTrace(0, 24, frames + 1, NULL);
+    if (p->ExceptionRecord->NumberParameters >= 2) {
+        void *at = (void *)p->ExceptionRecord->ExceptionInformation[1];
+        MEMORY_BASIC_INFORMATION page = {0};
+        VirtualQuery(at, &page, sizeof page);
+        char record[128];
+        DWORD written;
+        int n = snprintf(record, sizeof record, "region %s operation=%lu state=%lx type=%lx protect=%lx\n",
+                         visitor_gc_region(at), (DWORD)p->ExceptionRecord->ExceptionInformation[0],
+                         page.State, page.Type, page.Protect);
+        if (n > 0 && n < (int)sizeof record)
+            WriteFile(visitor_report, record, (DWORD)n, &written, NULL);
+    }
+    void *frames[33] = {p->ExceptionRecord->ExceptionAddress};
+    USHORT count = CaptureStackBackTrace(0, 32, frames + 1, NULL);
     for (int i = 0; i <= count; ++i) {
         MEMORY_BASIC_INFORMATION region;
         char path[MAX_PATH], line[MAX_PATH + 64];

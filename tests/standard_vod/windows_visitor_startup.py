@@ -25,6 +25,9 @@ def fault_frames(work, exe):
     base = next(line.split()[1] for line in dump.splitlines() if line.startswith('ImageBase'))
     addresses = []
     for row in trace.read_text().splitlines():
+        if row.startswith('region '):
+            print('fault', row, flush=True)
+            continue
         frame, module, offset = row.split()
         print('fault frame', frame, module, offset, flush=True)
         if module.lower() == exe.name.lower():
