@@ -224,7 +224,9 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
         assert len(catalog.rows('gui-child')) == 1
 
         if check_volume:
-            key(desk, hwnd, ord('M'), 0x32)
+            # A manually selected comment can retain keyboard focus after restore.
+            mx, my = map(int, player.rows('mf-audio-controls')[-1][-2:])
+            desk.click(hwnd, mx, my)
             player.until(lambda: player.rows('mf-mute')[-1] == ['1', '0.00'] or None)
         desk.click(hwnd, qx, qy)
         player.until(lambda: has_rows(player, 'service-comments', 3))

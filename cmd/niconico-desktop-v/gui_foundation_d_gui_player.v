@@ -790,6 +790,12 @@ fn gui_foundation_update(_ f32, data voidptr) {
 	}
 	mut player := view.player
 	if player.trace != none && !player.controls_logged {
+		if volume := window.find_layout_by_id('mf-volume') {
+			if mute := window.find_layout_by_id('mf-mute') {
+				v, m := volume.shape, mute.shape
+				player.log('mf-audio-controls ${int(v.x)} ${int(v.y + v.height / 2)} ${int(v.width)} ${int(m.x + m.width / 2)} ${int(m.y + m.height / 2)}')
+			}
+		}
 		if rate := window.find_layout_by_id('mf-rate') {
 			s := rate.shape
 			player.log('mf-rate-control ${int(s.x + s.width / 2)} ${int(s.y + s.height / 2)}')
@@ -972,12 +978,6 @@ fn gui_mf_controls(mut player FoundationView, window &gui.Window) {
 		if id == 'mf-seek' { coordinates << int(s.width) }
 		if id == 'mf-video' {
 			player.log('mf-viewport ${int(s.x)} ${int(s.y)} ${int(s.width)} ${int(s.height)}')
-		}
-	}
-	if volume := window.find_layout_by_id('mf-volume') {
-		if mute := window.find_layout_by_id('mf-mute') {
-			v, m := volume.shape, mute.shape
-			player.log('mf-audio-controls ${int(v.x)} ${int(v.y + v.height / 2)} ${int(v.width)} ${int(m.x + m.width / 2)} ${int(m.y + m.height / 2)}')
 		}
 	}
 	player.log('mf-controls ${coordinates.map(it.str()).join(' ')} ${window.context().scale}')
