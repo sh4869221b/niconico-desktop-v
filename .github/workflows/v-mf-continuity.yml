@@ -33,7 +33,7 @@ jobs:
           cmd.exe /d /c $command
           .\audio_stats_test.exe
           $rows = .\control_test.exe
-          if ($rows.Count -ne 12) { throw 'Missing control case' }
+          if ($rows.Count -ne 15) { throw 'Missing control case' }
           foreach ($line in $rows) {
             $row = $line | ConvertFrom-Json
             if ($row.windows.Count -ne 3) { throw 'Invalid observation' }

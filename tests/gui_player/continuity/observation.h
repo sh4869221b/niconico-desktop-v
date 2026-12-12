@@ -36,7 +36,14 @@ struct LowRuns {
 };
 
 struct Observation {
-    static constexpr unsigned duration_ms = 3600;
+    static constexpr unsigned duration_ms = 3600, target_frames = 44100 * 36 / 10;
+    static constexpr unsigned timeout_ms = duration_ms + 200;
+
+    // Never discard the first packet or shorten the sample budget. Give the
+    // final packet up to 200 ms to arrive, then fail a short observation.
+    bool more(unsigned long long elapsed) const {
+        return elapsed < timeout_ms && (elapsed < duration_ms || frames < target_frames);
+    }
     AudioStats windows[3];
     LowRuns quiet, left, right, tagged;
     CrossingIntervals periods[2];
@@ -98,8 +105,8 @@ struct Observation {
     }
 
     bool transport_ok() const {
-        if (device_gaps || qpc_gaps || gap_flags || invalid_time || missing_data ||
-            elapsed_ms < duration_ms || elapsed_ms > duration_ms + 200) return false;
+        if (device_gaps || qpc_gaps || first_gap_flag || gap_flags || invalid_time || missing_data ||
+            frames < target_frames || elapsed_ms < duration_ms || elapsed_ms > timeout_ms) return false;
         for (auto &w : windows)
             if (!w.complete() || w.timing_errors) return false;
         return true;
@@ -120,7 +127,8 @@ struct Observation {
         return consistent(windows[0]) && consistent(windows[1]) && consistent(windows[2]);
     }
     bool continuity_ok() const {
-        return transport_ok() && !left.runs && !right.runs && !tagged.runs &&
+        for (auto &w : windows) if (w.silent_packets) return false;
+        return transport_ok() && !left.runs && !right.runs &&
             !periods[0].long_periods && !periods[1].long_periods;
     }
     int verdict() const {

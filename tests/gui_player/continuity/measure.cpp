@@ -99,7 +99,7 @@ static int observe(DWORD pid, HANDLE process, bool control) {
     HRESULT hr = S_OK;
     int failed = host.unavailable() ? 1 : process_capture(pid, m, &hr);
     if (!control && WaitForSingleObject(process, 0) != WAIT_TIMEOUT) return reject("expired");
-    bool reference_ok = !control || (!failed && !m.underruns && m.consumed >= m.pre_roll + 150000);
+    bool reference_ok = !control || (!failed && !m.underruns && m.consumed >= m.pre_roll + Observation::target_frames);
     int result = host.unavailable() || hr == AUDCLNT_E_SERVICE_NOT_RUNNING ? 3 :
                  failed || !reference_ok ? 4 : m.verdict();
     printf("{\"result\":%d,\"control\":%d,\"pid\":%lu,\"attempted\":%d,\"hresult\":%lu,"

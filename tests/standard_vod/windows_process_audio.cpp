@@ -2,7 +2,7 @@
 
 struct SingleWindow {
     AudioStats &stats;
-    static constexpr unsigned duration_ms = 1200;
+    bool more(ULONGLONG elapsed) const { return elapsed < 1200; }
     HRESULT prepare() { return S_OK; }
     HRESULT pump() { return S_OK; }
     void finish(unsigned elapsed) { stats.wall_ms = elapsed; }

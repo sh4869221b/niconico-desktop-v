@@ -77,11 +77,10 @@ static int process_capture(DWORD pid, Sink &sink, HRESULT *failure) {
     if (FAILED(hr)) return unavailable("process capture start", hr, failure);
 
     const auto start = GetTickCount64();
-    const auto until = start + sink.duration_ms;
-    while (SUCCEEDED(hr) && GetTickCount64() < until) {
+    while (SUCCEEDED(hr) && sink.more(GetTickCount64() - start)) {
         if (FAILED(hr = sink.pump())) break;
         UINT32 pending;
-        while (GetTickCount64() < until && SUCCEEDED(hr = input->GetNextPacketSize(&pending)) && pending) {
+        while (sink.more(GetTickCount64() - start) && SUCCEEDED(hr = input->GetNextPacketSize(&pending)) && pending) {
             BYTE *buffer;
             UINT32 count;
             DWORD flags;
