@@ -27,7 +27,7 @@ def verify(folder):
         assert name in files and digest(folder / name) == sha
         files.remove(name)
     assert not files
-    print('Verified source', source, 'manifest', digest(sums), 'GUI', digest(folder / 'NiconicoDesktopV-GUI.exe'))
+    print('Verified source', source, 'manifest', digest(sums), 'GUI', digest(folder / 'NiconicoDesktopV-GUI.exe'), flush=True)
 
 
 def wait(proc, check, label):
@@ -41,13 +41,12 @@ def wait(proc, check, label):
 
 
 def app_window(desk, folder, parent):
-    query = (f'Get-CimInstance Win32_Process -Filter "ParentProcessId = {parent} AND '
-             "Name='NiconicoDesktopV-GUI.exe'\" | Where-Object {"
-             '$_.ExecutablePath -eq (Join-Path $PWD "NiconicoDesktopV-GUI.exe") -and '
-             '$_.CommandLine -match \'^"[^"]+NiconicoDesktopV-GUI\\.exe" +--gui-stream *$\'} | '
+    query = (f'Get-CimInstance Win32_Process -Filter "ParentProcessId = {parent}" | '
+             'Where-Object { $_.ExecutablePath -eq (Join-Path $PWD "NiconicoDesktopV-GUI.exe") '
+             '-and $_.CommandLine.Trim().EndsWith([string][char]34 + " --gui-stream") } | '
              'Select-Object -ExpandProperty ProcessId')
-    value = subprocess.check_output(['powershell.exe', '-NoProfile', '-Command', query],
-                                    cwd=folder, timeout=10, text=True).strip()
+    value = subprocess.check_output(['pwsh.exe', '-NoProfile', '-NonInteractive', '-Command', query],
+                                    stdin=subprocess.DEVNULL, cwd=folder, timeout=10, text=True).strip()
     if value.isdecimal():
         pid = int(value)
         if hwnd := desk.window(SimpleNamespace(pid=pid)):
@@ -105,7 +104,9 @@ def launch(folder, local, desk, expected, prior):
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     hwnd = None
     try:
+        time.sleep(1)
         hwnd, pid = wait(proc, lambda: app_window(desk, folder, proc.pid), 'stock --gui-stream')
+        print('Verified stock child', pid, flush=True)
         desk.user.SetForegroundWindow(hwnd)
         wait(proc, lambda: desk.user.GetForegroundWindow() == hwnd, 'foreground')
         rect = w.RECT()
@@ -163,6 +164,12 @@ def main():
     assert not any(os.path.lexists(local / name) for name in names), 'Require clean runner'
     folder = Path(os.environ['RUNNER_TEMP']) / 'Stock GUI'
     verify(folder)
+    # Require working process attribution before starting a stock GUI.
+    subprocess.run(['pwsh.exe', '-NoProfile', '-NonInteractive', '-Command',
+                    'if (Get-CimInstance Win32_Process -ErrorAction Stop -Filter '
+                    "\"Name='NiconicoDesktopV-GUI.exe'\") { exit 1 }"],
+                   check=True, stdin=subprocess.DEVNULL, timeout=15)
+    print('Clean host, process lookup ready', flush=True)
     desk = Desktop()
     first = launch(folder, local, desk, ['localone'], None)
     launch(folder, local, desk, ['localtwo', 'localone'], first)
