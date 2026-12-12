@@ -101,7 +101,7 @@ def package(args):
         shutil.copy2(args.toolchain / source, licenses / name)
     for file in ('WebView2-LICENSE.txt', 'WebView2-NOTICE.txt'):
         (stage / file).rename(licenses / file)
-    for name in ('Run-GUI.cmd', 'fonts.conf', 'README.md'):
+    for name in ('Run-GUI.cmd', 'Run-Isolated.cmd', 'Run-Local.cmd', 'fonts.conf', 'README.md'):
         shutil.copy2(args.launcher / name, stage)
     runtime = copy_imports(stage, args.msys, args.objdump)
     record_runtime(args.msys, stage, runtime)

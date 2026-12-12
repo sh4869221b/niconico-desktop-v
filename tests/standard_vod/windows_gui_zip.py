@@ -54,18 +54,31 @@ def launch(folder, work):
             direct.wait(timeout=8)
     env.pop('FONTCONFIG_FILE')
     env.pop('FONTCONFIG_PATH')
-    profile = work / 'isolated-launcher'
+    for script in ('Run-GUI.cmd', 'Run-Isolated.cmd', 'Run-Local.cmd'):
+        launch_script(folder, work, system, desktop, env.copy(), script)
+
+
+def launch_script(folder, work, system, desktop, env, script):
+    profile = work / script.removesuffix('.cmd')
     profile.mkdir()
-    env.update(LOCALAPPDATA=str(profile), NICONICO_FIXTURE_LIBRARY_DIR=str(profile),
-               XDG_CACHE_HOME=str(profile / 'cache'))
+    env.update(LOCALAPPDATA=str(profile), XDG_CACHE_HOME=str(profile / 'cache'))
+    if script == 'Run-GUI.cmd':
+        env.update(NICONICO_FIXTURE_LIBRARY_DIR=str(profile))
+    else:
+        env.pop('NICONICO_GUI_PACKAGE_FIXTURE')
+        env.pop('NICONICO_FIXTURE_LIBRARY_DIR')
+    local = script == 'Run-Local.cmd'
+    command = '*--local-video' if local else '*--gui-stream --fixture'
+    root = profile / 'NiconicoDesktopV-GUI-Trial' if script == 'Run-Isolated.cmd' else profile
+    store = root / 'niconico-desktop-v-fixture'
     with (work / 'launch.log').open('wb') as log:
-        process = subprocess.Popen([system / 'cmd.exe', '/d', '/c', 'Run-GUI.cmd'],
+        process = subprocess.Popen([system / 'cmd.exe', '/d', '/c', script],
                                    cwd=folder, env=env, stdout=log, stderr=subprocess.STDOUT)
     try:
         ps = system / 'WindowsPowerShell/v1.0/powershell.exe'
         query = (f'Get-CimInstance Win32_Process -Filter "ParentProcessId = {process.pid}" | '
                  'Where-Object {$_.Name -eq "NiconicoDesktopV-GUI.exe" -and '
-                 '$_.CommandLine -like "*--gui-stream*" -and $_.CommandLine -like "*--fixture*"} | '
+                 f'$_.CommandLine -like "{command}"}} | '
                  'Select-Object -ExpandProperty ProcessId')
         deadline = time.monotonic() + 25
         while process.poll() is None and time.monotonic() < deadline:
@@ -73,12 +86,14 @@ def launch(folder, work):
                                             env=env, text=True, timeout=8).strip()
             if probe.isdecimal():
                 hwnd = desktop.window(SimpleNamespace(pid=int(probe)))
-                store = profile / 'niconico-desktop-v-fixture'
-                if hwnd and store.is_dir():
+                if hwnd and (local or store.is_dir()):
                     desktop.post(hwnd, 0x0010)
                     assert process.wait(timeout=8) == 0
                     assert not (profile / 'NiconicoDesktopV-WebView2').exists()
-                    print('Extracted Run-GUI.cmd opened and closed the D3D11 catalog with isolated fixture data')
+                    assert not (profile / 'NiconicoDesktopV').exists()
+                    if local:
+                        assert not store.exists()
+                    print(f'Extracted {script} opened and closed the D3D11 window with {command}')
                     return
             time.sleep(.2)
         raise AssertionError(f'Packaged GUI window did not appear. Launcher exit {process.poll()}')
