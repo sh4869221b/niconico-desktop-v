@@ -160,6 +160,7 @@ jobs:
               $app.Refresh()
             }
             if (!$app.MainWindowHandle) { throw 'Local GUI did not open' }
+            Write-Host 'Foreign executable and stale creation time rejected'
             $result = (& $measure capture $launch.pid $launch.created silence) | ConvertFrom-Json
             $code = $LASTEXITCODE
             $result | ConvertTo-Json -Compress
@@ -172,6 +173,8 @@ jobs:
               if (!$app.CloseMainWindow() -or !$app.WaitForExit(4000)) { Stop-Process -InputObject $app }
             }
           }
+          # The GitHub pwsh wrapper otherwise propagates the last native code.
+          exit 0
       - name: Upload the measurement-only ZIP
         id: manual_artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
