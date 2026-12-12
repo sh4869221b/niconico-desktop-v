@@ -141,7 +141,7 @@ fn gui_prepare_watch(mut view GuiFoundation, mut window gui.Window, command GuiW
 		child.saved = none
 	}
 	if !same {
-		comments.blocked = map[string]bool{}
+		view.ng = gui_load_rules(command.fixture)
 		view.speed_index = normal_speed_index
 		view.speed_notice = ''
 	}
@@ -171,9 +171,6 @@ fn gui_prepare_watch(mut view GuiFoundation, mut window gui.Window, command GuiW
 fn gui_set_comment_timeline(mut comments PlayerComments, timeline danmaku.Timeline, follow bool) {
 	comments.model = danmaku.new_player(timeline)
 	comments.model.set_follow(follow)
-	for key, _ in comments.blocked {
-		comments.model.set_user_blocked(key, true) or { continue }
-	}
 	comments.frame = comments.model.frame()
 	comments.position_ms = 0
 	comments.target = ''
@@ -184,7 +181,7 @@ fn gui_install_watch_comments(mut view GuiFoundation, timeline danmaku.Timeline)
 	mut comments := &view.player.comments
 	follow := comments.model.following()
 	gui_set_comment_timeline(mut comments, timeline, follow)
-	view.comment_rows = []gui.ListBoxOption{}
+	gui_filter_comments(mut view)
 	if saved := child.saved {
 		if !follow && saved.timeline.same_rows(timeline) {
 			if row := comments.model.list_comment(saved.row) {

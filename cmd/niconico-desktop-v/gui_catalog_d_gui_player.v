@@ -55,7 +55,7 @@ mut:
 
 fn run_gui_catalog(font string, mut desktop Desktop) {
 	desktop.initialize_watch()
-	if service_player_supported() { desktop.watch_player.gui = &GuiWatchHost{} }
+	if service_player_supported() { desktop.watch_player.gui = &GuiWatchHost{fixture: desktop.service_probe} }
 	mut state := &GuiCatalog{
 		font:            font
 		desktop:         desktop

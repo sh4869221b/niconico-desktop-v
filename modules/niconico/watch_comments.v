@@ -75,9 +75,20 @@ pub fn (c WatchClient) stream_comments(source AuthorizedStream) !danmaku.Timelin
 				position_ms: row.vpos_ms
 				text: row.body
 				commands: finite[..if finite.len > 16 { 16 } else { finite.len }]
-				user_key: if user.len <= 64 && !user.contains_any('\r\n\t') { user } else { '' }
+				user_key: comment_user_key(user, row.commands)
 			}
 		}
 	}
 	return danmaku.decode_comments(json2.encode(output))
+}
+
+fn comment_user_key(user string, commands []string) string {
+	if user.len == 0 || user.len > 64 || !user.bytes().all(it.is_alnum() || it in [`_`, `-`, `.`, `:`]) {
+		return ''
+	}
+	// An anonymous comment must never enter the cross-video public ID namespace.
+	if '184' in commands && user.bytes().all(it.is_digit()) {
+		return ''
+	}
+	return user
 }

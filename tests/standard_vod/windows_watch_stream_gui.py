@@ -33,6 +33,7 @@ def list_state(probe):
 def exercise(app, font, work, port, requests, pairs, denied=False, signed=False):
     catalog_trace, player_trace = work / 'catalog.trace', work / 'player.trace'
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_WATCH_UI_TRACE=str(catalog_trace),
+               NICONICO_FIXTURE_LIBRARY_DIR=str(work.resolve()),
                NICO_GUI_WATCH_TRACE=str(player_trace))
     if signed:
         env['NICO_WATCH_SYNTHETIC_SESSION'] = '1'
@@ -116,6 +117,26 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False)
             comment_at = CUE_TIMES[chosen[1]] / 1000
             player.until(lambda: player.clock(lambda at, paused, seeking, ended:
                                                abs(at - comment_at) < .32 and paused and not seeking))
+            def ng_state(expected):
+                rows = player.rows('mf-ng')
+                if rows and list(map(int, rows[-1][:4])) == expected:
+                    return list(map(int, rows[-1][4:]))
+
+            controls = player.until(lambda: ng_state([0, 0, -1, 60]))
+            desk.click(hwnd, *controls[4:6])
+            player.until(lambda: ng_state([0, 1, -1, 40]))
+            file = work / 'niconico-desktop-v-fixture' / 'comment-ng-v1.txt'
+            assert 'fixture-user' not in file.read_text()
+            desk.click(hwnd, *controls[:2])
+            manager = player.until(lambda: ng_state([1, 1, -1, 40]))
+            desk.click(hwnd, *manager[2:4])
+            player.until(lambda: ng_state([1, 1, 0, 40]))
+            desk.click(hwnd, *manager[4:6])
+            player.until(lambda: ng_state([1, 0, -1, 60]))
+            assert file.read_text().splitlines() == ['NiconicoDesktopV NG 1']
+            desk.click(hwnd, *manager[:2])
+            player.until(lambda: ng_state([0, 0, -1, 60]))
+            print('Isolated HLS NG add and remove restored 60 comments from 40', flush=True)
             desk.post(hwnd, 0x0010)
             catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
             print('Synthetic signed-in watch displayed HLS and a multi-packet Japanese comment batch', flush=True)

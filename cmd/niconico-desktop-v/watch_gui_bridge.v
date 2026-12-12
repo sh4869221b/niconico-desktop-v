@@ -9,6 +9,7 @@ const gui_watch_packet = 32 * 1024
 const gui_watch_message = 8 * 1024 * 1024
 
 struct GuiWatchCommand {
+	fixture bool
 	kind string
 	generation u64
 	video string
@@ -67,6 +68,7 @@ struct GuiWatchReport {
 
 @[heap]
 struct GuiWatchHost {
+	fixture bool
 mut:
 	process &GuiWatchProcess = unsafe { nil }
 	generation u64
@@ -96,6 +98,7 @@ fn (mut host GuiWatchHost) begin(video string, title string, quality string, mes
 	host.offset = 0
 	host.timeline = none
 	host.controls = [GuiWatchCommand{
+		fixture: host.fixture
 		kind: 'prepare'
 		generation: host.generation
 		video: video

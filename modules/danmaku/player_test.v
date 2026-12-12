@@ -1,5 +1,24 @@
 module danmaku
 
+fn test_replace_blocked_updates_both_surfaces_preserving_manual_selection() {
+	timeline := decode_comments('[{"position_ms":0,"text":"A","user_key":"a"},
+		{"position_ms":0,"text":"B","user_key":"b"},{"position_ms":0,"text":"C","user_key":"c"}]')!
+	mut player := new_player(timeline)
+	player.set_follow(false)
+	player.select_list_row(1)!
+	player.replace_blocked({'a': true, 'c': true})!
+	assert player.list_count() == 1
+	assert player.frame().active.len == 1
+	assert player.frame().active[0].comment.text == 'B'
+	assert player.frame().list_cursor? == 0
+	if _ := player.replace_blocked({'': true}) { assert false }
+	assert player.list_count() == 1
+	player.replace_blocked(map[string]bool{})!
+	assert player.frame().list_cursor? == 1
+	assert player.frame().active.len == 3
+	assert !player.following()
+}
+
 fn test_seek_forward_and_backward_respects_half_open_interval() {
 	timeline := decode_comments('[{"position_ms":4100,"text":"再開"},
 		{"position_ms":100,"text":"流れる"},{"position_ms":100,"text":"固定","commands":["ue"]}]')!

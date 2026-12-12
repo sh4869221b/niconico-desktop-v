@@ -57,6 +57,29 @@ def run(work, screen, app, font):
 
             xy = until(control)
             before = geometry()
+            def ng(expected):
+                rows = [row.split()[1:] for row in (work / 'trace').read_text().splitlines()
+                        if row.startswith('mf-ng ')]
+                if rows and list(map(int, rows[-1][:4])) == expected:
+                    if int(rows[-1][4]) < int(before['WIDTH']):
+                        return rows[-1][4:]
+
+            def click(xy):
+                command('xdotool', 'mousemove', '--window', wid, *xy, 'click', '1')
+
+            actions = until(lambda: ng([0, 0, -1, 60]))
+            click(actions[2:4])
+            click(actions[4:6])
+            until(lambda: ng([0, 1, -1, 48]))
+            click(actions[:2])
+            manage = until(lambda: ng([1, 1, -1, 48]))
+            click(manage[2:4])
+            until(lambda: ng([1, 1, 0, 48]))
+            click(manage[4:6])
+            until(lambda: ng([1, 0, -1, 60]))
+            click(manage[:2])
+            until(lambda: ng([0, 0, -1, 60]))
+            print('NG management: selected one synthetic author, list 60 -> 48 -> 60')
             command('xdotool', 'mousemove', '--window', wid, *xy, 'click', '1')
             until(lambda: full() and geometry()['WIDTH'] == '1280' and geometry()['HEIGHT'] == '800')
             command('xdotool', 'key', 'Escape')
@@ -65,11 +88,14 @@ def run(work, screen, app, font):
             until(lambda: full() and geometry()['WIDTH'] == '1280')
             command('xdotool', 'key', 'F11')
             until(lambda: not full() and geometry() == before)
+
             close_window(screen, wid)
             assert player.wait(timeout=8) == 0
             print('Fullscreen: button, Esc and F11 twice, native X11 state and geometry restored')
         except Exception:
             print((work / 'x11.log').read_text(errors='replace')[-1100:])
+            if (work / 'trace').exists():
+                print((work / 'trace').read_text()[-1200:])
             raise
         finally:
             for proc in (player, manager):

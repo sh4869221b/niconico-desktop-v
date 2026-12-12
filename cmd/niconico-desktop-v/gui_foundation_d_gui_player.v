@@ -3,6 +3,7 @@ module main
 import danmaku
 import gg
 import gui
+import librarymodel
 import math
 import os
 import playback
@@ -41,6 +42,7 @@ mut:
 	speed_index            int = normal_speed_index
 	restore_speed          bool
 	speed_notice           string
+	ng                     GuiCommentNG
 	video_click            ?GuiVideoBox
 	video_press_x          f32
 	video_press_y          f32
@@ -215,7 +217,7 @@ fn gui_foundation_layout(window &gui.Window) gui.View {
 		padding: gui.Padding{12, 12, 12, 12}
 		content: [
 			toolbar,
-			gui_japanese(view.player.label + view.speed_notice, 16, gui.theme().text_style.color),
+			gui_japanese(view.player.label + view.speed_notice + '　' + view.ng.notice, 16, gui.theme().text_style.color),
 			body,
 			gui.row(
 				sizing:  gui.fill_fixed
@@ -489,6 +491,7 @@ fn gui_video_view(view &GuiFoundation, width f32, height f32) gui.View {
 }
 
 fn gui_foundation_comments(mut view GuiFoundation, width f32, height f32, mut window gui.Window) gui.View {
+	if view.ng.visible { return gui_ng_manager(view, width, height, mut window) }
 	comments := view.player.comments
 	if view.comment_rows.len != comments.model.list_count() {
 		mut rows := []gui.ListBoxOption{cap: comments.model.list_count()}
@@ -512,6 +515,7 @@ fn gui_foundation_comments(mut view GuiFoundation, width f32, height f32, mut wi
 			} else {
 				'コメント一覧'
 			}, 18, gui.theme().text_style.color),
+			gui.row(sizing: gui.fill_fit, padding: gui.padding_none, spacing: 5, content: [
 			gui_mf_button('comments-follow', 206, 132, if comments.model.following() {
 				'追従を停止'
 			} else {
@@ -521,9 +525,17 @@ fn gui_foundation_comments(mut view GuiFoundation, width f32, height f32, mut wi
 					mut state := win.state[GuiFoundation]()
 					mut model := &state.player.comments.model
 					model.set_follow(!model.following())
+					state.player.comments.target = ''
 					gui_comment_tick(mut state.player.comments, i64(state.status.position * 1000))
 					if model.following() { gui_follow_comment(mut state) }
 				}),
+			gui_mf_button('ng-manage', 216, 96, 'NG管理', fn (_ &gui.Layout, mut _ gui.Event, mut win gui.Window) {
+				mut state := win.state[GuiFoundation]()
+				state.ng.visible = true
+				state.ng.selection = -1
+				win.set_id_focus(217)
+			}),
+			]),
 			window.list_box(
 				id:           'player-comments'
 				data:         view.comment_rows
@@ -551,12 +563,7 @@ fn gui_foundation_comments(mut view GuiFoundation, width f32, height f32, mut wi
 						}),
 					gui_mf_button('comments-block', 208, 122, 'ユーザーをNG', fn (_ &gui.Layout, mut _ gui.Event, mut win gui.Window) {
 						mut state := win.state[GuiFoundation]()
-						mut comments := &state.player.comments
-						if comments.target == '' { return }
-						comments.model.set_user_blocked(comments.target, true) or { return }
-						comments.blocked[comments.target] = true
-						comments.target = ''
-						gui_comment_tick(mut state.player.comments, i64(state.status.position * 1000))
+						gui_block_comment(mut state, mut win)
 					}),
 				]
 			),
@@ -570,6 +577,15 @@ fn gui_choose_comment(mut view GuiFoundation, row int) {
 	comments.model.select_list_row(row) or { return }
 	comment := comments.model.list_comment(row) or { return }
 	comments.target = comment.user_key
+	view.ng.notice = if comment.user_key == '' {
+		'この行はNG対象外'
+	} else if view.watch == unsafe { nil } {
+		'NG対象はこの再生のみ'
+	} else if librarymodel.is_public_comment_id(comment.user_key) {
+		'NG対象は全動画'
+	} else {
+		'NG対象はこの動画のみ'
+	}
 	comments.frame = comments.model.frame()
 }
 
@@ -650,7 +666,7 @@ fn gui_foundation_stop(_ &gui.Layout, mut _ gui.Event, mut window gui.Window) {
 
 fn gui_foundation_event(e &gui.Event, mut window gui.Window) {
 	mut view := window.state[GuiFoundation]()
-	if e.typ == .mouse_scroll && view.observed_layout && view.player.comments.model.list_count() > 0 {
+	if e.typ == .mouse_scroll && !view.ng.visible && view.observed_layout && view.player.comments.model.list_count() > 0 {
 		if layout := window.find_layout_by_id('mf-comment-panel') {
 			if layout.shape.point_in_shape(e.mouse_x, e.mouse_y) {
 				view.player.comments.model.set_follow(false)
@@ -754,7 +770,10 @@ fn gui_foundation_update(_ f32, data voidptr) {
 	if !view.observed_layout {
 		return
 	}
-	gui_track_comment_scroll(mut view, mut window)
+	if !view.ng.visible { gui_track_comment_scroll(mut view, mut window) }
+	$if mf_ui_probe ? {
+		if view.player.trace != none { gui_probe_ng(mut view, window) }
+	}
 	mut player := view.player
 	if player.trace != none && !player.controls_logged {
 		if rate := window.find_layout_by_id('mf-rate') {

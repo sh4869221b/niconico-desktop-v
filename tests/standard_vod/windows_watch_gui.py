@@ -182,7 +182,7 @@ def upstream(files, denied=False, signed=False, catalog=False):
                     {'vposMs': at,
                      'body': ('合成コメント' * 27 + str(i)) if signed
                      else ('Changed synthetic comment' if changed and i == len(CUE_TIMES) - 1
-                           else f'Synthetic comment {i}'), 'userId': 'fixture-user',
+                           else f'Synthetic comment {i}'), 'userId': f'fixture-user-{i % 3}',
                      'commands': [('ue', 'naka', 'shita')[i // 12 % 3], 'yellow']}
                     for i, at in enumerate(CUE_TIMES)
                 ]}]})

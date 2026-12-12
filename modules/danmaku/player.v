@@ -215,6 +215,20 @@ pub fn (mut player Player) select_list_row(index int) ! {
 	player.cursor = index
 }
 
+// Install a saved selection with a single schedule rebuild even on large lists.
+pub fn (mut player Player) replace_blocked(keys map[string]bool) ! {
+	if keys.len > max_blocked_users {
+		return ModelError{ kind: .limit_exceeded }
+	}
+	for key, enabled in keys {
+		if !enabled || key == '' || !valid_user_key(key) {
+			return ModelError{ kind: .invalid_input }
+		}
+	}
+	player.blocked = keys.clone()
+	player.rebuild()
+}
+
 // set_user_blocked applies an exact opaque key across the list and overlay.
 pub fn (mut player Player) set_user_blocked(key string, blocked bool) ! {
 	if key == '' || !valid_user_key(key) {

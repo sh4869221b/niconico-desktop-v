@@ -90,18 +90,18 @@ pub fn (store Store) load() !Snapshot {
 }
 
 fn (store Store) read_document() !Document {
-	path := os.join_path(store.directory, file_name)
+	data := store.read_bounded(file_name, '{"version":${current_version},"searches":[],"bookmarks":[],"history":[]}')!
+	return decode_document(data)
+}
+
+fn (store Store) read_bounded(name string, absent string) !string {
+	path := os.join_path(store.directory, name)
 	if os.is_link(path) {
 		return LibraryError{ kind: .io }
 	}
 	info := os.lstat(path) or {
 		if absent_file_error(err) {
-			return Document{
-				version:   current_version
-				searches:  []
-				bookmarks: []
-				history:   []
-			}
+			return absent
 		}
 		return LibraryError{ kind: .io }
 	}
@@ -130,7 +130,7 @@ fn (store Store) read_document() !Document {
 		}
 		data << buffer[..n]
 	}
-	return decode_document(data.bytestr())
+	return data.bytestr()
 }
 
 fn decode_document(data string) !Document {
@@ -179,7 +179,10 @@ fn decode_document(data string) !Document {
 }
 
 fn (store Store) publish(doc Document) ! {
-	data := json2.encode(doc)
+	store.publish_data(file_name, json2.encode(doc))!
+}
+
+fn (store Store) publish_data(name string, data string) ! {
 	if data.len > max_file_bytes {
 		return LibraryError{ kind: .limit_exceeded }
 	}
@@ -187,7 +190,7 @@ fn (store Store) publish(doc Document) ! {
 	temp := os.join_path(store.directory, '.library-${suffix.hex()}.tmp')
 	write_temporary(temp, data)!
 	defer { os.rm(temp) or {} }
-	replace_file(temp, os.join_path(store.directory, file_name))!
+	replace_file(temp, os.join_path(store.directory, name))!
 }
 
 fn (store Store) update(change fn (mut Document) !bool) !Snapshot {
