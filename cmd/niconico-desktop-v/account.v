@@ -108,14 +108,19 @@ fn account_job(client niconico.WatchClient, ticket u64, kind AccountJobKind, por
 			job <- AccountResult{ticket: ticket, kind: kind, window_failed: failed}
 			return
 		}
-		status := client.account_status(cookie)
-		job <- AccountResult{
-			ticket: ticket
-			kind: kind
-			status: status
-			cookie: if status == .signed_in { cookie } else { '' }
-			window_failed: failed
-		}
+		verify_account(client, ticket, kind, cookie, failed, job)
+	}
+}
+
+fn verify_account(client niconico.WatchClient, ticket u64, kind AccountJobKind, cookie string,
+	failed bool, job chan AccountResult) {
+	status := client.account_status(cookie)
+	job <- AccountResult{
+		ticket: ticket
+		kind: kind
+		status: status
+		cookie: if status == .signed_in { cookie } else { '' }
+		window_failed: failed
 	}
 }
 
