@@ -1,0 +1,164 @@
+"""Dispatch synthetic Win32 IME lifecycle messages to a disposable guest catalog.
+
+The composition messages carry status flags only. No IME context, candidate
+UI, keyboard layout, global input or clipboard is accessed by this test.
+"""
+
+from argparse import ArgumentParser
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+from types import SimpleNamespace
+
+from windows_mf_gui import Probe
+from windows_presentation import Desktop
+from windows_visitor import decoys, verify_decoys
+from windows_watch_gui import upstream
+from windows_watch_stream_gui import key
+
+
+WM_IME_STARTCOMPOSITION = 0x010D
+WM_IME_ENDCOMPOSITION = 0x010E
+WM_IME_COMPOSITION = 0x010F
+WM_IME_CHAR = 0x0286
+GCS_COMPSTR = 0x0008
+VK_PROCESSKEY = 0xE5
+ENTER_SCAN = 0x1C
+ESCAPE_SCAN = 0x01
+BACKSPACE_SCAN = 0x0E
+
+
+def exercise(case, desk, hwnd, probe, requests):
+    def control(name):
+        return next((row[1:] for row in reversed(probe.rows('catalog-shell-control'))
+                     if row[0] == 'catalog-' + name), None)
+
+    def panel():
+        return probe.rows('catalog-shell')[-1][0]
+
+    def begin():
+        desk.post(hwnd, WM_IME_STARTCOMPOSITION)
+        desk.post(hwnd, WM_IME_COMPOSITION, 0, GCS_COMPSTR)
+
+    def cancel():
+        desk.post(hwnd, WM_IME_COMPOSITION, 0, 0)
+        desk.post(hwnd, WM_IME_ENDCOMPOSITION)
+
+    def committed(text):
+        for char in text:
+            desk.post(hwnd, WM_IME_CHAR, ord(char), 1)
+
+    def counts():
+        return len(probe.rows('catalog-request')), requests.count('search')
+
+    def quiet(expected, stage):
+        time.sleep(.35)
+        assert counts() == expected, f'{stage} submitted unexpectedly, counts={counts()}'
+
+    coords = probe.until(lambda: next(iter(probe.rows('catalog-controls')), None))
+    if case == 'inactive':
+        settings = probe.until(lambda: control('settings'))
+        desk.click(hwnd, *map(int, settings))
+        probe.until(lambda: panel() == 'settings' and control('settings') != settings or None)
+        begin()
+        key(desk, hwnd, VK_PROCESSKEY, ESCAPE_SCAN)
+        cancel()
+        quiet((0, 0), 'inactive field')
+        assert panel() == 'settings', 'IME-owned Escape navigated away from settings'
+        key(desk, hwnd, 0x1B, ESCAPE_SCAN)
+        probe.until(lambda: panel() == 'search' and control('settings') == settings or None)
+
+    # Select exact-tag mode while empty. This records idle, with no HTTP request.
+    desk.click(hwnd, *map(int, coords[6:8]))
+    probe.until(lambda: probe.rows('catalog-request') == [['idle', '0']] or None)
+    desk.click(hwnd, *map(int, coords[:2]))
+    time.sleep(.2)
+    begin()
+    committed('合成')
+    desk.post(hwnd, WM_IME_ENDCOMPOSITION)
+    begin()
+    quiet((1, 0), 'intermediate composition')
+    if case == 'commit':
+        key(desk, hwnd, VK_PROCESSKEY, ENTER_SCAN)
+        quiet((1, 0), 'conversion Enter before result')
+    if case in ('cancel', 'edit'):
+        if case == 'edit':
+            key(desk, hwnd, VK_PROCESSKEY, BACKSPACE_SCAN)
+        key(desk, hwnd, VK_PROCESSKEY, ESCAPE_SCAN)
+        cancel()
+        quiet((1, 0), 'cancel')
+        begin()
+    committed('タグ')
+    desk.post(hwnd, WM_IME_ENDCOMPOSITION)
+    if case == 'late':
+        key(desk, hwnd, VK_PROCESSKEY, ENTER_SCAN)
+    quiet((1, 0), 'commit')
+
+    # Only ordinary Enter submits. The fixture accepts exactly 合成タグ, so
+    # leaked preedit, erased prefix and duplicate committed text also fail.
+    for nth in (1, 2):
+        key(desk, hwnd, 0x0D, ENTER_SCAN)
+        probe.until(lambda: len(probe.rows('catalog-response')) >= nth or None)
+        assert probe.rows('catalog-response') == [['ready', '0', '1']] * nth, (
+            'expected exact committed tag once per ordinary Enter')
+        quiet((1 + nth, nth), 'ordinary Enter')
+    assert not probe.rows('gui-child')
+
+
+def run_case(launcher, case, work):
+    work.mkdir()
+    desk = Desktop()
+    env = dict(os.environ, NICO_WATCH_UI_TRACE=str(work / 'catalog.trace'))
+    state = decoys(work, env)
+    with upstream({}, catalog=True) as (port, requests, pairs):
+        process = subprocess.Popen([launcher, '--watch-ui-fixture', str(port), '--gui-stream',
+                                    '--visitor'], env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        probe = Probe(work / 'catalog.trace', process)
+        hwnd = None
+        try:
+            pid, store, login = probe.until(lambda: next(iter(probe.rows('visitor-probe')), None))
+            assert (store, login) == ('0', '0')
+            hwnd = probe.until(lambda: desk.window(SimpleNamespace(pid=int(pid))))
+            desk.user.SetForegroundWindow(hwnd)
+            probe.until(lambda: desk.user.GetForegroundWindow() == hwnd or None)
+            exercise(case, desk, hwnd, probe, requests)
+            assert not pairs
+        finally:
+            if hwnd and process.poll() is None:
+                desk.post(hwnd, 0x0010)
+            try:
+                assert process.wait(timeout=10) == 0
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+                raise
+            verify_decoys(state)
+
+
+def main():
+    if (os.name != 'nt' or os.environ.get('GITHUB_ACTIONS') != 'true'
+            or os.environ.get('V_INPUT_TEST_HOST') != 'github-hosted'
+            or os.environ.get('RUNNER_OS') != 'Windows' or not __debug__):
+        raise SystemExit('Disposable GitHub-hosted Windows runner with assertions required')
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument('launcher', type=Path)
+    launcher = parser.parse_args().launcher.resolve(strict=True)
+    assert launcher.name == 'Start-Visitor.exe'
+    failed = []
+    with tempfile.TemporaryDirectory() as root:
+        for case in ('ordinary', 'commit', 'late', 'cancel', 'edit', 'inactive'):
+            try:
+                run_case(launcher, case, Path(root) / case)
+            except AssertionError as error:
+                print(f'Composition {case}: FAIL {error}', flush=True)
+                failed.append(case)
+            else:
+                print(f'Composition {case}: PASS, 2 ordinary submits, 2 exact responses', flush=True)
+    assert not failed, f'Composition failures: {failed}'
+
+
+if __name__ == '__main__':
+    main()
