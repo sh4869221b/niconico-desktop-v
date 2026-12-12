@@ -1,0 +1,107 @@
+name: Windows ZIP audio measurement kit
+on:
+  push:
+    branches: [qa/v-package-audio-0924d9c]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  kit:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the product ZIP and original synthetic media
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = $env:RUNNER_TEMP
+          $archives = @(
+            @{ id = 16620233877; name = 'product'; sha = '157730abaad85ecc5db3cdfc45c584715a0554798c3f887e3c6df2554063acd5' },
+            @{ id = 16604724010; name = 'original'; sha = 'f9e03ee340aeea47f6c3495aa184982bf7248f40de4b34fce33e65c1663f84ed' }
+          )
+          foreach ($item in $archives) {
+            $zip = Join-Path $root "$($item.name).zip"
+            Invoke-WebRequest -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$($item.id)/zip" `
+              -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' } -OutFile $zip
+            if ((Get-FileHash $zip).Hash -ine $item.sha) { throw 'Source ZIP hash mismatch' }
+            Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root $item.name)
+          }
+          $build = Join-Path $root 'product/BUILD.txt'
+          if ((Get-Content $build -TotalCount 1) -cne 'Source 15d1e5fac3b641a8795543ae00d86c1047f84db4') { throw 'Unexpected product source' }
+          $appHash = (Get-FileHash (Join-Path $root 'product/NiconicoDesktopV-GUI.exe')).Hash.ToLowerInvariant()
+          $toneHash = (Get-FileHash (Join-Path $root 'original/tone.mp4')).Hash.ToLowerInvariant()
+          @("#define APP_HASH `"$appHash`"", "#define TONE_HASH `"$toneHash`"") | Set-Content -Encoding ascii fixture_hashes.h
+          "appHash=$appHash", "toneHash=$toneHash" >> $env:GITHUB_ENV
+          "Product EXE $appHash; original tone $toneHash"
+      - name: Compile the measurement-only executable and run audio statistics controls
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dev = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
+          $command = 'call "{0}" -arch=x64 && cl /nologo /EHsc /std:c++17 /O2 /MT tests\gui_player\audio_stats_test.cpp && audio_stats_test.exe && cl /nologo /EHsc /std:c++17 /O2 /MT /I. /DAUDIO_CHECK_RUNNER /FeMeasureAudio.exe tests\gui_player\windows_package_audio_measure.cpp tests\standard_vod\windows_process_audio.cpp ole32.lib mmdevapi.lib advapi32.lib' -f $dev
+          cmd.exe /d /c $command
+          $imports = (& 'C:\mingw64\bin\objdump.exe' -p MeasureAudio.exe) -join "`n"
+          if ($imports -match '(?i)user32\.dll|PostMessage|SendInput|FindWindow|SetForegroundWindow|CreateProcess') { throw 'Unexpected UI or process launch import' }
+      - name: Check fixed executable, original media, stale PID and real hosted capability
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $root = $env:RUNNER_TEMP
+          $stage = New-Item -ItemType Directory (Join-Path $root 'meter')
+          Copy-Item MeasureAudio.exe $stage
+          Copy-Item (Join-Path $root 'original/tone.mp4') $stage
+          $meter = Join-Path $stage 'MeasureAudio.exe'
+          $app = Join-Path $root 'product/NiconicoDesktopV-GUI.exe'
+          $old = Join-Path $root 'original/NiconicoDesktopV-GUI.exe'
+          $wrong = (& $meter capture $old 1 1 signal) | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 1 -or $wrong.reason -ne 'kit_hash') { throw 'Old product was accepted' }
+          $stale = (& $meter capture $app $PID 1 signal) | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 1 -or $stale.reason -ne 'process_identity') { throw 'Stale target was accepted' }
+          $folder = Split-Path $app
+          $launcher = Start-Process cmd.exe -ArgumentList '/d','/c','Run-Local.cmd' -WorkingDirectory $folder -PassThru
+          $player = $null
+          try {
+            for ($i=0; $i -lt 40 -and !$player; $i++) {
+              $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($launcher.Id) AND Name='NiconicoDesktopV-GUI.exe'"
+              if ($child -and $child.ExecutablePath -ieq $app) { $player = Get-Process -Id $child.ProcessId }
+              else { Start-Sleep -Milliseconds 250 }
+            }
+            if (!$player) { throw 'Packaged local player did not launch' }
+            $created = [string]$player.StartTime.ToFileTimeUtc()
+            $row = (& $meter capture $app $player.Id $created signal) | ConvertFrom-Json
+            if ($row.result -ne $LASTEXITCODE -or $row.pid -ne $player.Id -or $row.result -notin @(2,3,4)) { throw 'Unexpected empty-player result' }
+            $row | ConvertTo-Json -Compress
+          } finally {
+            if ($player -and !$player.HasExited) {
+              if (!$player.CloseMainWindow() -or !$player.WaitForExit(5000)) { Stop-Process -InputObject $player }
+            }
+          }
+          exit 0
+      - name: Package the meter and synthetic clip
+        id: package
+        run: |
+          $root = $env:RUNNER_TEMP
+          $stage = Join-Path $root 'meter'
+          Copy-Item tests/gui_player/package-audio-readme.md (Join-Path $stage 'README.md')
+          $meterHash = (Get-FileHash (Join-Path $stage 'MeasureAudio.exe')).Hash.ToLowerInvariant()
+          "Source $env:GITHUB_SHA`nMeasureAudio.exe $meterHash`ntone.mp4 $env:toneHash`nTarget product EXE $env:appHash" | Set-Content (Join-Path $stage 'BUILD.txt')
+          $zip = Join-Path $root "PackageAudio-$env:GITHUB_SHA.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip
+          $verify = Join-Path $root 'verify-meter'
+          Expand-Archive -LiteralPath $zip -DestinationPath $verify
+          if ((Get-ChildItem $verify).Count -ne 4 -or (Get-FileHash (Join-Path $verify 'MeasureAudio.exe')).Hash -ine $meterHash -or (Get-FileHash (Join-Path $verify 'tone.mp4')).Hash -ine $env:toneHash) { throw 'Invalid kit' }
+          "path=$zip" >> $env:GITHUB_OUTPUT
+          Get-FileHash $zip
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          path: ${{ steps.package.outputs.path }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 5
