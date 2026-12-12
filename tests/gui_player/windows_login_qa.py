@@ -27,8 +27,13 @@ def local_data():
     return Path(folder.value)
 
 
-def run(app, env, *args, expected=0):
-    result = subprocess.run([app, *args], cwd=app.parent, env=env, timeout=45)
+def run(app, env, *args, expected=0, guard=None):
+    result = subprocess.run([app, *args], cwd=app.parent, env=env, timeout=45,
+                            stderr=subprocess.PIPE if guard else None)
+    if guard:
+        message = f'Login QA [13] {guard}'
+        assert message.encode('ascii') in result.stderr, 'Unexpected guard classification'
+        print(message, flush=True)
     assert result.returncode == expected, (args[:1], result.returncode)
 
 
@@ -128,13 +133,17 @@ def lifecycle(app, env, root, ordinary):
     assert (root / 'v_gui_feathericon.ttf').stat().st_size > 1024
     print('QA catalog saved and restored one search, child opened two QA rules, refusal wrote no history',
           flush=True)
+    with (root / 'LoginQA.lock').open('rb'):
+        run(app, env, '--qa-read', expected=1, guard='operation=10 web=0 win32=32')
+    run(app, env, '--qa-read')
+    print('Dedicated lock held then released, refused then reopened', flush=True)
     alias = web / 'alias'
     junction(alias, ordinary)
-    run(app, env, '--qa-read', expected=1)
+    run(app, env, '--qa-read', expected=1, guard='operation=3 web=1 win32=0')
     alias.rmdir()
     linked = library / 'linked'
     os.link(ordinary / 'NiconicoDesktopV' / 'library.json', linked)
-    run(app, env, '--qa-read', expected=1)
+    run(app, env, '--qa-read', expected=1, guard='operation=7 web=0 win32=0')
     linked.unlink()
     moved = root / 'moved'
     web.rename(moved)
@@ -175,6 +184,18 @@ def kit_window(desk, binary):
         kernel.CloseHandle(handle)
 
 
+def startup_window(desk, catalog):
+    # The startup session check owns this hidden window until its callback.
+    # Inspect window ownership only. No document or account data is read.
+    hidden = desk.user.FindWindowW('NicoVOfficialLogin', None)
+    if not hidden:
+        return False
+    owner, other = w.DWORD(), w.DWORD()
+    assert desk.user.GetWindowThreadProcessId(catalog, ctypes.byref(owner))
+    return bool(desk.user.GetWindowThreadProcessId(hidden, ctypes.byref(other))
+                and owner.value == other.value)
+
+
 def kit_smoke(app, env, root):
     desk = Desktop()
     binary = app.with_name('NiconicoDesktopV-LoginQA.exe')
@@ -186,7 +207,13 @@ def kit_smoke(app, env, root):
     assert 'https://account.nicovideo.jp/login'.encode('utf-16-le') in binary.read_bytes()
     run(app, env, '--qa-write', expected=1)
     original = set(app.parent.rglob('*'))
-    for attempt in range(2):
+    # Keep the original pair, including the 3 s relaunch interval. Compare
+    # immediate and settled closes on the same uncredentialed QA profile.
+    previous_exit = None
+    for attempt, (hold, gap) in enumerate([(0, 3), (0, 3)] + [(2, 0), (0, 0)] * 4 + [(2, 0)]):
+        started = time.monotonic()
+        interval = -1 if previous_exit is None else round(1000 * (started - previous_exit))
+        print(f'QA launch={attempt + 1} gap_ms={interval}', flush=True)
         process = subprocess.Popen([app], cwd=app.parent, env=env)
         try:
             deadline = time.monotonic() + 40
@@ -199,16 +226,25 @@ def kit_smoke(app, env, root):
                 raise AssertionError(f'QA GUI startup failed, exit={process.poll()}')
             assert (root / 'NiconicoDesktopV/.library.lock').is_file()
             if attempt == 0:
+                print('Concurrent launch during the first catalog, refusal required', flush=True)
                 run(app, env, expected=1)
+            if hold:
+                time.sleep(hold)
+            pending = startup_window(desk, hwnd)
+            closing = time.monotonic()
             desk.post(hwnd, 0x0010)
             assert process.wait(timeout=15) == 0
-            time.sleep(3)
+            previous_exit = time.monotonic()
+            print(f'QA close={attempt + 1} hold_s={hold} startup_window={int(pending)} '
+                  f'open_ms={round(1000 * (closing - started))} '
+                  f'close_ms={round(1000 * (previous_exit - closing))}', flush=True)
+            time.sleep(gap)
         finally:
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=6)
     assert set(app.parent.rglob('*')) == original, 'Unexpected file in the extracted kit'
-    print('Extracted manual kit opened twice, used dedicated library and UDF, refused concurrent launcher',
+    print('Extracted manual kit completed 11 launches, used dedicated library and UDF, refused concurrent launcher',
           flush=True)
 
 

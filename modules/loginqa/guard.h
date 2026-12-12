@@ -30,54 +30,84 @@ static HANDLE nico_qa_directory(const wchar_t *path, BY_HANDLE_FILE_INFORMATION 
     if (h == INVALID_HANDLE_VALUE) return h;
     wchar_t final[MAX_PATH + 4];
     DWORD n = GetFinalPathNameByHandleW(h, final, ARRAYSIZE(final), 0);
-    if (n < 4 || n >= ARRAYSIZE(final) || wcsncmp(final, L"\\\\?\\", 4) ||
-        wcscmp(final + 4, path) || !GetFileInformationByHandle(h, info) ||
-        !(info->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-        (info->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        CloseHandle(h);
-        return INVALID_HANDLE_VALUE;
-    }
-    return h;
+    DWORD error = ERROR_SUCCESS;
+    if (!n) error = GetLastError();
+    else if (n < 4 || n >= ARRAYSIZE(final) || wcsncmp(final, L"\\\\?\\", 4) ||
+             wcscmp(final + 4, path)) error = ERROR_INVALID_NAME;
+    else if (!GetFileInformationByHandle(h, info)) error = GetLastError();
+    else if (!(info->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+             (info->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) error = ERROR_INVALID_DATA;
+    else return h;
+    CloseHandle(h);
+    SetLastError(error);
+    return INVALID_HANDLE_VALUE;
 }
 
-// Only inspect metadata within the dedicated tree. Reject junctions and
-// multiply linked files before launching a browser on an existing profile.
-static BOOL nico_qa_tree(const wchar_t *dir, unsigned depth, unsigned *remaining) {
+// Return only the failing operation, whether it was under WebView2 and a
+// Win32 error number. The launcher never receives file names or user data.
+enum nico_qa_operation {
+    QA_LIMIT = 1, QA_FIND, QA_REPARSE, QA_DIRECTORY, QA_OPEN, QA_INFO,
+    QA_LINK_COUNT, QA_TYPE, QA_NEXT, QA_LOCK_OPEN, QA_LOCK_INFO, QA_LOCK_TYPE
+};
+
+static int nico_qa_failure(enum nico_qa_operation op, BOOL browser, DWORD error) {
+    return ((int)op << 16) | (browser ? 1 << 24 : 0) | (int)(error > 0xffff ? 0xffff : error);
+}
+
+// Inspect only metadata. Every failure stops the scan, including changes
+// between enumeration and opening a handle.
+static int nico_qa_tree(const wchar_t *dir, unsigned depth, unsigned *remaining, BOOL browser) {
     wchar_t path[MAX_PATH];
-    if (depth > 32 || wcslen(dir) + 3 > ARRAYSIZE(path)) return FALSE;
+    if (depth > 32 || wcslen(dir) + 3 > ARRAYSIZE(path)) return nico_qa_failure(QA_LIMIT, browser, 0);
     wcscpy(path, dir);
     wcscat(path, L"\\*");
     WIN32_FIND_DATAW item;
     HANDLE search = FindFirstFileW(path, &item);
-    if (search == INVALID_HANDLE_VALUE) return FALSE;
-    BOOL ok = FALSE;
+    if (search == INVALID_HANDLE_VALUE) return nico_qa_failure(QA_FIND, browser, GetLastError());
+    int result = 0;
     do {
         if (!wcscmp(item.cFileName, L".") || !wcscmp(item.cFileName, L"..")) continue;
-        if (!*remaining || (item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-            wcslen(dir) + wcslen(item.cFileName) + 2 > ARRAYSIZE(path)) goto done;
+        BOOL web = browser || (!depth && !wcscmp(item.cFileName, L"WebView2"));
+        if (!*remaining || wcslen(dir) + wcslen(item.cFileName) + 2 > ARRAYSIZE(path)) {
+            result = nico_qa_failure(QA_LIMIT, web, 0);
+            break;
+        }
+        if (item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            result = nico_qa_failure(QA_REPARSE, web, 0);
+            break;
+        }
         --*remaining;
         wcscpy(path + wcslen(dir) + 1, item.cFileName);
         BY_HANDLE_FILE_INFORMATION info;
         if (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             HANDLE h = nico_qa_directory(path, &info);
-            if (h == INVALID_HANDLE_VALUE) goto done;
-            BOOL safe = nico_qa_tree(path, depth + 1, remaining);
+            if (h == INVALID_HANDLE_VALUE) {
+                result = nico_qa_failure(QA_DIRECTORY, web, GetLastError());
+                break;
+            }
+            result = nico_qa_tree(path, depth + 1, remaining, web);
             CloseHandle(h);
-            if (!safe) goto done;
         } else {
             HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
                 NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-            if (h == INVALID_HANDLE_VALUE) goto done;
-            BOOL safe = GetFileInformationByHandle(h, &info) && info.nNumberOfLinks == 1 &&
-                !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+            if (h == INVALID_HANDLE_VALUE) {
+                result = nico_qa_failure(QA_OPEN, web, GetLastError());
+                break;
+            }
+            if (!GetFileInformationByHandle(h, &info))
+                result = nico_qa_failure(QA_INFO, web, GetLastError());
+            else if (info.nNumberOfLinks != 1)
+                result = nico_qa_failure(QA_LINK_COUNT, web, 0);
+            else if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+                result = nico_qa_failure(QA_TYPE, web, 0);
             CloseHandle(h);
-            if (!safe) goto done;
         }
+        if (result) break;
     } while (FindNextFileW(search, &item));
-    ok = GetLastError() == ERROR_NO_MORE_FILES;
-done:
+    DWORD last = GetLastError();
+    if (!result && last != ERROR_NO_MORE_FILES) result = nico_qa_failure(QA_NEXT, browser, last);
     FindClose(search);
-    return ok;
+    return result;
 }
 
 static BOOL nico_qa_root(wchar_t *root, BOOL launcher) {
@@ -151,18 +181,21 @@ static BOOL nico_qa_root(wchar_t *root, BOOL launcher) {
 
 // Keep the exclusive guard with the catalog, even if the launcher closes.
 // The GUI validates the tree itself before opening the library or browser.
-static BOOL nico_qa_catalog(const wchar_t *root) {
+static int nico_qa_catalog(const wchar_t *root) {
     wchar_t path[MAX_PATH];
     BY_HANDLE_FILE_INFORMATION info;
-    if (wcslen(root) > MAX_PATH - 32) return FALSE;
+    if (wcslen(root) > MAX_PATH - 32) return nico_qa_failure(QA_LIMIT, FALSE, 0);
     unsigned remaining = 50000;
-    if (!nico_qa_tree(root, 0, &remaining)) return FALSE;
+    int result = nico_qa_tree(root, 0, &remaining, FALSE);
+    if (result) return result;
     wcscpy(path, root);
     wcscat(path, L"\\LoginQA.lock");
     HANDLE guard = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_ALWAYS,
         FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (guard == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(guard, &info) ||
-        info.nNumberOfLinks != 1 || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return FALSE;
-    return TRUE;
+    if (guard == INVALID_HANDLE_VALUE) return nico_qa_failure(QA_LOCK_OPEN, FALSE, GetLastError());
+    if (!GetFileInformationByHandle(guard, &info)) return nico_qa_failure(QA_LOCK_INFO, FALSE, GetLastError());
+    if (info.nNumberOfLinks != 1 || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        return nico_qa_failure(QA_LOCK_TYPE, FALSE, 0);
+    return 0;
 }
 #endif

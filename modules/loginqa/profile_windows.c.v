@@ -15,7 +15,7 @@ $if login_qa_ci ? {
 }
 
 fn C.nico_qa_root(&u16, bool) bool
-fn C.nico_qa_catalog(&u16) bool
+fn C.nico_qa_catalog(&u16) int
 fn C.GetWindowsDirectoryW(&u16, u32) u32
 
 pub fn environment(launcher bool) !map[string]string {
@@ -52,7 +52,10 @@ pub fn check(args []string) ! {
 	for name, value in expected {
 		if os.getenv(name) != value { return error('QA environment mismatch') }
 	}
-	if args[0] != '--gui-watch-child' && !C.nico_qa_catalog(expected['LOCALAPPDATA'].to_wide()) {
-		return error('QA profile is busy or unsafe')
+	if args[0] != '--gui-watch-child' {
+		failure := C.nico_qa_catalog(expected['LOCALAPPDATA'].to_wide())
+		if failure != 0 {
+			return error_with_code('QA profile is busy or unsafe', failure)
+		}
 	}
 }

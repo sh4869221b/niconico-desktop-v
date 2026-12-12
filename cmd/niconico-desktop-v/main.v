@@ -65,7 +65,7 @@ fn main() {
 			exit(match err.msg() {
 				'QA storage unavailable' { 11 }
 				'QA environment mismatch' { 12 }
-				'QA profile is busy or unsafe' { 13 }
+				'QA profile is busy or unsafe' { err.code() }
 				else { 14 }
 			})
 		}

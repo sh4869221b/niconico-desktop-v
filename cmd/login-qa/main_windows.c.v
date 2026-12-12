@@ -39,6 +39,14 @@ fn launch() !int {
 	child.run()
 	defer { child.close() }
 	child.wait()
+	// Decode only the guard's bounded diagnostics. Preserve the launcher's
+	// nonzero status for every refusal.
+	if child.code >= 65536 && child.code < (2 << 24) {
+		operation := (child.code >> 16) & 255
+		web := child.code >> 24
+		eprintln('Login QA [13] operation=${operation} web=${web} win32=${child.code & 65535}')
+		return 1
+	}
 	if child.code != 0 {
 		eprintln('Login QA: 起動または処理を中止しました [${child.code}]')
 		return 1
