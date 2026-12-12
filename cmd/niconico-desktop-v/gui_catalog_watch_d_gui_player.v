@@ -27,6 +27,18 @@ fn (mut desktop Desktop) start_catalog_stream(video string, title string, resume
 		player.gui.send(GuiWatchCommand{ kind: 'failure', message: err.msg() })
 		return true
 	}
+	// An account check clears unverified session data. An empty value after
+	// that check is only a guest decision when the result was signed_out.
+	// Guest-only builds never start an account generation.
+	if desktop.account.generation != 0 && desktop.account.status == .unavailable {
+		message := if desktop.account_job != none {
+			'ログイン確認中です。確認後にもう一度再生してください。'
+		} else {
+			'ログイン状態を確認できません。設定からログイン状態を再確認してください。'
+		}
+		player.gui.send(GuiWatchCommand{ kind: 'failure', message: message })
+		return true
+	}
 	player.request_watch(desktop.watch_client, if visitor_build() { '' } else { desktop.account_cookie })
 	return true
 }

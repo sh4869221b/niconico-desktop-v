@@ -94,7 +94,7 @@ def media(ffmpeg, root):
 
 @contextmanager
 def upstream(files, denied=False, signed=False, catalog=False, long_comments=False, two_videos=False,
-             watch_gate=None):
+             watch_gate=None, account_code=None, watch_error=None):
     requests = []
     pairs = []
 
@@ -126,6 +126,13 @@ def upstream(files, denied=False, signed=False, catalog=False, long_comments=Fal
             alternate = two_videos and path.endswith('/' + SECOND_VIDEO)
             media_id = SECOND_VIDEO if alternate else VIDEO_ID
             watch_path = f'/fixture/www.nicovideo.jp/api/watch/{watch_variant}/{media_id}'
+            if path == '/fixture/nvapi.nicovideo.jp/v1/users/me' and account_code is not None:
+                if self.headers.get('Cookie') != 'user_session=synthetic-watch-session':
+                    return self.send_error(403)
+                requests.append('account')
+                return self.api({'id': 123}, account_code)
+            if path.startswith('/fixture/www.nicovideo.jp/api/watch/') and path != watch_path:
+                requests.append('wrong-watch-route')
             if path != watch_path and self.headers.get('Cookie', '').startswith('user_session='):
                 return self.send_error(400)
             if path == '/fixture/snapshot.search.nicovideo.jp/api/v2/snapshot/video/contents/search':
@@ -171,6 +178,8 @@ def upstream(files, denied=False, signed=False, catalog=False, long_comments=Fal
                 requests.append('signed-watch' if signed else 'guest')
                 if watch_gate is not None and not watch_gate.wait(timeout=15):
                     return self.api({}, 503)
+                if watch_error:
+                    return self.api({}, watch_error)
                 if denied:
                     return self.api({}, 403)
                 targets = [{'id': '123', 'fork': 'main'}, {'id': '456', 'fork': 'owner'}] if alternate else []

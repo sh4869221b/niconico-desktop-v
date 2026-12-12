@@ -70,7 +70,7 @@ def read_history(work):
 
 
 def exercise(app, font, work, port, requests, pairs, denied=False, signed=False, visitor=False,
-             watch_gate=None):
+             watch_gate=None, restart_library=None, watch_error=None):
     catalog_trace, player_trace = work / 'catalog.trace', work / 'player.trace'
     env = dict(os.environ, NICONICO_UI_FONT=str(font), NICO_WATCH_UI_TRACE=str(catalog_trace),
                NICONICO_FIXTURE_LIBRARY_DIR=str(work.resolve()),
@@ -80,8 +80,14 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         from windows_mf_volume import levels
         native = work / 'native-volume.trace'
         env['NICO_MF_VOLUME_TRACE'] = str(native)
+    if not visitor:
+        env['NICO_CATALOG_TEST_ACCOUNT'] = '1'
     if signed:
         env['NICO_WATCH_SYNTHETIC_SESSION'] = '1'
+    if restart_library:
+        env['NICONICO_FIXTURE_LIBRARY_DIR'] = str(restart_library.resolve())
+        prior = read_history(restart_library)
+        assert len(prior) == 1
     command = [app, '--watch-ui-fixture', str(port), '--gui-stream']
     if visitor:
         state = decoys(work, env, VIDEO_ID)
@@ -103,6 +109,10 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         catalog_hwnd = catalog.until(lambda: desk.window(catalog_process))
         desk.user.SetForegroundWindow(catalog_hwnd)
         search = catalog.until(lambda: next(iter(catalog.rows('catalog-controls')), None))
+        if not visitor:
+            state = 'unavailable' if restart_library else ('signed_in' if signed else 'signed_out')
+            catalog.until(lambda: ['startup', state] in catalog.rows('catalog-account-result') or None)
+            assert requests.count('account') == int(signed)
         if visitor:
             catalog.until(lambda: has_rows(catalog, 'catalog-library-state', 1))
             assert all(row[0] == '0' for row in catalog.rows('catalog-library-state'))
@@ -171,6 +181,24 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
             catalog.until(lambda: 'guest' in requests or None)
             assert not read_history(work) and not player.rows('mf-frame') and not pairs
             watch_gate.set()
+
+        if restart_library or watch_error:
+            player.until(lambda: has_rows(player, 'service-watch-failure', 1)
+                         or has_rows(player, 'mf-frame', 1))
+            routes = [r for r in requests if r in ('guest', 'signed-watch', 'wrong-watch-route')]
+            print(f'Account startup={state} watch_error={watch_error} routes={routes} '
+                  f'grants={len(pairs)} frame={bool(player.rows("mf-frame"))}', flush=True)
+            assert routes == ([] if restart_library else ['signed-watch'])
+            assert player.rows('service-watch-failure') and not player.rows('mf-frame') and not pairs
+            final = 'signed_out' if watch_error == 401 else state
+            catalog.until(lambda: catalog.rows('catalog-shell')[-1][1:3] == [final, 'false'] or None)
+            assert not catalog.rows('catalog-history-recorded')
+            assert read_history(restart_library or work) == (prior if restart_library else [])
+            assert requests.count('account') == 1
+            desk.post(hwnd, 0x0010)
+            catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 1))
+            print(f'Playback refused, account={final}, no new history', flush=True)
+            return
 
         if denied:
             player.until(lambda: has_rows(player, 'service-watch-failure', 1))
@@ -288,7 +316,10 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
             print('Isolated HLS NG add, fresh player and removal: 60 -> 40 -> 40 -> 60', flush=True)
             desk.post(hwnd, 0x0010)
             catalog.until(lambda: has_rows(catalog, 'gui-child-closed', 2))
-            print('Synthetic signed-in watch displayed HLS and a multi-packet Japanese comment batch', flush=True)
+            assert requests.count('account') == 1 and requests.count('signed-watch') == len(pairs) == 2
+            assert 'guest' not in requests and 'wrong-watch-route' not in requests
+            print('One validated synthetic sign-in, two signed HLS plays, Japanese comments, '
+                  f'MF clock={started}, colors={colors}', flush=True)
             return
         desk.click(hwnd, ix, iy)
         pause = player.until(lambda: player.clock(lambda at, paused, seeking, ended: paused and not ended))
@@ -440,9 +471,24 @@ def main():
         # Setting signed=True here would change the required cookie and watch route.
         watch_gate = Event() if not args.visitor and not signed and not denied else None
         with upstream(files, denied=denied, signed=signed, catalog=True, watch_gate=watch_gate,
+                      account_code=200 if signed else None,
                       long_comments=args.visitor, two_videos=args.visitor and not denied) as (port, requests, pairs):
             exercise(args.app, args.font, case, port, requests, pairs, denied=denied, signed=signed,
                      visitor=args.visitor, watch_gate=watch_gate)
+    if not args.visitor:
+        for error in (401, 403):
+            case = args.work / f'signed-watch-{error}'
+            case.mkdir()
+            with upstream(files, signed=True, catalog=True, account_code=200,
+                          watch_error=error) as (port, requests, pairs):
+                exercise(args.app, args.font, case, port, requests, pairs, signed=True, watch_error=error)
+        # Same synthetic app store, fresh catalog process and account check.
+        # Public playback would succeed if the GUI silently switched to guest.
+        case = args.work / 'restart-unavailable'
+        case.mkdir()
+        with upstream(files, catalog=True, account_code=503) as (port, requests, pairs):
+            exercise(args.app, args.font, case, port, requests, pairs, signed=True,
+                     restart_library=args.work / 'signed')
 
 
 if __name__ == '__main__':

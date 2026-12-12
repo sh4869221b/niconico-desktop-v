@@ -88,6 +88,34 @@ fn test_status_and_provider_expiry_are_distinct_from_forbidden_delivery() {
 	assert active.account_status('') == .signed_out
 }
 
+fn fixture_status(http_status int, body string) SessionStatus {
+	client := WatchClient{fetch: fn [http_status, body] (config http.FetchConfig) !http.Response {
+		assert config.url.ends_with('/v1/users/me')
+		if http_status == 0 {
+			return error('offline fixture')
+		}
+		return http.Response{status_code: http_status, body: body}
+	}}
+	return client.account_status('synthetic-session')
+}
+
+fn test_account_check_needs_http_200() {
+	ok := '{"meta":{"status":200},"data":{"id":123}}'
+	assert fixture_status(200, ok) == .signed_in
+	assert fixture_status(401, ok) == .signed_out
+	for status in [0, 403, 503, 202, 206] {
+		assert fixture_status(status, ok) == .unavailable
+	}
+}
+
+fn test_account_check_needs_a_confirmed_nonempty_account() {
+	assert fixture_status(200, '{"meta":{"status":401}}') == .signed_out
+	assert fixture_status(200, '{"meta":{"status":200},"data":{}}') == .unavailable
+	for status in [403, 503, 202, 206] {
+		assert fixture_status(200, '{"meta":{"status":${status}},"data":{"id":123}}') == .unavailable
+	}
+}
+
 fn test_hls_rewrite_uses_only_opaque_local_routes_and_keeps_delivery_expiry_separate() {
 	client := WatchClient{fetch: fn (config http.FetchConfig) !http.Response {
 		assert (config.header.get(.cookie) or { '' }) == 'domand_bid=synthetic-grant'
