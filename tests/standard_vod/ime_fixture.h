@@ -7,15 +7,30 @@ static bool nico_check_query_position(HWND hwnd, int last) {
         !PtInRect(&a.rcDocument, a.pt) || !PtInRect(&b.rcDocument, b.pt) ||
         !a.cLineHeight || a.pt.x >= b.pt.x || a.pt.y != b.pt.y) return false;
 
+    // Compare the field's actual rendered caret in client coordinates with
+    // the character location in screen pixels. This catches extra scaling
+    // or a second window-origin translation in the off-origin case.
+    NicoQueryIme *ime = nico_query_ime(hwnd);
+    NicoImeBounds current = {.hwnd = hwnd};
+    POINT origin = {0};
+    if (!ime || !ime->locate(ime->window, -1, &current) ||
+        !ClientToScreen(hwnd, &origin)) return false;
+    IMECHARPOSITION cursor = {.dwSize = sizeof cursor, .dwCharPos = last == 9 ? 3 : last};
+    if (!SendMessageW(hwnd, WM_IME_REQUEST, IMR_QUERYCHARPOSITION, (LPARAM)&cursor) ||
+        cursor.pt.x != current.caret.left + origin.x ||
+        cursor.pt.y != current.caret.top + origin.y ||
+        cursor.cLineHeight != (DWORD)(current.caret.bottom - current.caret.top)) return false;
+    OffsetRect(&current.field, origin.x, origin.y);
+    if (!EqualRect(&current.field, &cursor.rcDocument)) return false;
     // Exercise synthetic logical-to-client ratios. Do not change desktop DPI.
     RECT client;
     if (!GetClientRect(hwnd, &client)) return false;
-    for (int scale = 2; scale <= 4; ++scale) {
+    for (int scale = 4; scale <= 8; ++scale) {
         NicoImeBounds test = {.hwnd = hwnd};
-        if (!nico_ime_bounds(&test, 40, 30, 16, MulDiv(client.right, 2, scale),
-                             MulDiv(client.bottom, 2, scale), 14, 12, 180, 50) ||
-            test.caret.left != 20 * scale || test.caret.top != 15 * scale ||
-            test.caret.bottom != 23 * scale) return false;
+        if (!nico_ime_bounds(&test, 40, 32, 16, MulDiv(client.right, 4, scale),
+                             MulDiv(client.bottom, 4, scale), 14, 12, 180, 50) ||
+            test.caret.left != 10 * scale || test.caret.top != 8 * scale ||
+            test.caret.bottom != 12 * scale) return false;
     }
     return true;
 }
@@ -31,6 +46,15 @@ static bool nico_ime_fixture(HWND hwnd, NicoQueryIme *ime, WPARAM key, DWORD fie
     if (key == 0xe002 && field == GCS_RESULTSTR)
         return nico_check_query_position(hwnd, 5) &&
                ime->event(ime->window, NICO_IME_RESULT, committed + 2, 2, 0);
+    if (key == 0xe003 && field == GCS_RESULTSTR) {
+        // The caret follows two Japanese characters and precedes the suffix.
+        IMECHARPOSITION start = {.dwSize = sizeof start};
+        if (!SendMessageW(hwnd, WM_IME_REQUEST, IMR_QUERYCHARPOSITION, (LPARAM)&start) ||
+            start.rcDocument.left < 70 || start.rcDocument.top < 50 ||
+            start.pt.x - start.rcDocument.left < 24) return false;
+        return nico_check_query_position(hwnd, 5) &&
+               ime->event(ime->window, NICO_IME_RESULT, committed + 2, 1, 0);
+    }
     if (key == 0xe004 && field == GCS_RESULTSTR)
         return nico_check_query_position(hwnd, 9) &&
                ime->event(ime->window, NICO_IME_RESULT, committed, 4, 0);
