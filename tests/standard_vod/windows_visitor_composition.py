@@ -190,7 +190,12 @@ def run_case(launcher, case, work):
             if hwnd and process.poll() is None:
                 desk.post(hwnd, 0x0010)
             try:
-                assert process.wait(timeout=10) == 0
+                code = process.wait(timeout=10)
+                if code:
+                    print(f'Synthetic visitor exit {code:#x}, '
+                          f'started={bool(probe.rows("visitor-probe"))}, '
+                          f'layout={bool(probe.rows("catalog-controls"))}', flush=True)
+                assert not code, f'Guest quit unexpectedly, {code:#x}'
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
@@ -209,6 +214,9 @@ def main():
     assert launcher.name == 'Start-Visitor.exe'
     failed = []
     with tempfile.TemporaryDirectory() as root:
+        for lib, syms in [('comctl32', ['GetWindowSubclass', 'SetWindowSubclass', 'DefSubclassProc', 'RemoveWindowSubclass']), ('imm32', ['ImmGetContext', 'ImmSetCandidateWindow'])]:
+            dll = c.WinDLL(lib)
+            print(lib, {name: hasattr(dll, name) for name in syms}, flush=True)
         for case in ('ordinary', 'commit', 'late', 'cancel', 'edit', 'inactive', 'inline-commit', 'inline-cancel'):
             try:
                 run_case(launcher, case, Path(root) / case)
