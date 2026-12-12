@@ -59,18 +59,25 @@ def exercise(app, font, work, port, requests, pairs, denied=False, signed=False,
         desk.user.SetForegroundWindow(catalog_hwnd)
         search = catalog.until(lambda: next(iter(catalog.rows('catalog-controls')), None))
         if visitor:
-            assert catalog.rows('catalog-library-state') and all(
-                row[0] == '0' for row in catalog.rows('catalog-library-state'))
-            def button(name):
-                row = catalog.until(lambda: next((r for r in reversed(catalog.rows('catalog-shell-control'))
-                                                  if r[0] == 'catalog-' + name), None))
-                desk.click(catalog_hwnd, *map(int, row[1:]))
-            button('settings')
-            catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'settings' or None)
+            catalog.until(lambda: has_rows(catalog, 'catalog-library-state', 1))
+            assert all(row[0] == '0' for row in catalog.rows('catalog-library-state'))
+
+            def latest(name):
+                return next((r[1:] for r in reversed(catalog.rows('catalog-shell-control'))
+                             if r[0] == 'catalog-' + name), None)
+
+            # The panel changes a frame ahead of its layout. Both panels have a
+            # Back button, but only the settings one belongs to the header.
+            settings = catalog.until(lambda: latest('settings'))
+            search_back = catalog.until(lambda: latest('back'))
+            desk.click(catalog_hwnd, *map(int, settings))
+            catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'settings'
+                          and latest('settings') != settings and latest('back') != search_back or None)
             assert not any(row[0] in ('catalog-signin', 'catalog-account', 'catalog-recheck')
                            for row in catalog.rows('catalog-shell-control'))
-            button('back')
-            catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'search' or None)
+            desk.click(catalog_hwnd, *map(int, latest('back')))
+            catalog.until(lambda: catalog.rows('catalog-shell')[-1][0] == 'search'
+                          and latest('settings') == settings and latest('back') == search_back or None)
         qx, qy, sx, sy, lx, ly = map(int, search[:6])
         desk.click(catalog_hwnd, qx, qy)
         for ch in 'synthetic':
