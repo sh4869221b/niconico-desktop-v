@@ -194,8 +194,16 @@ def exercise(app, font, work, port, requests, pairs, audio):
         desktop.click(hwnd, px, py)
         after_seek = stable_playback(player, 5)
         assert seek - .5 <= after_seek['start'] <= seek + 1.5, (seek, after_seek)
-        seek_audio = next(name for end, name in segments if end >= seek + 3)
-        player.until(lambda: seek_audio in requests[seek_anchor:] or None)
+        # A seek within the same source can reuse prefetched media. Require
+        # every overlapping AU segment in this generation, and separately
+        # count which segments were already requested before the seek.
+        seek_audio = [name for (start, _), (end, name) in zip([(0, '')] + segments, segments)
+                      if end > seek and start < after_seek['end']]
+        assert len(seek_audio) >= 3 and all(name in requests for name in seek_audio), seek_audio
+        prefetched = sum(name in requests[:seek_anchor] for name in seek_audio)
+        refetched = sum(name in requests[seek_anchor:] for name in seek_audio)
+        print(json.dumps(dict(seek=seek, after_seek=after_seek, seek_segments=seek_audio,
+                              requested_before_seek=prefetched, requested_after_seek=refetched)), flush=True)
         desktop.click(hwnd, px, py)
         before_quality = player.until(lambda: clock(player, paused=True, minimum=after_seek['end']))
         vx, vy, vw, mx, my = map(int, player.rows('mf-audio-controls')[-1])
@@ -238,7 +246,7 @@ def exercise(app, font, work, port, requests, pairs, audio):
                          [['v-high', 'a']]], pairs
 
         print(json.dumps(dict(pause=pause, seek=seek, after_seek=after_seek,
-                              resumed_seek_audio_segment=seek_audio,
+                              resumed_seek_audio_segments=seek_audio,
                               quality_muted=muted, quality_unmuted=quality_play,
                               muted_audio_segment=muted_audio, unmuted_audio_segment=unmuted_audio,
                               native_muted=muted_native, native_unmuted=unmuted_native)), flush=True)
