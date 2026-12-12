@@ -6,6 +6,10 @@
 #include <time.h>
 #include "WebView2.h"
 
+#if defined(NICO_LOGIN_QA) && defined(NICO_LOGIN_PROFILE_PROBE) && !defined(NICO_LOGIN_QA_CI)
+#error Login QA profile probes require the local document build
+#endif
+
 /* The app runs one account operation at a time on its own COM STA. */
 static SRWLOCK login_lock = SRWLOCK_INIT;
 static HWND login_window;
@@ -29,6 +33,16 @@ static BOOL login_profile_probe(void) {
     return login_mode == 4 || login_mode == 5;
 #else
     return FALSE;
+#endif
+}
+
+// A separate hosted-only build exercises the visible persistent controller
+// with an immutable document. It never navigates to an account or signs in.
+static BOOL login_local_document(void) {
+#ifdef NICO_LOGIN_QA_CI
+    return login_mode == 0 || login_mode == 3 || login_offline;
+#else
+    return login_offline;
 #endif
 }
 
@@ -127,7 +141,7 @@ static HRESULT STDMETHODCALLTYPE login_loaded_invoke(ICoreWebView2NavigationComp
     (void)self;
     BOOL success = FALSE;
     HRESULT hr = ICoreWebView2NavigationCompletedEventArgs_get_IsSuccess(args, &success);
-    if (login_offline) {
+    if (login_local_document()) {
         LPWSTR title = NULL;
         if (SUCCEEDED(hr) && success) hr = ICoreWebView2_get_DocumentTitle(web, &title);
         if (SUCCEEDED(hr) && success && title && wcscmp(title, L"Local check") == 0)
@@ -283,7 +297,7 @@ static HRESULT login_configure(ICoreWebView2 *web) {
     if (settings) ICoreWebView2Settings_Release(settings);
     // The offline entry only loads a fixed HTML string. Normal sign-in
     // subscribes before it navigates and allows only the official origins.
-    if (SUCCEEDED(hr) && !login_offline)
+    if (SUCCEEDED(hr) && !login_local_document())
         hr = ICoreWebView2_add_NavigationStarting(web, &login_navigation, &token);
     if (SUCCEEDED(hr)) hr = ICoreWebView2_add_NewWindowRequested(web, &login_popup, &token);
     if (SUCCEEDED(hr)) hr = ICoreWebView2_add_PermissionRequested(web, &login_permission, &token);
@@ -321,7 +335,7 @@ static HRESULT STDMETHODCALLTYPE login_created_invoke(ICoreWebView2CreateCoreWeb
     if (SUCCEEDED(hr) && !login_closing) hr = ICoreWebView2Controller_put_Bounds(controller, bounds);
     if (SUCCEEDED(hr) && !login_closing) hr = ICoreWebView2Controller_put_IsVisible(controller, (login_mode != 2 && !login_profile_probe()));
     if (SUCCEEDED(hr) && !login_closing) {
-        if (login_offline) hr = ICoreWebView2_NavigateToString(web, L"<!doctype html><title>Local check</title>");
+        if (login_local_document()) hr = ICoreWebView2_NavigateToString(web, L"<!doctype html><title>Local check</title>");
         else if (login_mode == 2 || login_profile_probe()) hr = login_read_cookie(web);
         else hr = ICoreWebView2_Navigate(web, login_mode == 3 ? login_settings : login_url);
     }
@@ -378,7 +392,7 @@ static LRESULT CALLBACK login_wndproc(HWND window, UINT msg, WPARAM wparam, LPAR
             return 0;
         case WM_TIMER:
             if (login_parent_closed() && !login_closing) PostMessageW(window, WM_CLOSE, 0, 0);
-            if ((login_pending || login_offline) && GetTickCount64() - login_started >= 20000)
+            if ((login_pending || login_local_document()) && GetTickCount64() - login_started >= 20000)
                 login_fail(8, HRESULT_FROM_WIN32(ERROR_TIMEOUT));
             return 0;
         case WM_DESTROY:
@@ -391,6 +405,15 @@ static LRESULT CALLBACK login_wndproc(HWND window, UINT msg, WPARAM wparam, LPAR
 
 static HRESULT login_profile(void) {
     PWSTR local = NULL;
+#ifdef NICO_LOGIN_QA
+    // The launcher has pinned and checked the dedicated root. The GUI and
+    // player independently validate that same environment before doing work.
+    DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", login_directory, ARRAYSIZE(login_directory));
+    if (!length || length + 10 >= ARRAYSIZE(login_directory) || login_portable || login_offline)
+        return E_ACCESSDENIED;
+    wcscat(login_directory, L"\\WebView2");
+    HRESULT hr = S_OK;
+#else
     GUID nonce;
     wchar_t suffix[40];
     HRESULT hr = SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &local);
@@ -419,6 +442,7 @@ static HRESULT login_profile(void) {
             }
         }
     }
+#endif
     if (SUCCEEDED(hr)) {
         login_profile_handle = CreateFileW(login_directory, FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
@@ -540,7 +564,11 @@ static int login_run(int parent, int *stage) {
         ICoreWebView2Controller_Close(login_controller);
         ICoreWebView2Controller_Release(login_controller);
     }
+#ifdef NICO_LOGIN_QA
+    HRESULT wait = login_wait_for_browser();
+#else
     HRESULT wait = (login_offline || login_profile_probe()) ? login_wait_for_browser() : S_OK;
+#endif
     CoUninitialize();
     if (login_profile_handle != INVALID_HANDLE_VALUE) {
         CloseHandle(login_profile_handle);
@@ -552,6 +580,10 @@ static int login_run(int parent, int *stage) {
         *stage = 9;
         return wait;
     }
+#ifdef NICO_LOGIN_QA
+    // Even the CI probe must keep this browser folder across process exits.
+    return hr;
+#else
     HRESULT clear = (login_offline || (login_profile_probe() && login_mode == 5 && SUCCEEDED(hr)))
         ? login_remove_profile() : S_OK;
     if (FAILED(clear)) {
@@ -559,6 +591,7 @@ static int login_run(int parent, int *stage) {
         return clear;
     }
     return hr;
+#endif
 }
 static int nico_signin(int mode, int parent, int portable, int *stage, char *cookie, int capacity) {
     AcquireSRWLockExclusive(&login_lock);

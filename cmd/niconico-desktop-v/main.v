@@ -5,6 +5,9 @@ import gg
 import niconico
 import os
 import playback
+$if login_qa ? {
+	import loginqa
+}
 import ui
 
 $if gui_visitor ? {
@@ -53,6 +56,24 @@ fn visitor_build() bool {
 }
 
 fn main() {
+	$if login_qa ? {
+		$if !official_signin ? {
+			$compile_error('Login QA requires the official WebView2 integration')
+		}
+		loginqa.check(os.args[1..]) or {
+			eprintln('Login QA: 専用の起動環境が必要です。')
+			exit(1)
+		}
+		$if login_qa_ci ? {
+			if os.args[1] in ['--qa-write', '--qa-read'] {
+				officiallogin.check_profile(os.args[1] == '--qa-read') or {
+					eprintln(err.msg())
+					exit(1)
+				}
+				return
+			}
+		}
+	}
 	$if gui_visitor ? {
 		$if official_signin ? {
 			$compile_error('visitor must not include WebView2')
