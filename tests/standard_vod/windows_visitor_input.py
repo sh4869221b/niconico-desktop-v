@@ -1,0 +1,140 @@
+"""Exercise the real guest query field only on a disposable hosted runner.
+
+The only clipboard producer besides the app writes a fixed synthetic value.
+The harness never reads, logs or restores clipboard contents.
+"""
+
+from argparse import ArgumentParser
+import ctypes as c
+from ctypes import wintypes as w
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+from types import SimpleNamespace
+
+from windows_mf_gui import Probe
+from windows_presentation import Desktop
+from windows_visitor import decoys, verify_decoys
+from windows_watch_gui import upstream
+
+TAG = '合成タグ'
+
+
+class Key(c.Structure):
+    _fields_ = [('vk', w.WORD), ('scan', w.WORD), ('flags', w.DWORD),
+                ('time', w.DWORD), ('extra', c.c_size_t)]
+
+
+class Payload(c.Union):
+    _fields_ = [('key', Key), ('mouse_space', c.c_byte * 32)]
+
+
+class Input(c.Structure):
+    _fields_ = [('kind', w.DWORD), ('payload', Payload)]
+
+
+def send(desk, hwnd, keys):
+    if desk.user.GetForegroundWindow() != hwnd:
+        raise RuntimeError('synthetic search window lost foreground')
+    assert c.sizeof(Input) == 40  # Windows x64 INPUT
+    events = (Input * len(keys))(*(Input(1, Payload(key=k)) for k in keys))
+    inject = desk.user.SendInput
+    inject.argtypes, inject.restype = (w.UINT, c.POINTER(Input), c.c_int), w.UINT
+    if inject(len(events), events, c.sizeof(Input)) != len(events):
+        raise RuntimeError('hosted input unavailable')
+
+
+def ctrl(desk, hwnd, letter):
+    # Posting WM_KEYDOWN alone does not update GetKeyState(VK_CONTROL).
+    send(desk, hwnd, [Key(17), Key(ord(letter)), Key(ord(letter), 0, 2), Key(17, 0, 2)])
+
+
+def prepare_clipboard(desk):
+    before = desk.user.GetClipboardSequenceNumber()
+    subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-Command',
+                    "Add-Type -AssemblyName System.Windows.Forms; "
+                    f"[System.Windows.Forms.Clipboard]::SetText('{TAG}')"], check=True, timeout=15)
+    assert desk.user.GetClipboardSequenceNumber() != before
+
+
+def run_case(launcher, work, case):
+    work.mkdir()
+    desk = Desktop()
+    if case in ('paste', 'replace'):
+        prepare_clipboard(desk)
+    env = dict(os.environ, NICO_WATCH_UI_TRACE=str(work / 'catalog.trace'))
+    state = decoys(work, env)
+    with upstream({}, catalog=True) as (port, requests, pairs):
+        process = subprocess.Popen([launcher, '--watch-ui-fixture', str(port), '--gui-stream',
+                                    '--visitor'], env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        probe = Probe(work / 'catalog.trace', process)
+        hwnd = None
+        try:
+            pid, store, login = probe.until(lambda: next(iter(probe.rows('visitor-probe')), None))
+            assert (store, login) == ('0', '0')
+            hwnd = probe.until(lambda: desk.window(SimpleNamespace(pid=int(pid))))
+            desk.user.SetForegroundWindow(hwnd)
+            probe.until(lambda: desk.user.GetForegroundWindow() == hwnd or None)
+            coords = probe.until(lambda: next(iter(probe.rows('catalog-controls')), None))
+            desk.click(hwnd, *map(int, coords[:2]))
+            time.sleep(.2)
+            if case in ('char', 'ime-result'):
+                # Conversion result only. No keyboard layout or IME is installed or switched.
+                for ch in TAG:
+                    desk.post(hwnd, 0x0102 if case == 'char' else 0x0286, ord(ch), 1)
+            elif case == 'unicode':
+                send(desk, hwnd, [Key(0, ord(ch), flags) for ch in TAG for flags in (4, 6)])
+            else:
+                if case == 'replace':
+                    desk.post(hwnd, 0x0102, ord('x'), 1)
+                    time.sleep(.2)
+                    ctrl(desk, hwnd, 'A')
+                ctrl(desk, hwnd, 'V')
+            # Let real keyboard input drain before posting a mouse click. A
+            # successful exact tag request proves the whole string arrived once.
+            time.sleep(.35)
+            assert not probe.rows('catalog-request') and not requests
+            desk.click(hwnd, *map(int, coords[6:8]))
+            request = probe.until(lambda: next(iter(probe.rows('catalog-request')), None))
+            if request[0] != 'loading':
+                return False
+            result = probe.until(lambda: next(iter(probe.rows('catalog-response')), None))
+            return (result == ['ready', '0', '1'] and requests.count('search') == 1
+                    and not pairs and not probe.rows('gui-child'))
+        finally:
+            if hwnd:
+                desk.post(hwnd, 0x0010)
+            try:
+                assert process.wait(timeout=10) == 0
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+                raise
+            verify_decoys(state)
+
+
+def main():
+    if (os.name != 'nt' or os.environ.get('GITHUB_ACTIONS') != 'true'
+            or os.environ.get('V_INPUT_TEST_HOST') != 'github-hosted'
+            or os.environ.get('RUNNER_OS') != 'Windows'):
+        raise SystemExit('Disposable GitHub-hosted Windows runner required')
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument('launcher', type=Path)
+    launcher = parser.parse_args().launcher.resolve(strict=True)
+    assert launcher.name == 'Start-Visitor.exe'
+    with tempfile.TemporaryDirectory() as root:
+        failed = []
+        for case in ['char', 'ime-result', 'unicode', 'paste', 'replace']:
+            ok = run_case(launcher, Path(root) / case, case)
+            print(f'Guest exact Japanese tag via {case}: {ok}', flush=True)
+            if not ok:
+                failed.append(case)
+        if failed:
+            raise AssertionError(f'Guest query input failures: {failed}')
+
+
+if __name__ == '__main__':
+    main()
