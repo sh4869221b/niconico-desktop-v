@@ -1,0 +1,38 @@
+name: Stock Windows GUI first start and restart
+on:
+  push:
+    branches: [qa/v-stock-start-66b29a7]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stock:
+    if: github.repository == 'sh4869221b/niconico-desktop-v'
+    runs-on: windows-2022
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the exact PR 2 ZIP before extracting
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'stock.zip'
+          Invoke-WebRequest -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts/16620233877/zip" `
+            -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' } -OutFile $zip
+          $digest = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cne '157730abaad85ecc5db3cdfc45c584715a0554798c3f887e3c6df2554063acd5') { throw 'Unexpected ZIP' }
+          Write-Output "ZIP SHA-256 $digest"
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'Stock GUI')
+      - name: Start the ordinary GUI twice and save locally without submitting a search
+        env:
+          V_TEST_HOST: ${{ runner.environment }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (![Environment]::UserInteractive) { throw 'No hosted desktop' }
+          if ([Environment]::GetFolderPath('LocalApplicationData') -ine $env:LOCALAPPDATA) { throw 'Unexpected store root' }
+          python -X utf8 -B tests/standard_vod/windows_stock_start.py
