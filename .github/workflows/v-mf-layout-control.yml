@@ -1,0 +1,31 @@
+name: Isolated Windows MF storage control
+on:
+  push:
+    branches: [qa/v-login-mf-layout-control-20261212]
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compare synthetic byte stream and loopback HLS without a GUI or browser
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $program = Join-Path $env:RUNNER_TEMP 'mf-control.exe'
+          & 'C:\mingw64\bin\gcc.exe' -O2 -DCOBJMACROS -I modules/playback/native -o $program tests/standard_vod/windows_mf_layout.c -luuid -lmfuuid -ld3d11 -ldxguid -lshlwapi -loleaut32 -lole32
+          $root = $env:RUNNER_TEMP
+          $archive = Join-Path $root 'ffmpeg-9.1-essentials_build.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c') { throw 'Test encoder hash mismatch' }
+          7z x $archive "-o$root"
+          $encoder = Join-Path $root 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
+          python -X utf8 -B tests/standard_vod/windows_mf_layout.py $encoder $program
