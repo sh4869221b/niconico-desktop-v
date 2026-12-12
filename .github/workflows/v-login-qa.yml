@@ -1,7 +1,7 @@
 name: Isolated Windows WebView2 QA
 on:
   push:
-    branches: [qa/v-isolated-webview2-20261212]
+    branches: [qa/v-isolated-webview2-pr2-20261212]
 
 permissions:
   contents: read

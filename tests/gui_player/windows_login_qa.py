@@ -256,9 +256,15 @@ def main():
                 assert archive.testzip() is None
                 archive.extractall(folder)
             assert (folder / 'BUILD.txt').read_text().splitlines()[0] == 'Source ' + args.commit
-            for line in (folder / 'SHA256SUMS.txt').read_text(encoding='utf-8').splitlines():
+            manifest = folder / 'SHA256SUMS.txt'
+            payload = {path.relative_to(folder).as_posix() for path in folder.rglob('*')
+                       if path.is_file() and path != manifest}
+            for line in manifest.read_text(encoding='utf-8').splitlines():
                 sha, name = line.split('  ', 1)
-                assert digest(folder / name) == sha
+                assert name in payload and digest(folder / name) == sha
+                payload.remove(name)
+            assert not payload
+            print(f'Manifest SHA-256 {digest(manifest)} (all payload files verified)', flush=True)
             exercise(folder / 'Start-LoginQA.exe', work, False)
 
 
